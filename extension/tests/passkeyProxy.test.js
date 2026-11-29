@@ -233,6 +233,7 @@ const detailsFor = (origin) => JSON.stringify({
   assert.strictEqual(pending.requestId, 1);
   assert.strictEqual(pending.kind, 'create');
   assert.strictEqual(pending.originUrl, 'https://example.com');
+  assert.ok(!Object.hasOwn(pending, 'preferredEntryId'), 'older native responses have no preferred entry');
   assert.ok(alarms[PASSKEY_WATCHDOG_ALARM], 'watchdog alarm must be armed while a ceremony is pending');
   assert.strictEqual(popupOpened, 1, 'the confirm popup must open');
   console.log('passkeyProxy.test.js: handlePasskeyRequest pending does not auto-complete OK');
@@ -685,6 +686,25 @@ const detailsFor = (origin) => JSON.stringify({
     assert.strictEqual(handleRuntimeMessage({ type }, { tab: { id: 1 } }, () => {}), false);
   }
   console.log('passkeyProxy.test.js: status, passive recovery, concurrency, cancellation and diagnostics OK');
+
+  // Reload last because importing the worker registers fresh listeners on the mock APIs.
+  resetState();
+  const statusResponder = nativeResponder;
+  const matches = [{ id: 'existing', title: 'Example', username: 'alice', hasPasskey: false }];
+  nativeResponder = (msg) => (msg.type === 'passkeyCreate'
+    ? { type: 'passkeyCreatePending', requestId: 42, rpId: 'example.com', rpName: 'Example', matches, preferredEntryId: 'existing' }
+    : statusResponder(msg));
+  await handlePasskeyRequest('create', 42, detailsFor('https://example.com'));
+  const worker = require.resolve('../background.js');
+  delete require.cache[worker];
+  const restartedWorker = require(worker);
+  await restartedWorker.attachPasskeyProxyIfEligible();
+  const restored = await restartedWorker.readPending();
+  assert.strictEqual(restored.requestId, 42);
+  assert.strictEqual(restored.preferredEntryId, 'existing', 'the preferred entry survives worker reload');
+  assert.deepStrictEqual(restored.matches, matches);
+  assert.strictEqual(completedCreate, null, 'a persisted preference never confirms the ceremony');
+  console.log('passkeyProxy.test.js: pending preference survives worker reload without auto-completing OK');
   console.log('passkeyProxy.test.js OK');
 })().catch((error) => {
   console.error(error);

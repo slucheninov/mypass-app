@@ -456,6 +456,9 @@
   "passkeyNewEntryNote": {
     "message": "Es wird ein neuer Eintrag angelegt."
   },
+  "passkeySaveAsNewEntry": {
+    "message": "Als neuen Eintrag speichern"
+  },
   "passkeyCompleting": {
     "message": "Passkey-Anfrage wird abgeschlossen"
   },

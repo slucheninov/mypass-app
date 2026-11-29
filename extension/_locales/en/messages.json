@@ -460,6 +460,9 @@
   "passkeyNewEntryNote": {
     "message": "A new entry will be created."
   },
+  "passkeySaveAsNewEntry": {
+    "message": "Save as new entry"
+  },
   "passkeyCompleting": {
     "message": "Completing passkey request"
   },

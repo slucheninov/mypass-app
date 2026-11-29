@@ -456,6 +456,9 @@
   "passkeyNewEntryNote": {
     "message": "Будет создана новая запись."
   },
+  "passkeySaveAsNewEntry": {
+    "message": "Сохранить как новую запись"
+  },
   "passkeyCompleting": {
     "message": "Завершение запроса ключа доступа"
   },

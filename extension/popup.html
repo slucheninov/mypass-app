@@ -110,7 +110,7 @@
       margin: 0;
       padding: 0;
     }
-    li.credential-row {
+    .credential-row {
       display: flex;
       align-items: center;
       gap: 12px;
@@ -118,7 +118,7 @@
       border-radius: 8px;
       cursor: pointer;
     }
-    li.credential-row:hover {
+    .credential-row:hover {
       background: var(--mp-fill);
     }
     .letter-avatar {
@@ -274,6 +274,21 @@
       margin: 0 0 8px;
       padding: 0;
     }
+    button.credential-row {
+      width: 100%;
+      border: 0;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      text-align: left;
+    }
+    #passkey-picker-list .credential-text > span { display: block; }
+    .passkey-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .passkey-actions .btn-secondary { margin-left: 0; }
     /* Header dropdowns (the "+" menu and the "more" menu) follow a macOS menu: plain rows in
        the popup font, a rounded accent highlight, hairline separators, shortcut hints right. */
     .mp-menu {
@@ -712,13 +727,13 @@
          ceremony actually came from. That pairing is the phishing-resistance
          requirement from the design's Global Constraints, not decorative copy. -->
     <section id="passkey-failure-panel" hidden>
-      <h1 class="panel-title" data-i18n="passkeyFailureTitle"></h1>
+      <h1 id="passkey-failure-title" class="panel-title" tabindex="-1" data-i18n="passkeyFailureTitle"></h1>
       <p id="passkey-failure-message" class="panel-helper" role="alert"></p>
       <button id="passkey-failure-close-btn" type="button" class="btn-secondary" data-i18n="close"></button>
     </section>
 
     <section id="passkey-checking-panel" hidden>
-      <h1 id="passkey-checking-title" class="panel-title" data-i18n="passkeyPreparing"></h1>
+      <h1 id="passkey-checking-title" class="panel-title" tabindex="-1" data-i18n="passkeyPreparing"></h1>
       <p id="passkey-checking-message" class="panel-helper" data-i18n="passkeyWaitingMyPass"></p>
       <button id="passkey-checking-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
     </section>
@@ -728,24 +743,32 @@
     </section>
 
     <section id="passkey-save-panel" hidden>
-      <h1 class="panel-title" data-i18n="passkeySaveTitle"></h1>
+      <h1 id="passkey-save-title" class="panel-title" tabindex="-1" data-i18n="passkeySaveTitle"></h1>
       <p class="panel-helper passkey-summary" id="passkey-save-summary"></p>
       <dl class="passkey-fields" id="passkey-save-detail"></dl>
-      <button id="passkey-save-btn" type="button" class="btn-primary" data-i18n="save"></button>
-      <button id="passkey-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      <div class="passkey-actions">
+        <button id="passkey-save-btn" type="button" class="btn-primary" data-i18n="save"></button>
+        <button id="passkey-save-choose-entry-btn" type="button" class="btn-secondary" data-i18n="chooseEntry" hidden></button>
+        <button id="passkey-save-as-new-btn" type="button" class="btn-secondary" data-i18n="passkeySaveAsNewEntry" hidden></button>
+        <button id="passkey-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      </div>
     </section>
 
     <section id="passkey-replace-panel" hidden>
-      <h1 class="panel-title" data-i18n="passkeyReplaceTitle"></h1>
+      <h1 id="passkey-replace-title" class="panel-title" tabindex="-1" data-i18n="passkeyReplaceTitle"></h1>
       <p class="panel-helper passkey-summary" id="passkey-replace-summary"></p>
       <dl class="passkey-fields" id="passkey-replace-detail"></dl>
       <p class="panel-helper" data-i18n="passkeyReplaceHelper"></p>
-      <button id="passkey-replace-btn" type="button" class="btn-primary" data-i18n="replace"></button>
-      <button id="passkey-replace-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      <div class="passkey-actions">
+        <button id="passkey-replace-btn" type="button" class="btn-primary" data-i18n="replace"></button>
+        <button id="passkey-replace-choose-entry-btn" type="button" class="btn-secondary" data-i18n="chooseEntry" hidden></button>
+        <button id="passkey-replace-as-new-btn" type="button" class="btn-secondary" data-i18n="passkeySaveAsNewEntry" hidden></button>
+        <button id="passkey-replace-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      </div>
     </section>
 
     <section id="passkey-use-panel" hidden>
-      <h1 class="panel-title" data-i18n="passkeyUseTitle"></h1>
+      <h1 id="passkey-use-title" class="panel-title" tabindex="-1" data-i18n="passkeyUseTitle"></h1>
       <p class="panel-helper passkey-summary" id="passkey-use-summary"></p>
       <dl class="passkey-fields" id="passkey-use-detail"></dl>
       <button id="passkey-approve-btn" type="button" class="btn-primary" data-i18n="approve"></button>
@@ -753,10 +776,13 @@
     </section>
 
     <section id="passkey-picker-panel" hidden>
-      <h1 class="panel-title" data-i18n="chooseEntry"></h1>
+      <h1 id="passkey-picker-title" class="panel-title" tabindex="-1" data-i18n="chooseEntry"></h1>
       <p class="panel-helper passkey-summary" id="passkey-picker-summary"></p>
       <ul id="passkey-picker-list"></ul>
-      <button id="passkey-picker-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      <div class="passkey-actions">
+        <button id="passkey-picker-as-new-btn" type="button" class="btn-secondary" data-i18n="passkeySaveAsNewEntry" hidden></button>
+        <button id="passkey-picker-cancel-btn" type="button" class="btn-secondary" data-i18n="cancel"></button>
+      </div>
     </section>
 
     <div id="generate-password-section" hidden>
@@ -784,6 +810,7 @@
   <script src="shared/url-match.js"></script>
   <script src="shared/base32.js"></script>
   <script src="shared/passkey-sites.js"></script>
+  <script src="shared/passkey-approval.js"></script>
   <script src="shared/page-identifier.js"></script>
   <script src="shared/autofill-settings.js"></script>
   <script src="shared/appearance-settings.js"></script>

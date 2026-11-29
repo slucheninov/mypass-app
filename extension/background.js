@@ -945,7 +945,14 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson) {
       await withPasskeyState(async () => {
         const current = await readPending();
         if (cancelledPasskeys.has(requestId) || !current || current.requestId !== requestId) return;
-        await writePending({ kind, requestId, originUrl, startedAt: current.startedAt, rpId: response.rpId, rpName: response.rpName, matches: response.matches || [] });
+        const record = {
+          kind, requestId, originUrl, startedAt: current.startedAt,
+          rpId: response.rpId, rpName: response.rpName, matches: response.matches || []
+        };
+        if (kind === "create" && typeof response.preferredEntryId === "string") {
+          record.preferredEntryId = response.preferredEntryId;
+        }
+        await writePending(record);
         if (!cancelledPasskeys.has(requestId)) openPasskeyPopup();
       });
       return;

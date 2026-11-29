@@ -198,6 +198,8 @@ const base32 = typeof require === 'function'
 const passkeySiteHints = typeof require === 'function'
   ? require('./shared/passkey-sites.js')
   : window.mypassPasskeySites;
+const { choosePasskeyPanel, preferredMatch, passkeyCeremonySummary, passkeyTargetSummary, createConfirmMessage } =
+  typeof require === 'function' ? require('./shared/passkey-approval.js') : mypassPasskeyApproval;
 const pageIdentifier = typeof require === 'function'
   ? require('./shared/page-identifier.js')
   : window.mypassPageIdentifier;
@@ -528,53 +530,6 @@ let startLaunchFlow = null;
 
 const PENDING_PASSKEY_KEY = 'pendingPasskeyCeremony';
 const LAST_PASSKEY_FAILURE_KEY = 'lastPasskeyFailure';
-
-/// Both values are shown on every confirm panel: the relying party the credential will
-/// be bound to, and the origin the ceremony actually came from. A mismatch between them
-/// is what a phishing attempt looks like, so the user has to be able to see both.
-function passkeyCeremonySummary(pending) {
-  if (!pending) return '';
-  const origin = pending.originUrl || i18n.t('passkeyUnknownOriginLower');
-  return `${pending.rpId} — ${origin}`;
-}
-
-/// Which panel a pending ceremony maps to. Pure so the routing can be tested without a
-/// DOM: more than one match always means the picker, a create onto an entry that already
-/// carries a passkey means the Replace confirm, and a get always requires an explicit
-/// Approve — there is no silent auto-sign path even with exactly one match.
-function choosePasskeyPanel(pending) {
-  if (!pending || pending.phase === 'checking' || (pending.kind !== 'create' && pending.kind !== 'get')) return null;
-  const matches = pending.matches || [];
-  if (matches.length > 1) return 'passkey-picker';
-  if (pending.kind === 'get') {
-    return matches.length === 1 ? 'passkey-use' : null;
-  }
-  return matches.length === 1 && matches[0].hasPasskey ? 'passkey-replace' : 'passkey-save';
-}
-
-/// `{ headline, detail }` for the Save / Replace panels, so the user can see *which*
-/// entry is about to be written to (or, with zero matches, that a new entry will be
-/// created) rather than only the generic rpId/origin pair. `detail` is always the same
-/// `passkeyCeremonySummary` line — kept as a second, secondary line so the phishing-
-/// relevant rpId/origin comparison stays visible no matter which headline is shown.
-///
-/// `overrideMatch` lets the picker ask for the headline of a specific row the user just
-/// clicked, rather than `pending.matches[0]` (which is only meaningful when there is
-/// exactly one match — the picker path always has more than one).
-function passkeyTargetSummary(pending, overrideMatch) {
-  const detail = passkeyCeremonySummary(pending);
-  if (!pending) return { headline: '', detail };
-  const matches = pending.matches || [];
-  const match = overrideMatch || (matches.length === 1 ? matches[0] : null);
-  if (!match) {
-    return { headline: i18n.t('passkeyNewEntryFor', pending.rpId), detail };
-  }
-  const who = match.username ? `"${match.title}" (${match.username})` : `"${match.title}"`;
-  const headline = pending.kind === 'get'
-    ? i18n.t('passkeySignInAs', who)
-    : (match.hasPasskey ? i18n.t('passkeyReplaceIn', who) : i18n.t('passkeySaveTo', who));
-  return { headline, detail };
-}
 
 // The localised name of an address form the content script reported: a shipping or billing
 // purpose plus its position on the page. A report without them (an older content script) falls
@@ -909,6 +864,7 @@ if (typeof document !== 'undefined') {
       default:
         break;
     }
+    if (PASSKEY_PANELS.includes(name)) document.getElementById(name + '-title').focus?.();
     return true;
   }
 
@@ -944,7 +900,7 @@ if (typeof document !== 'undefined') {
   }
 
   function buildLetterAvatarElement(title) {
-    const avatar = document.createElement('div');
+    const avatar = document.createElement('span');
     avatar.className = 'letter-avatar';
     avatar.style.backgroundColor = entryVisuals.colorForTitle(title);
     avatar.setAttribute('role', 'img');
@@ -1960,7 +1916,7 @@ if (typeof document !== 'undefined') {
   }
 
   sendPasskeyCreateConfirm = function (requestId, entryId, replace) {
-    submitPasskeyApproval({ type: 'passkeyCreateConfirm', requestId, entryId, replace: !!replace }, 'create');
+    submitPasskeyApproval(createConfirmMessage(requestId, entryId, replace), 'create');
   };
 
   sendPasskeyGetApprove = function (requestId, entryId) {
@@ -1976,50 +1932,55 @@ if (typeof document !== 'undefined') {
 
   renderPasskeyPicker = function (pending) {
     passkeyPickerListEl.innerHTML = '';
+    const isCreate = pending.kind === 'create';
     (pending.matches || []).forEach((credential) => {
       const item = document.createElement('li');
-      item.className = 'credential-row';
-      item.appendChild(buildLetterAvatarElement(credential.title));
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'credential-row';
+      row.appendChild(buildLetterAvatarElement(credential.title));
 
-      const textCol = document.createElement('div');
+      const textCol = document.createElement('span');
       textCol.className = 'credential-text';
-      const title = document.createElement('div');
+      const title = document.createElement('span');
       title.className = 'credential-title';
       title.textContent = credential.title;
       textCol.appendChild(title);
       if (credential.username) {
-        const username = document.createElement('div');
+        const username = document.createElement('span');
         username.className = 'credential-username';
         username.textContent = credential.username;
         textCol.appendChild(username);
       }
-      item.appendChild(textCol);
+      row.appendChild(textCol);
 
       if (credential.hasPasskey) {
-        item.appendChild(buildPasskeyBadgeElement());
+        row.appendChild(buildPasskeyBadgeElement());
       }
 
-      item.addEventListener('click', () => {
-        if (pending.kind === 'create') {
-          // An entry that already carries a passkey must go through the same "Replace
-          // passkey?" confirm every other route to that panel uses — never straight to
-          // `sendPasskeyCreateConfirm`, which would silently overwrite it.
-          if (credential.hasPasskey) {
-            showPasskeySaveOrReplacePanel(pending, 'passkey-replace', credential.id, credential);
-          } else {
-            showPasskeySaveOrReplacePanel(pending, 'passkey-save', credential.id, credential);
-          }
+      row.addEventListener('click', () => {
+        if (isCreate) {
+          showPasskeySaveOrReplacePanel(pending, credential);
         } else {
           sendPasskeyGetApprove(pending.requestId, credential.id);
         }
       });
+      item.appendChild(row);
       passkeyPickerListEl.appendChild(item);
     });
+    const saveAsNew = document.getElementById('passkey-picker-as-new-btn');
+    saveAsNew.hidden = !isCreate;
+    saveAsNew.onclick = isCreate ? () => sendPasskeyCreateConfirm(pending.requestId, null, false) : null;
   };
 
-  function renderPasskeyDetails(prefix, pending, overrideMatch) {
-    const matches = pending.matches || [];
-    const match = overrideMatch || (matches.length === 1 ? matches[0] : null);
+  function showPasskeyPicker(pending) {
+    document.getElementById('passkey-picker-summary').textContent = passkeyCeremonySummary(pending);
+    renderPasskeyPicker(pending);
+    document.getElementById('passkey-picker-cancel-btn').onclick = () => sendPasskeyCancel(pending.requestId);
+    showPanel('passkey-picker');
+  }
+
+  function renderPasskeyDetails(prefix, pending, match) {
     document.getElementById(prefix + '-summary').textContent = match ? '' : i18n.t('passkeyNewEntryNote');
     const details = document.getElementById(prefix + '-detail');
     details.innerHTML = '';
@@ -2039,16 +2000,21 @@ if (typeof document !== 'undefined') {
     }
   }
 
-  /// Shared by the direct 0/1-match routing in `renderPasskeyCeremonyPanel` and by the
-  /// picker's row click handler (which needs to show Save/Replace for the entry the user
-  /// just picked, rather than confirming immediately).
-  function showPasskeySaveOrReplacePanel(pending, panel, entryId, overrideMatch) {
-    const isReplace = panel === 'passkey-replace';
-    renderPasskeyDetails(isReplace ? 'passkey-replace' : 'passkey-save', pending, overrideMatch);
-    document.getElementById(isReplace ? 'passkey-replace-btn' : 'passkey-save-btn').onclick =
-      () => sendPasskeyCreateConfirm(pending.requestId, entryId, isReplace);
+  // The suggested target and a picker selection both require a separate confirmation.
+  function showPasskeySaveOrReplacePanel(pending, match) {
+    const isReplace = !!match?.hasPasskey;
+    const panel = isReplace ? 'passkey-replace' : 'passkey-save';
+    renderPasskeyDetails(panel, pending, match);
+    document.getElementById(panel + '-btn').onclick =
+      () => sendPasskeyCreateConfirm(pending.requestId, match?.id ?? null, isReplace);
     document.getElementById(isReplace ? 'passkey-replace-cancel-btn' : 'passkey-cancel-btn').onclick =
       () => sendPasskeyCancel(pending.requestId);
+    const chooseEntry = document.getElementById(panel + '-choose-entry-btn');
+    chooseEntry.hidden = (pending.matches || []).length <= 1;
+    chooseEntry.onclick = () => showPasskeyPicker(pending);
+    const saveAsNew = document.getElementById(panel + '-as-new-btn');
+    saveAsNew.hidden = !match;
+    saveAsNew.onclick = () => sendPasskeyCreateConfirm(pending.requestId, null, false);
     showPanel(panel);
   }
 
@@ -2064,27 +2030,21 @@ if (typeof document !== 'undefined') {
     const panel = choosePasskeyPanel(pending);
     if (!panel) return false;
 
-    const summaryText = passkeyCeremonySummary(pending);
-    const matches = pending.matches || [];
-    const entryId = matches.length === 1 ? matches[0].id : undefined;
-
     if (panel === 'passkey-picker') {
-      document.getElementById('passkey-picker-summary').textContent = summaryText;
-      renderPasskeyPicker(pending);
-      document.getElementById('passkey-picker-cancel-btn').onclick = () => sendPasskeyCancel(pending.requestId);
-      showPanel('passkey-picker');
+      showPasskeyPicker(pending);
       return true;
     }
 
     if (panel === 'passkey-use') {
-      renderPasskeyDetails('passkey-use', pending);
-      document.getElementById('passkey-approve-btn').onclick = () => sendPasskeyGetApprove(pending.requestId, entryId);
+      const match = pending.matches[0];
+      renderPasskeyDetails('passkey-use', pending, match);
+      document.getElementById('passkey-approve-btn').onclick = () => sendPasskeyGetApprove(pending.requestId, match.id);
       document.getElementById('passkey-use-cancel-btn').onclick = () => sendPasskeyCancel(pending.requestId);
       showPanel('passkey-use');
       return true;
     }
 
-    showPasskeySaveOrReplacePanel(pending, panel, entryId);
+    showPasskeySaveOrReplacePanel(pending, preferredMatch(pending) || pending.matches?.[0]);
     return true;
   };
 
