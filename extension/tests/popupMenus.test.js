@@ -1,5 +1,5 @@
-// The popup header: a single-key generator button, the "+" menu (creation only) and the "more"
-// menu (Open MyPass, Lock MyPass, Help) as macOS-style dropdowns with the WAI-ARIA menu-button
+// The popup header: the "+" menu (creation only) and the "more" menu (Open MyPass, Password
+// generator, Lock MyPass, Help) as macOS-style dropdowns with the WAI-ARIA menu-button
 // keyboard model; and the locked panel keeps its form centred and stable when an error appears.
 const assert = require('node:assert');
 const { test } = require('node:test');
@@ -36,15 +36,29 @@ function block(id) {
   return html.match(new RegExp(`<div id="${id}"[\\s\\S]*?</div>`))?.[0] || '';
 }
 
-test('the generator button is one key turned 45 degrees and keeps its accessible name', () => {
-  const button = html.match(/<button id="open-generator-btn"[\s\S]*?<\/button>/)?.[0];
-  assert.ok(button);
-  assert.match(button, /data-i18n-aria-label="passwordGenerator"/);
-  assert.match(button, /data-i18n-title="passwordGenerator"/);
-  assert.match(button, /rotate\(-45 12 12\)/);
-  assert.equal((button.match(/<circle/g) || []).length, 1, 'one key bow, no dice pips');
-  assert.doesNotMatch(button, /<rect/);
-  assert.match(button, /stroke="currentColor"/);
+test('generator_opens_from_more_menu', () => {
+  assert.doesNotMatch(html, /id="open-generator-btn"/);
+
+  for (const tabUrl of ['https://example.com/login', 'chrome://newtab/']) {
+    const h = openPopup({ tabUrl, reply: () => ({ type: 'credentialList', credentials: [] }) });
+    assert.ok(press(h, 'more-menu-btn', 'ArrowDown'));
+    assert.equal(h.focused(), 'open-app-menu-btn');
+    assert.ok(press(h, 'more-menu', 'ArrowDown', h.el(h.focused())));
+    assert.equal(h.focused(), 'password-generator-menu-btn');
+    // Enter uses the focused button's native click.
+    assert.equal(press(h, 'more-menu', 'Enter', h.el(h.focused())), false);
+    h.fire(h.focused(), 'click');
+    assert.equal(h.el('more-menu').hidden, true);
+    assert.equal(h.windowsCreated.length, 1);
+    const opened = new URL(h.windowsCreated[0]);
+    assert.equal(opened.pathname, '/generator.html');
+    assert.equal(opened.searchParams.get('purpose'), 'autofill');
+    if (tabUrl === 'https://example.com/login') {
+      assert.equal(opened.searchParams.get('url'), 'https://example.com/login');
+    } else {
+      assert.ok(!opened.searchParams.has('url'));
+    }
+  }
 });
 
 test('both header buttons are menu buttons wired to role=menu dropdowns', () => {
@@ -83,11 +97,11 @@ test('the + menu holds only creation items: New login, card, note, address, file
   assert.doesNotMatch(markup, /lock-vault-btn|help|lockMyPass/);
 });
 
-test('the more menu lists Open MyPass, a separator, Lock MyPass and Help', () => {
+test('the more menu lists Open MyPass, Password generator, a separator, Lock MyPass and Help', () => {
   const markup = block('more-menu');
-  assert.match(markup, /id="open-app-menu-btn"[\s\S]*data-i18n="openMyPass"[\s\S]*<hr class="mp-menu-separator">[\s\S]*id="lock-vault-btn"[\s\S]*data-i18n="lockMyPass"[\s\S]*id="help-menu-btn"[\s\S]*data-i18n="help"/);
-  assert.equal((markup.match(/role="menuitem"/g) || []).length, 3);
-  assert.equal((markup.match(/tabindex="-1"/g) || []).length, 3);
+  assert.match(markup, /id="open-app-menu-btn"[\s\S]*data-i18n="openMyPass"[\s\S]*id="password-generator-menu-btn"[^>]*role="menuitem"[^>]*tabindex="-1"[\s\S]*data-i18n="passwordGenerator"[\s\S]*<hr class="mp-menu-separator">[\s\S]*id="lock-vault-btn"[\s\S]*data-i18n="lockMyPass"[\s\S]*id="help-menu-btn"[\s\S]*data-i18n="help"/);
+  assert.equal((markup.match(/role="menuitem"/g) || []).length, 4);
+  assert.equal((markup.match(/tabindex="-1"/g) || []).length, 4);
 });
 
 test('opening a menu focuses its first row; arrows wrap, Home/End jump', () => {
@@ -97,6 +111,8 @@ test('opening a menu focuses its first row; arrows wrap, Home/End jump', () => {
   assert.equal(h.el('more-menu-btn').getAttribute('aria-expanded'), 'true');
   assert.equal(h.focused(), 'open-app-menu-btn');
   assert.ok(press(h, 'more-menu', 'ArrowDown', h.el('open-app-menu-btn')));
+  assert.equal(h.focused(), 'password-generator-menu-btn');
+  press(h, 'more-menu', 'ArrowDown', h.el('password-generator-menu-btn'));
   assert.equal(h.focused(), 'lock-vault-btn');
   press(h, 'more-menu', 'ArrowDown', h.el('lock-vault-btn'));
   assert.equal(h.focused(), 'help-menu-btn');

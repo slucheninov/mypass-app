@@ -618,14 +618,6 @@
     <div id="browser-chrome" hidden>
       <div class="browser-tools">
         <input id="vault-search" type="search" autocomplete="off" data-i18n-placeholder="search">
-        <button id="open-generator-btn" type="button" class="icon-btn" data-i18n-aria-label="passwordGenerator" data-i18n-title="passwordGenerator">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <g transform="rotate(-45 12 12)">
-              <circle cx="6.5" cy="12" r="3.5"></circle>
-              <path d="M10 12h11.5M18.5 12v3M15.5 12v2.5"></path>
-            </g>
-          </svg>
-        </button>
         <button id="add-entry-btn" type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="add-entry-menu" data-i18n-aria-label="addItem" data-i18n-title="addItem">+</button>
         <button id="more-menu-btn" type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu" data-i18n-aria-label="moreActions" data-i18n-title="moreActions">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor">
@@ -637,6 +629,7 @@
         <div id="add-entry-menu" class="mp-menu" role="menu" data-i18n-aria-label="addItem" hidden></div>
         <div id="more-menu" class="mp-menu" role="menu" data-i18n-aria-label="moreActions" hidden>
           <button id="open-app-menu-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="openMyPass"></span></button>
+          <button id="password-generator-menu-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="passwordGenerator"></span></button>
           <hr class="mp-menu-separator">
           <button id="lock-vault-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="lockMyPass"></span><span id="lock-shortcut-hint" class="mp-menu-shortcut" aria-hidden="true" hidden></span></button>
           <button id="help-menu-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="help"></span></button>

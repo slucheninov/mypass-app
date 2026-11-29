@@ -696,6 +696,7 @@ if (typeof document !== 'undefined') {
   const moreMenuBtn = document.getElementById('more-menu-btn');
   const moreMenu = document.getElementById('more-menu');
   const openAppMenuBtn = document.getElementById('open-app-menu-btn');
+  const passwordGeneratorMenuBtn = document.getElementById('password-generator-menu-btn');
   const lockVaultBtn = document.getElementById('lock-vault-btn');
   const lockShortcutHint = document.getElementById('lock-shortcut-hint');
   const helpMenuBtn = document.getElementById('help-menu-btn');
@@ -703,7 +704,6 @@ if (typeof document !== 'undefined') {
   const helpBackBtn = document.getElementById('help-back-btn');
   const lockErrorEl = document.getElementById('lock-vault-error');
   let addEntryItems = [];
-  const openGeneratorBtn = document.getElementById('open-generator-btn');
 
   const addTotpSection = document.getElementById('add-totp-section');
   const addTotpBtn = document.getElementById('add-totp-btn');
@@ -827,7 +827,7 @@ if (typeof document !== 'undefined') {
   }
 
   const addEntryDropdown = dropdownMenu(addEntryBtn, addEntryMenu, () => addEntryItems);
-  const moreDropdown = dropdownMenu(moreMenuBtn, moreMenu, () => [openAppMenuBtn, lockVaultBtn, helpMenuBtn]);
+  const moreDropdown = dropdownMenu(moreMenuBtn, moreMenu, () => [openAppMenuBtn, passwordGeneratorMenuBtn, lockVaultBtn, helpMenuBtn]);
 
   function closeHelp(returnFocus) {
     if (helpPopover.hidden) return;
@@ -864,7 +864,6 @@ if (typeof document !== 'undefined') {
     const browse = name === 'credential-list' || name === 'empty';
     browserChrome.hidden = !browse;
     vaultSearch.hidden = !browse;
-    openGeneratorBtn.hidden = !browse;
     addEntryBtn.hidden = !browse;
     moreMenuBtn.hidden = !browse;
     categoryWrap.hidden = !browse;
@@ -2314,7 +2313,6 @@ if (typeof document !== 'undefined') {
     }
     querySearch(query);
   });
-  openGeneratorBtn.addEventListener('click', openGenerator);
   // A press outside the header controls closes whatever dropdown is open.
   document.addEventListener?.('pointerdown', (event) => {
     const inside = [addEntryBtn, addEntryMenu, moreMenuBtn, moreMenu, helpPopover]
@@ -2338,6 +2336,7 @@ if (typeof document !== 'undefined') {
       showMenuError(response?.type === 'pairingRequired' ? i18n.t('connectBrowserFirst') : i18n.t('openAppFailed'));
     });
   });
+  passwordGeneratorMenuBtn.addEventListener('click', openGenerator);
   helpMenuBtn.addEventListener('click', () => {
     closeHeaderMenus();
     helpPopover.hidden = false;
