@@ -12,8 +12,7 @@ use crate::events::{
 };
 use crate::files::{FileGrants, TauriFilePicker};
 use crate::hotkeys::ConflictGate;
-use crate::lifecycle::ShellEffects;
-use crate::lifecycle::{ExitGate, QuitPort};
+use crate::lifecycle::{ExitGate, QuitPort, ShellEffects};
 use crate::shell::{TauriWindowOps, WindowOps};
 use crate::shell_runtime::{hide_panel, TauriQuitPort, TauriTarget};
 use crate::state::{AppState, ShellState, SystemProcessLookup};

@@ -22,7 +22,7 @@ use crate::fields::{
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
-use mypass_core::duplicates::duplicate_groups;
+use mypass_core::duplicates::{duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
 use mypass_core::passkey::{b64url, parse_created, PasskeyRecord};
@@ -113,9 +113,7 @@ pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
                 .map(|entry| DuplicateMemberDto {
                     id: entry.uuid.simple().to_string(),
                     title: entry.title().to_owned(),
-                    has_password: entry
-                        .field("Password")
-                        .is_some_and(|value| !value.is_empty()),
+                    has_password: has_password(entry),
                     modified: timestamp_ms(entry.modified),
                     revision: revision_of(entry),
                 })
@@ -438,8 +436,6 @@ fn summary(item: &Item<'_>, audit: &Audit) -> EntrySummary {
         subtitle: subtitle(e),
         entry_type: e.entry_type().into(),
         favorite: e.is_favorite(),
-        has_username: e.field("UserName").is_some_and(|value| !value.is_empty()),
-        has_password: e.field("Password").is_some_and(|value| !value.is_empty()),
         has_totp: e.otp_source().is_some(),
         has_passkey: e.has_passkey(),
         attachment_count: count_u32(e.attachments.len()),

@@ -1080,11 +1080,6 @@ mod tests {
         }
         assert_eq!(MessageDialogResult::default(), MessageDialogResult::Cancel);
     }
-}
-
-#[cfg(test)]
-mod tray_click_tests {
-    use super::*;
 
     #[test]
     fn left_and_right_release_open_the_same_menu_free_panel() {
