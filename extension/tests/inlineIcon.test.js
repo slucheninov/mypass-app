@@ -1185,6 +1185,19 @@ test('inline_reply_accepts_query_and_fragment_changes_in_the_same_document', () 
   assert.deepEqual(scene.writes, ['password']);
 });
 
+test('inline_reply_does_not_fill_the_original_password_after_it_becomes_css_hidden', () => {
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  assert.equal(select(true), true);
+  scene.documentRef.defaultView.getComputedStyle = (node) => ({
+    visibility: node === scene.clickedPassword ? 'hidden' : 'visible', opacity: '1',
+  });
+  assert.equal(isFieldVisible(scene.clickedPassword), true, 'the original field still takes the offsetParent fast path');
+  reply(requested[0].inlineRequestId);
+  assert.deepEqual(scene.writes, []);
+  assert.equal(scene.clickedPassword.value, '');
+});
+
 test('inline_reply_rejects_ambiguous_unsafe_or_navigated_targets', () => {
   for (const variant of ['ambiguous', 'wrong-form', 'hidden', 'retyped', 'new-password']) {
     const scene = passwordStep();

@@ -209,10 +209,10 @@
       const matches = matchingInlineControls(form, identity);
       if (matches.length !== 1 || matches[0].name !== target.name) return null;
       input = matches[0];
-      if (!shared.formDetection.isControlOnPage(input)) return null;
     }
     return input.tagName === 'INPUT' && input.type === 'password'
       && passwordAutocomplete(input) === target.autocomplete && isCurrentInlineControl(input, target, root)
+      && shared.formDetection.isControlOnPage(input)
       ? input : null;
   }
 
