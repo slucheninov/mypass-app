@@ -4,6 +4,7 @@ var mypassPasskeySheet = (function () {
   const { choosePasskeyPanel, preferredMatch, createConfirmMessage } =
     typeof require === 'function' ? require('./passkey-approval.js') : mypassPasskeyApproval;
   const APPROVAL_VISIBLE_MS = 500;
+  const MAX_FRAME_GAP_MS = 100;
   const RECT_EPSILON_PX = 1;
   const SHEET_VISIBILITY_TIMEOUT_MS = 1500;
 
@@ -101,6 +102,7 @@ var mypassPasskeySheet = (function () {
       view.clearTimeout(state.visibilityTimer);
       stopGeometryFrame(state);
       state.observer.disconnect();
+      document.removeEventListener('visibilitychange', state.onVisibilityChange, true);
       view.removeEventListener('pagehide', state.onExit);
       view.removeEventListener('resize', state.onGeometryChange);
       view.removeEventListener('scroll', state.onGeometryChange);
@@ -146,18 +148,34 @@ var mypassPasskeySheet = (function () {
     }
 
     function stopGeometryFrame(state) {
+      state.lastFrameAt = null;
       if (state.geometryFrame === null) return;
       view.cancelAnimationFrame(state.geometryFrame);
       state.geometryFrame = null;
     }
 
+    function restartVisibilityClocks(state, since) {
+      for (const sample of state.buttonVisibility.values()) {
+        if (sample) sample.since = since;
+      }
+    }
+
     function updateGeometryFrame(state) {
+      if (document.hidden) {
+        stopGeometryFrame(state);
+        return;
+      }
       for (const sample of state.buttonVisibility.values()) {
         if (!sample) continue;
+        if (state.geometryFrame !== null) return;
         // Movement can occur between visibility notifications, including after the guard matures.
-        state.geometryFrame ??= view.requestAnimationFrame(() => {
+        const previousFrameAt = state.lastFrameAt ?? view.performance.now();
+        state.geometryFrame = view.requestAnimationFrame(() => {
           state.geometryFrame = null;
           if (!isLive(state)) return;
+          const frameAt = view.performance.now();
+          if (frameAt - previousFrameAt > MAX_FRAME_GAP_MS) restartVisibilityClocks(state, frameAt);
+          state.lastFrameAt = frameAt;
           sampleGeometry(state);
           updateGeometryFrame(state);
         });
@@ -188,13 +206,23 @@ var mypassPasskeySheet = (function () {
     }
 
     function approvalVisible(state, node) {
+      if (document.hidden) return false;
       // Apply any occlusion already recorded by the browser before it runs the
       // observer callback. Native keyboard activation generates this same click.
       recordVisibility(state, state.observer.takeRecords());
       const sample = state.buttonVisibility.get(node);
+      if (!sample) return false;
+      const checkedAt = view.performance.now();
+      if (state.lastFrameAt === null || checkedAt - state.lastFrameAt > MAX_FRAME_GAP_MS) {
+        // A pending frame ID alone does not prove that its callback will run.
+        restartVisibilityClocks(state, checkedAt);
+        stopGeometryFrame(state);
+        updateGeometryFrame(state);
+        return false;
+      }
       // A button can move or resize without a new visibility notification.
-      return sample != null && recordGeometry(state, node, state.host.getBoundingClientRect())
-        && view.performance.now() - sample.since >= APPROVAL_VISIBLE_MS;
+      return recordGeometry(state, node, state.host.getBoundingClientRect())
+        && checkedAt - sample.since >= APPROVAL_VISIBLE_MS;
     }
 
     function button(state, parent, label, action, { className, needsVisibility } = {}) {
@@ -380,12 +408,17 @@ var mypassPasskeySheet = (function () {
 
       const state = {
         model, host, root, dialog, heading, body, buttonVisibility: new Map(), sawVisiblePanel: false,
-        geometryFrame: null,
+        geometryFrame: null, lastFrameAt: null,
         priorFocus: document.activeElement,
         initialPanel: panel,
         preferred: preferredMatch(model),
         onExit(event) {
           if (event.isTrusted === true) close(state, false);
+        },
+        onVisibilityChange(event) {
+          if (event.isTrusted !== true || !isLive(state)) return;
+          restartVisibilityClocks(state, view.performance.now());
+          updateGeometryFrame(state);
         },
         onGeometryChange(event) {
           if (event.isTrusted === true && isLive(state)) sampleGeometry(state);
@@ -408,6 +441,7 @@ var mypassPasskeySheet = (function () {
       render(state, panel, state.preferred || model.matches?.[0]);
 
       active = state;
+      document.addEventListener('visibilitychange', state.onVisibilityChange, true);
       view.addEventListener('pagehide', state.onExit);
       view.addEventListener('resize', state.onGeometryChange);
       view.addEventListener('scroll', state.onGeometryChange);

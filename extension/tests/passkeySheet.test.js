@@ -36,6 +36,10 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
   let shadow;
   let focused = true;
   document.hasFocus = () => focused;
+  document.hidden = false;
+  document.removeEventListener = (type, listener) => {
+    document.listeners[type] = (document.listeners[type] || []).filter((fn) => fn !== listener);
+  };
   // miniDom exposes every shadow root and does not retarget focus. Model those browser
   // boundaries here while keeping the actual render tree and action listeners under test.
   document.createElement = (tag) => {
@@ -118,14 +122,26 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     assert.ok(found, `expected button: ${label}`);
     return found;
   }
+  function frame() {
+    for (const id of [...frames.keys()]) {
+      const fn = frames.get(id);
+      frames.delete(id);
+      fn?.(time);
+    }
+  }
   return {
     controller, document, prior, outside, sent,
     get host() { return host; },
     get shadow() { return shadow; },
     get close() { return shadow.querySelector(`button[aria-label="${t('cancel')}"]`); },
-    elapsed(ms, runTimers = true) {
+    elapsed(ms, { runTimers = true, runFrames = true } = {}) {
       for (const observer of observers) observer.callback(observer.takeRecords());
-      time += ms;
+      const end = time + ms;
+      while (runFrames && !document.hidden && time < end) {
+        time = Math.min(time + 16, end);
+        frame();
+      }
+      time = end;
       if (!runTimers) return;
       for (const [id, timer] of timers) {
         if (timer.at > time) continue;
@@ -144,12 +160,11 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     blurWindow() { focused = false; },
     get pendingTimers() { return timers.size; },
     get pendingFrames() { return frames.size; },
-    frame() {
-      for (const id of [...frames.keys()]) {
-        const fn = frames.get(id);
-        frames.delete(id);
-        fn?.(time);
-      }
+    frame,
+    cancelFrames() { frames.clear(); },
+    setHidden(hidden) {
+      document.hidden = hidden;
+      document.documentElement.dispatchEvent(event('visibilitychange', { target: document }));
     },
     exit(isTrusted = true) { windowEvents.dispatchEvent(event('pagehide', { isTrusted })); },
     windowEvent(type) { windowEvents.dispatchEvent(event(type)); },
@@ -358,7 +373,7 @@ test('sheet_teardown_is_ceremony_scoped', () => {
 
   const timerDelayed = harness();
   assert.equal(timerDelayed.controller.show(ceremony), true);
-  timerDelayed.elapsed(ceremony.deadlineMs, false);
+  timerDelayed.elapsed(ceremony.deadlineMs, { runTimers: false });
   click(timerDelayed.button('approve'));
   assert.equal(timerDelayed.host.isConnected, false);
   assert.deepEqual(timerDelayed.sent, []);
@@ -478,22 +493,78 @@ test('a frame detects sheet movement that is reversed before clicking', () => {
   const originalButtonRect = approve.getBoundingClientRect;
   const originalHostRect = h.host.getBoundingClientRect;
   h.elapsed(600);
-  h.frame();
 
   // Model a translated document root with no visibility, resize or scroll notification.
   approve.getBoundingClientRect = () => ({ ...originalButtonRect(), x: 420, y: 340 });
   h.host.getBoundingClientRect = () => ({ ...originalHostRect(), x: 420, y: 340 });
-  h.elapsed(300);
-  h.frame();
+  h.elapsed(16);
   approve.getBoundingClientRect = originalButtonRect;
   h.host.getBoundingClientRect = originalHostRect;
 
   click(approve);
   assert.deepEqual(h.sent, [], 'returning to the original position needs a fresh guard');
   h.elapsed(499);
-  h.frame();
   click(approve);
   assert.deepEqual(h.sent, []);
+  h.elapsed(1);
+  click(approve);
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+});
+
+test('a stopped frame loop refuses approval and resumes the full guard', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const approve = h.button('approve');
+  const originalRect = approve.getBoundingClientRect;
+  h.elapsed(500);
+  h.cancelFrames();
+
+  approve.getBoundingClientRect = () => ({ ...originalRect(), x: 420 });
+  h.elapsed(250);
+  approve.getBoundingClientRect = originalRect;
+  h.elapsed(250);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'approval requires recent frame sampling');
+
+  h.elapsed(499);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'recovery starts a fresh guard');
+  h.elapsed(1);
+  click(approve);
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+});
+
+test('a frame after a sampling gap restarts an otherwise mature guard', () => {
+  for (const sampledMs of [0, 500]) {
+    const h = harness();
+    assert.equal(h.controller.show(ceremony), true);
+    const approve = h.button('approve');
+    h.elapsed(sampledMs);
+    h.elapsed(501, { runFrames: false });
+    h.frame();
+    click(approve);
+    assert.deepEqual(h.sent, [], 'a fresh frame cannot validate the unsampled interval');
+
+    h.elapsed(499);
+    click(approve);
+    assert.deepEqual(h.sent, []);
+    h.elapsed(1);
+    click(approve);
+    expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+  }
+});
+
+test('returning to a visible tab requires a fresh guard even after a brief transition', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const approve = h.button('approve');
+  h.elapsed(500);
+  h.setHidden(true);
+  h.elapsed(50);
+  h.setHidden(false);
+  h.elapsed(499);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'the guard starts again when the tab becomes visible');
   h.elapsed(1);
   click(approve);
   expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
