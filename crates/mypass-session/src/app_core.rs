@@ -1240,6 +1240,10 @@ impl AppCore {
                         }
                         *live = adopted;
                         Ok(((), true))
+                    })
+                    .or_else(|error| match error {
+                        SessionError::Locked | SessionError::NoVault => Ok(None),
+                        other => Err(other),
                     })?
                     .ok_or(SessionError::ChangedOnDisk)?;
                 self.session.flush()?;
@@ -2684,6 +2688,21 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_merge_reports_a_lock_after_the_writable_check() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, false);
+        let request = duplicate_request(&f, keeper, donor);
+        let incarnation = request.session_ref.parse().unwrap();
+
+        f.core.writable().unwrap();
+        f.core.vault_lock().unwrap();
+
+        let result =
+            editing::merge_duplicates(&f.core.session, incarnation, keeper, donor, &request);
+        assert_eq!(code(result.map_err(ApiError::from)), ErrorCode::Locked);
+    }
+
+    #[test]
     fn duplicate_merge_rejects_stale_or_ineligible_pairs_without_writing() {
         let f = fx_open();
         let (keeper, donor, _) = duplicate_pair(&f, false);
@@ -2734,6 +2753,9 @@ mod tests {
         for id in [Uuid::new_v4(), marked, deleted] {
             let mut ineligible = request.clone();
             ineligible.donor_id = id.simple().to_string();
+            assert_duplicate_refused(&f, ineligible, ErrorCode::NotFound);
+            let mut ineligible = request.clone();
+            ineligible.keeper_id = id.simple().to_string();
             assert_duplicate_refused(&f, ineligible, ErrorCode::NotFound);
         }
 

@@ -1317,12 +1317,12 @@ impl VaultSession {
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
-            if incarnation.is_some_and(|i| i != inner.incarnation) {
-                return Ok(None);
-            }
             let Some(db) = &inner.db else {
                 return Err(inner.not_unlocked());
             };
+            if incarnation.is_some_and(|i| i != inner.incarnation) {
+                return Ok(None);
+            }
             let mut draft = db.clone();
             let (r, changed) = f(&mut draft, now)?;
             if !changed {
@@ -1450,8 +1450,8 @@ impl VaultSession {
     }
 
     /// [`VaultSession::mutate_tracked`] that runs only while the session still holds the vault
-    /// of `incarnation`; `Ok(None)` (nothing changed) otherwise. The check and the edit happen
-    /// under one acquisition of the session lock.
+    /// of `incarnation`; `Ok(None)` for a different unlocked vault. The state and incarnation
+    /// checks and the edit happen under one acquisition of the session lock.
     pub(crate) fn mutate_if_incarnation<R>(
         &self,
         incarnation: u64,
