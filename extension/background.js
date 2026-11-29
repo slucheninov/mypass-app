@@ -326,10 +326,12 @@ function sendApplyFill(tabId, credentialResponse, requestUrl) {
 // so no version guard is needed. Only used on the sender (content-script) branch — the
 // popup branch has no sender.frameId/documentId and scopes to frameId 0 instead, see
 // sendApplyFill above.
-function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl) {
+function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, inlineRequestId) {
+  const message = buildApplyFillMessage(credentialResponse, requestUrl);
+  if (inlineRequestId !== undefined) message.inlineRequestId = inlineRequestId;
   chrome.tabs.sendMessage(
     tabId,
-    buildApplyFillMessage(credentialResponse, requestUrl),
+    message,
     { frameId: sender.frameId, documentId: sender.documentId },
     () => {
       if (chrome.runtime.lastError) {
@@ -429,7 +431,7 @@ function deliverGeneratedOrFilled(message, sender, sendResponse, response, previ
       : Promise.resolve();
   recorded.then(() => {
     if (message.type === "fillCredential" && response && response.type === "credential") {
-      relayFillToActiveTab(response, message.url, sender);
+      relayFillToActiveTab(response, message.url, sender, message.inlineRequestId);
       sendResponse(stripCredentialSecrets(response));
       return;
     }
@@ -513,7 +515,7 @@ async function migrateLocalPasswordHistoryOnce() {
   await clearLocalPasswordHistory();
 }
 
-function relayFillToActiveTab(credentialResponse, requestUrl, sender) {
+function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequestId) {
   const senderTarget = resolveSenderFillTarget(sender, requestUrl);
 
   if (senderTarget) {
@@ -533,9 +535,11 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender) {
       console.warn("MyPass: applyFill aborted — no documentId on the sender; refusing an unscoped tab-wide delivery");
       return;
     }
-    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl);
+    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId);
     return;
   }
+
+  if (inlineRequestId !== undefined) return;
 
   // No sender.tab — the request came from the popup, which has no content-script
   // sender info at all. Fall back to the original active-tab lookup; this only works
@@ -2515,7 +2519,9 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  sendNativeMessageWithPairing(message).then((response) => {
+  // Keep the inline correlation id inside the extension.
+  const { inlineRequestId, ...nativeMessage } = message;
+  sendNativeMessageWithPairing(nativeMessage).then((response) => {
     deliverGeneratedOrFilled(message, sender, sendResponse, response, false);
   });
 
