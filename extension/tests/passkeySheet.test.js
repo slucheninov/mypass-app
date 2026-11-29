@@ -62,7 +62,9 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
   };
   const windowEvents = createElement('window');
   const timers = new Map();
+  const frames = new Map();
   let nextTimer = 0;
+  let nextFrame = 0;
   let time = 0;
   const observers = [];
   class FakeObserver {
@@ -94,7 +96,13 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
       timers.set(id, { fn, at: time + delay });
       return id;
     },
-    clearTimeout(id) { timers.delete(id); }
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame(fn) {
+      const id = ++nextFrame;
+      frames.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) { frames.delete(id); }
   });
   const sent = [];
   const controller = createController({
@@ -135,6 +143,14 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     },
     blurWindow() { focused = false; },
     get pendingTimers() { return timers.size; },
+    get pendingFrames() { return frames.size; },
+    frame() {
+      for (const id of [...frames.keys()]) {
+        const fn = frames.get(id);
+        frames.delete(id);
+        fn?.(time);
+      }
+    },
     exit(isTrusted = true) { windowEvents.dispatchEvent(event('pagehide', { isTrusted })); },
     windowEvent(type) { windowEvents.dispatchEvent(event(type)); },
     button
@@ -330,10 +346,13 @@ test('sheet_teardown_is_ceremony_scoped', () => {
   assert.equal(h.host.isConnected, false);
   assert.equal(h.pendingTimers, 0);
   assert.equal(h.controller.show(third), true);
+  h.elapsed(0);
+  assert.equal(h.pendingFrames, 1);
   h.controller.dispose();
   h.controller.dispose();
   assert.equal(h.host.isConnected, false);
   assert.equal(h.pendingTimers, 0);
+  assert.equal(h.pendingFrames, 0);
   assert.equal(h.controller.show(third), false);
   assert.deepEqual(h.sent, []);
 
@@ -365,17 +384,21 @@ test('visibility must be continuous on the activated button and queued occlusion
   const panel = h.shadow.querySelector('section');
   h.elapsed(600);
   h.visibility(panel, true);
+  assert.equal(h.pendingFrames, 0, 'a visible panel alone does not start geometry sampling');
   click(approve);
   assert.deepEqual(h.sent, [], 'a covered button cannot approve even after the initial guard');
 
   h.visibility(approve, true);
+  assert.equal(h.pendingFrames, 1);
   h.elapsed(499);
   approve.focus();
   approve.dispatchEvent(event('click', { detail: 0 }));
   assert.deepEqual(h.sent, [], 'keyboard-generated clicks have the same guard');
   h.visibility(approve, false, true);
   h.elapsed(1);
+  assert.equal(h.pendingFrames, 0, 'occlusion stops sampling when the last clock clears');
   h.visibility(approve, true);
+  assert.equal(h.pendingFrames, 1);
   h.elapsed(499);
   click(approve);
   assert.deepEqual(h.sent, [], 'occlusion restarted the 500 ms clock');
@@ -389,6 +412,7 @@ test('visibility must be continuous on the activated button and queued occlusion
   approve.dispatchEvent(event('click', { detail: 0 }));
   expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
   assert.equal(h.observers[0].targets.size, 0, 'closing disarms visibility tracking');
+  assert.equal(h.pendingFrames, 0, 'closing cancels geometry sampling');
 });
 
 test('moving a visible approval button restarts its 500 ms guard', () => {
@@ -445,6 +469,34 @@ test('viewport and sheet scroll samples catch movement between clicks', () => {
     click(approve);
     assert.deepEqual(h.sent, [], `movement detected on ${type} resets the clock`);
   }
+});
+
+test('a frame detects sheet movement that is reversed before clicking', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const approve = h.button('approve');
+  const originalButtonRect = approve.getBoundingClientRect;
+  const originalHostRect = h.host.getBoundingClientRect;
+  h.elapsed(600);
+  h.frame();
+
+  // Model a translated document root with no visibility, resize or scroll notification.
+  approve.getBoundingClientRect = () => ({ ...originalButtonRect(), x: 420, y: 340 });
+  h.host.getBoundingClientRect = () => ({ ...originalHostRect(), x: 420, y: 340 });
+  h.elapsed(300);
+  h.frame();
+  approve.getBoundingClientRect = originalButtonRect;
+  h.host.getBoundingClientRect = originalHostRect;
+
+  click(approve);
+  assert.deepEqual(h.sent, [], 'returning to the original position needs a fresh guard');
+  h.elapsed(499);
+  h.frame();
+  click(approve);
+  assert.deepEqual(h.sent, []);
+  h.elapsed(1);
+  click(approve);
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
 });
 
 test('unsupported visibility declines show and a covered sheet requests fallback on deadline', () => {

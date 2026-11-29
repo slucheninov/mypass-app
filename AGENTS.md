@@ -479,6 +479,8 @@ change is done.
     IntersectionObserver v2 tracks occlusion. Approve, save, replace and select require the
     activated button to have reported continuous visibility without detected movement or resizing
     of the button or sheet host for at least 500 ms, including for keyboard-generated clicks.
+    While any approval clock is running, each animation frame samples the host and every button
+    with a running clock. A geometry change beyond the one-CSS-pixel tolerance restarts that clock.
     Cancel, close and Escape remain available. Unsupported visibility tracking or a sheet that
     never reports visible within 1.5 seconds returns approval to the toolbar popup while the
     ceremony is still pending.
@@ -509,6 +511,8 @@ change is done.
        Occlusion depends on the browser's visibility heuristics. With the IntersectionObserver v2
        delay of 100 ms, a click within about 100 ms plus one frame after the page covers the
        sheet can still pass before the browser reports occlusion.
+       Movement lasting less than one frame can escape geometry sampling. Browser pinch zoom
+       scales the visual viewport without changing the layout rectangles from `getBoundingClientRect()`.
        The macOS device presence prompt names only the validated rpId.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release

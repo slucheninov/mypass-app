@@ -99,6 +99,7 @@ var mypassPasskeySheet = (function () {
       active = null;
       view.clearTimeout(state.timer);
       view.clearTimeout(state.visibilityTimer);
+      stopGeometryFrame(state);
       state.observer.disconnect();
       view.removeEventListener('pagehide', state.onExit);
       view.removeEventListener('resize', state.onGeometryChange);
@@ -135,6 +136,36 @@ var mypassPasskeySheet = (function () {
       return false;
     }
 
+    function sampleGeometry(state) {
+      let hostRect;
+      for (const [node, sample] of state.buttonVisibility) {
+        if (!sample) continue;
+        hostRect ??= state.host.getBoundingClientRect();
+        recordGeometry(state, node, hostRect);
+      }
+    }
+
+    function stopGeometryFrame(state) {
+      if (state.geometryFrame === null) return;
+      view.cancelAnimationFrame(state.geometryFrame);
+      state.geometryFrame = null;
+    }
+
+    function updateGeometryFrame(state) {
+      for (const sample of state.buttonVisibility.values()) {
+        if (!sample) continue;
+        // Movement can occur between visibility notifications, including after the guard matures.
+        state.geometryFrame ??= view.requestAnimationFrame(() => {
+          state.geometryFrame = null;
+          if (!isLive(state)) return;
+          sampleGeometry(state);
+          updateGeometryFrame(state);
+        });
+        return;
+      }
+      stopGeometryFrame(state);
+    }
+
     function recordVisibility(state, entries) {
       if (active !== state) return;
       let hostRect;
@@ -153,6 +184,7 @@ var mypassPasskeySheet = (function () {
           }
         }
       }
+      updateGeometryFrame(state);
     }
 
     function approvalVisible(state, node) {
@@ -229,6 +261,7 @@ var mypassPasskeySheet = (function () {
       heading.textContent = t(titleKey);
       for (const node of state.buttonVisibility.keys()) state.observer.unobserve(node);
       state.buttonVisibility.clear();
+      stopGeometryFrame(state);
       body.textContent = '';
       if (!picker && !match) body.appendChild(element('p', t('passkeyNewEntryNote')));
       details(body, model, match, picker);
@@ -347,6 +380,7 @@ var mypassPasskeySheet = (function () {
 
       const state = {
         model, host, root, dialog, heading, body, buttonVisibility: new Map(), sawVisiblePanel: false,
+        geometryFrame: null,
         priorFocus: document.activeElement,
         initialPanel: panel,
         preferred: preferredMatch(model),
@@ -354,11 +388,7 @@ var mypassPasskeySheet = (function () {
           if (event.isTrusted === true) close(state, false);
         },
         onGeometryChange(event) {
-          if (event.isTrusted !== true || !isLive(state)) return;
-          const hostRect = host.getBoundingClientRect();
-          for (const [node, sample] of state.buttonVisibility) {
-            if (sample) recordGeometry(state, node, hostRect);
-          }
+          if (event.isTrusted === true && isLive(state)) sampleGeometry(state);
         }
       };
       try {
