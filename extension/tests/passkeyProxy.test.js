@@ -406,6 +406,33 @@ async function popupTakesOverSheet() {
   assert.deepEqual(cancellable.dismissed, [{ requestId: active.requestId, sheetId: active.sheetId }]);
 }
 
+async function failedPopupClaimKeepsSheet() {
+  const h = sheetHarness();
+  await h.request();
+  const model = await h.showing;
+  const claim = () => new Promise((resolve) => handleRuntimeMessage({
+    type: 'claimPasskeyPopup', requestId: model.requestId
+  }, popupSender, resolve));
+  const write = mock.method(chrome.storage.session, 'set', (_items, done) => {
+    chrome.runtime.lastError = { message: 'Session storage unavailable' };
+    try {
+      done();
+    } finally {
+      chrome.runtime.lastError = null;
+    }
+  });
+  try {
+    assert.equal(await claim(), false);
+    assert.equal((await readPending()).sheet.sheetId, model.sheetId);
+    assert.deepEqual(h.dismissed, []);
+  } finally {
+    write.mock.restore();
+  }
+  assert.equal(await claim(), true);
+  assert.equal((await readPending()).sheet, undefined);
+  assert.deepEqual(h.dismissed, [{ requestId: model.requestId, sheetId: model.sheetId }]);
+}
+
 async function sheet_requires_proven_source_and_single_current_claim() {
   for (const options of [{ tabs: [] }, { tabs: [tabA, tabB] },
     { tabs: [{ ...tabA, status: 'loading' }] }, { frameUrl: 'https://sub.example.com/' }]) {
@@ -415,7 +442,7 @@ async function sheet_requires_proven_source_and_single_current_claim() {
     assert.equal(h.fallbackCalls, 1);
   }
 
-  const invalidActions = [
+  const unmatchedActions = [
     [{ ...senderA, id: 'other-extension' }],
     [{ ...senderA, tab: tabB }],
     [{ ...senderA, frameId: 1 }],
@@ -423,24 +450,36 @@ async function sheet_requires_proven_source_and_single_current_claim() {
     [{ ...senderA, origin: 'https://sub.example.com' }],
     [senderA, { requestId: 42 }],
     [senderA, { sheetId: 'invalid' }],
+  ];
+  const invalidActions = [
     [senderA, { type: 'passkeyCreateConfirm', replace: false }],
     [senderA, { entryId: 'unoffered' }],
     [senderA, { replace: true }],
   ];
-  for (const [sender, overrides] of invalidActions) {
+  for (const action of [...unmatchedActions, ...invalidActions]) {
+    const [sender, overrides] = action;
     const h = sheetHarness();
     await h.request();
     assert.equal(h.shows.length, 1);
     const [{ msg, options: showOptions }] = h.shows;
     assert.deepEqual(showOptions, { frameId: 0, documentId: 'doc-a' });
     assert.deepEqual(msg.matches, [{ id: 'offered', title: 'Example', username: 'alice', hasPasskey: true }]);
-    assert.ok(msg.deadlineMs > Date.now());
-    await sheetAction(msg, sender, overrides);
+    const { startedAt } = await readPending();
+    assert.equal(msg.approvalCutoffMs, startedAt + 100_000);
+    assert.equal(msg.deadlineMs, startedAt + 120_000);
+    assert.equal((await sheetAction(msg, sender, overrides)).error.name, 'NotAllowedError');
     assert.equal(nativeApprovals().length, 0);
-    assert.equal(h.fallbackCalls, 1);
-    assert.deepEqual(h.dismissed, [{ requestId: 41, sheetId: msg.sheetId }]);
-    await sheetAction(msg);
-    assert.equal(nativeApprovals().length, 0, 'the fallback owns the ceremony after rejection');
+    if (unmatchedActions.includes(action)) {
+      assert.equal(h.fallbackCalls, 0);
+      assert.deepEqual(h.dismissed, []);
+      assert.equal((await readPending()).sheet.sheetId, msg.sheetId);
+      assert.equal((await sheetAction(msg)).error, undefined);
+    } else {
+      assert.equal(h.fallbackCalls, 1);
+      assert.deepEqual(h.dismissed, [{ requestId: 41, sheetId: msg.sheetId }]);
+      await sheetAction(msg);
+      assert.equal(nativeApprovals().length, 0, 'the fallback owns the ceremony after rejection');
+    }
   }
 
   const ack = defer();
@@ -1142,6 +1181,7 @@ async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() 
   await test('get completion survives the watchdog', () => watchdogDuringBrowserCompletion('get'));
   await test('create completion survives the watchdog', () => watchdogDuringBrowserCompletion('create'));
   await test('opening the toolbar popup transfers approval from the sheet', popupTakesOverSheet);
+  await test('a failed popup claim leaves the sheet actionable and can be retried', failedPopupClaimKeepsSheet);
   await test('only the bound live sheet can request visibility fallback', hiddenSheetFallsBackOnlyForTheBoundRequest);
   await test('the watchdog frees a stuck browser completion after three deferrals', watchdogClearsAStuckBrowserCompletion);
   await test('a failed storage notice does not prevent the error completion', browserRetrySurvivesAFailedNoticeWrite);

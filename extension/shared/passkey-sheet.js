@@ -54,6 +54,7 @@ var mypassPasskeySheet = (function () {
     header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     h2 { margin: 0; font-size: 1.25em; }
     p, dl, ul { margin: 16px 0; }
+    .retry:empty { margin: 0; }
     dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 12px; }
     dt, .secondary { color: var(--muted); }
     dd { margin: 0; unicode-bidi: plaintext; }
@@ -72,6 +73,7 @@ var mypassPasskeySheet = (function () {
     }
     button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     button:hover { border-color: var(--focus); }
+    button:disabled { cursor: default; opacity: .6; }
     .primary, .danger { background: var(--primary); color: #fff; }
     .danger { background: var(--danger); }
     .close { font-size: 20px; line-height: 1; padding: 7px 10px; }
@@ -99,6 +101,7 @@ var mypassPasskeySheet = (function () {
       const restore = restoreFocus && ownsFocus(state) && state.priorFocus?.isConnected;
       active = null;
       view.clearTimeout(state.timer);
+      view.clearTimeout(state.approvalTimer);
       view.clearTimeout(state.visibilityTimer);
       stopGeometryFrame(state);
       state.observer.disconnect();
@@ -113,8 +116,13 @@ var mypassPasskeySheet = (function () {
 
     function isLive(state) {
       if (active !== state) return false;
-      if (!state.host.isConnected || now() >= state.model.deadlineMs) {
+      if (now() >= state.model.deadlineMs) {
         close(state);
+        return false;
+      }
+      if (!state.host.isConnected) {
+        if (!state.sawVisiblePanel) notifyUnavailable(state);
+        else close(state);
         return false;
       }
       return true;
@@ -232,7 +240,7 @@ var mypassPasskeySheet = (function () {
       node.addEventListener('click', (event) => {
         if (event.isTrusted !== true || !isLive(state) || !state.dialog.contains(node)) return;
         event.stopPropagation();
-        if (needsVisibility && !approvalVisible(state, node)) return;
+        if (needsVisibility && (disableExpiredApproval(state) || !approvalVisible(state, node))) return;
         action();
       });
       parent.appendChild(node);
@@ -243,15 +251,37 @@ var mypassPasskeySheet = (function () {
       return node;
     }
 
-    function submit(state, message) {
-      // Retire the surface before sending. The worker handles the outcome, including rejection,
-      // and a late reply has no UI to update.
-      close(state);
+    function sendSheetMessage(state, message) {
       try {
         Promise.resolve(send({ ...message, sheetId: state.model.sheetId })).catch(() => {});
       } catch {
         // The extension context may have gone away while the sheet was open.
       }
+    }
+
+    function submit(state, message) {
+      // Retire the surface before sending. A late reply has no UI to update.
+      close(state);
+      sendSheetMessage(state, message);
+    }
+
+    function notifyUnavailable(state) {
+      sendSheetMessage(state, { type: 'passkeySheetUnavailable', requestId: state.model.requestId });
+      close(state);
+    }
+
+    function disableExpiredApproval(state) {
+      if (now() <= state.model.approvalCutoffMs) return false;
+      const moveFocus = ownsFocus(state) && state.buttonVisibility.has(state.root.activeElement);
+      for (const node of state.buttonVisibility.keys()) {
+        node.disabled = true;
+        state.observer.unobserve(node);
+      }
+      state.buttonVisibility.clear();
+      stopGeometryFrame(state);
+      state.retryNote.textContent ||= t('passkeySheetApprovalExpired');
+      if (moveFocus) state.closeButton.focus({ preventScroll: true });
+      return true;
     }
 
     function cancel(state) {
@@ -342,6 +372,7 @@ var mypassPasskeySheet = (function () {
       }
       button(state, actions, t('cancel'), () => cancel(state));
       body.appendChild(actions);
+      disableExpiredApproval(state);
       if (state.host.isConnected) {
         state.dialog.scrollTop = 0;
         closeButton.focus({ preventScroll: true });
@@ -355,7 +386,7 @@ var mypassPasskeySheet = (function () {
         event.stopPropagation();
         cancel(state);
       } else if (event.key === 'Tab') {
-        const buttons = state.dialog.querySelectorAll('button');
+        const buttons = Array.from(state.dialog.querySelectorAll('button')).filter((node) => !node.disabled);
         const first = buttons[0];
         const last = buttons[buttons.length - 1];
         const focused = state.root.activeElement;
@@ -370,7 +401,8 @@ var mypassPasskeySheet = (function () {
 
     function show(model) {
       if (disposed || !Array.isArray(model?.matches)
-        || !Number.isFinite(model.deadlineMs) || now() >= model.deadlineMs) return false;
+        || !Number.isFinite(model.approvalCutoffMs) || !Number.isFinite(model.deadlineMs)
+        || model.approvalCutoffMs >= model.deadlineMs || now() >= model.deadlineMs) return false;
       const panel = choosePasskeyPanel(model);
       if (!panel) return false;
       // Re-showing the same request and sheet is idempotent by design.
@@ -401,13 +433,17 @@ var mypassPasskeySheet = (function () {
       const heading = element('h2');
       heading.setAttribute('id', 'passkey-sheet-title');
       header.appendChild(heading);
+      const retryNote = element('p');
+      retryNote.setAttribute('role', 'status');
+      retryNote.setAttribute('class', 'secondary retry');
       const body = element('div');
       dialog.appendChild(header);
+      dialog.appendChild(retryNote);
       dialog.appendChild(body);
       root.appendChild(dialog);
 
       const state = {
-        model, host, root, dialog, heading, body, buttonVisibility: new Map(), sawVisiblePanel: false,
+        model, host, root, dialog, heading, retryNote, body, buttonVisibility: new Map(), sawVisiblePanel: false,
         geometryFrame: null, lastFrameAt: null,
         priorFocus: document.activeElement,
         initialPanel: panel,
@@ -447,10 +483,13 @@ var mypassPasskeySheet = (function () {
       view.addEventListener('scroll', state.onGeometryChange);
       dialog.addEventListener('scroll', state.onGeometryChange);
       state.timer = view.setTimeout(() => close(state), Math.max(0, model.deadlineMs - now()));
+      state.approvalTimer = view.setTimeout(() => {
+        if (isLive(state)) disableExpiredApproval(state);
+      }, Math.max(0, model.approvalCutoffMs - now() + 1));
       state.visibilityTimer = view.setTimeout(() => {
         recordVisibility(state, state.observer.takeRecords());
         if (active === state && now() < model.deadlineMs && !state.sawVisiblePanel) {
-          submit(state, { type: 'passkeySheetUnavailable', requestId: model.requestId });
+          notifyUnavailable(state);
         }
       }, SHEET_VISIBILITY_TIMEOUT_MS);
       state.observer.observe(dialog);

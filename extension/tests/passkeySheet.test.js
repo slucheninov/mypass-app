@@ -13,6 +13,7 @@ const ceremony = {
   originUrl: 'https://login.example.com',
   rpId: 'example.com',
   matches: [preferred],
+  approvalCutoffMs: 2500,
   deadlineMs: 3000
 };
 
@@ -327,11 +328,11 @@ test('sheet_teardown_is_ceremony_scoped', () => {
   assert.equal(h.controller.show(ceremony), true, 'the first ceremony owns the sheet');
   const firstHost = h.host;
   const staleApprove = h.button('approve');
-  const second = { ...ceremony, requestId: 42, sheetId: 'sheet-b', deadlineMs: 2000 };
+  const second = { ...ceremony, requestId: 42, sheetId: 'sheet-b', approvalCutoffMs: 1900, deadlineMs: 2000 };
   h.elapsed(500);
   assert.equal(h.controller.show(second), true);
   assert.equal(firstHost.isConnected, false);
-  assert.equal(h.pendingTimers, 2);
+  assert.equal(h.pendingTimers, 3);
   h.controller.dismiss(ceremony);
   h.controller.dismiss({ requestId: second.requestId, sheetId: ceremony.sheetId });
   h.controller.dismiss({ requestId: ceremony.requestId, sheetId: second.sheetId });
@@ -585,17 +586,59 @@ test('unsupported visibility declines show and a covered sheet requests fallback
   h.elapsed(1);
   expectAction(h, 'passkeySheetUnavailable');
 
-  const removed = harness({ visibility: false });
-  assert.equal(removed.controller.show(ceremony), true);
-  removed.host.remove();
-  removed.elapsed(1500);
-  expectAction(removed, 'passkeySheetUnavailable');
-
   const cancel = harness({ visibility: false });
   assert.equal(cancel.controller.show(ceremony), true);
   click(cancel.button('cancel'));
   cancel.elapsed(1500);
   expectAction(cancel, 'passkeyCancelUI');
+});
+
+test('detachment detected before the visibility timeout requests fallback only for an unseen sheet', () => {
+  for (const visibility of [false, true]) {
+    const h = harness({ visibility });
+    assert.equal(h.controller.show(ceremony), true);
+    h.elapsed(0);
+    h.host.remove();
+    h.windowEvent('resize');
+    if (visibility) assert.deepEqual(h.sent, []);
+    else expectAction(h, 'passkeySheetUnavailable');
+    assert.equal(h.pendingTimers, 0);
+    assert.equal(h.pendingFrames, 0);
+  }
+});
+
+test('approval expires before the watchdog while cancellation stays available', () => {
+  for (const [model, label, candidate] of [
+    [ceremony, 'approve'],
+    [{ ...ceremony, kind: 'create', matches: [] }, 'save'],
+    [{ ...ceremony, kind: 'create', matches: [other] }, 'replace'],
+    [{ ...ceremony, kind: 'create', matches: [preferred, other] }, other.title, true],
+  ]) {
+    const h = harness();
+    assert.equal(h.controller.show(model), true);
+    const action = h.button(label, candidate);
+    h.elapsed(model.approvalCutoffMs);
+    assert.equal(action.disabled, false);
+    h.elapsed(1);
+    assert.equal(action.disabled, true);
+    assert.equal(h.shadow.querySelector('[role="status"]').textContent, t('passkeySheetApprovalExpired'));
+    click(action);
+    assert.deepEqual(h.sent, []);
+    assert.equal(h.host.isConnected, true);
+    click(h.button('cancel'));
+    expectAction(h, 'passkeyCancelUI');
+  }
+});
+
+test('a delayed cutoff timer cannot permit approval past the deadline', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  h.elapsed(ceremony.approvalCutoffMs + 1, { runTimers: false });
+  const approve = h.button('approve');
+  click(approve);
+  assert.equal(approve.disabled, true);
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.host.isConnected, true);
 });
 
 test('a covered create picker row cannot select a replacement target', () => {

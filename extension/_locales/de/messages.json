@@ -453,6 +453,9 @@
   "unknownOrigin": {
     "message": "Unbekannter Ursprung"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Die Zeit für die Bestätigung ist abgelaufen. Versuchen Sie es erneut auf der Website."
+  },
   "passkeyNewEntryNote": {
     "message": "Es wird ein neuer Eintrag angelegt."
   },

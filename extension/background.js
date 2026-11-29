@@ -59,12 +59,13 @@ function resetActionIconStateForTests() {
 }
 
 const PASSKEY_WATCHDOG_MS = 120000;
+const PASSKEY_APPROVAL_WINDOW_MS = 100000;
 // A 60 s OS presence prompt plus relay/cleanup budget must fit before Chrome's 180 s
 // ceremony deadline. Late popup consent fails closed without starting an OS prompt.
 const PASSKEY_PRESENCE_BUDGET_MS = 75000;
 function passkeyPresenceDeadlineFits(pending, now = Date.now()) {
   return Number.isFinite(pending.startedAt) && now >= pending.startedAt
-    && now - pending.startedAt <= 100000;
+    && now <= pending.startedAt + PASSKEY_APPROVAL_WINDOW_MS;
 }
 const PASSKEY_WATCHDOG_ALARM = "passkeyCeremonyWatchdog";
 const PASSKEY_WATCHDOG_MAX_DEFERRALS = 3;
@@ -607,7 +608,9 @@ function readPending() {
 }
 
 function writePending(record) {
-  return new Promise((resolve) => chrome.storage.session.set({ [PENDING_KEY]: record }, () => resolve()));
+  return new Promise((resolve) => chrome.storage.session.set(
+    { [PENDING_KEY]: record }, () => resolve(!chrome.runtime.lastError)
+  ));
 }
 
 function clearPending() {
@@ -919,6 +922,7 @@ async function showPasskeySheet(record) {
   const { sheet, requestId, kind, rpId, originUrl, preferredEntryId } = record;
   const model = {
     type: "passkeySheetShow", sheetId: sheet.sheetId, requestId, kind, rpId, originUrl, preferredEntryId,
+    approvalCutoffMs: record.startedAt + PASSKEY_APPROVAL_WINDOW_MS,
     deadlineMs: record.startedAt + PASSKEY_WATCHDOG_MS,
     matches: record.matches.map(({ id, title, username, hasPasskey }) => ({ id, title, username, hasPasskey }))
   };
@@ -1163,10 +1167,10 @@ function claimPasskeyAction(message, sender, kind, fromSheet) {
       ? awaiting && isSheetSender(pending, message, sender)
       : (!pending.sheet && awaiting) || (!kind && ["checking", "completing"].includes(pending.phase));
     if (!authorized || pending.requestId !== message.requestId || !validPasskeyAction(pending, message, kind)) {
-      // Relate the rejected action to this reservation before invalidating it.
-      // Old request IDs and old tokens cannot affect an unrelated ceremony.
-      if (fromSheet && awaiting && pending.sheet && (pending.requestId === message.requestId
-        || pending.sheet.sheetId === message.sheetId)) await fallbackFromPasskeySheet(pending);
+      // Only the authenticated sheet for this request can trigger fallback.
+      if (fromSheet && authorized && pending.requestId === message.requestId) {
+        await fallbackFromPasskeySheet(pending);
+      }
       return null;
     }
     if (!kind) return reservePasskeyCancellation(pending);
@@ -2345,7 +2349,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       if (!passkeyAwaitingApproval(pending) || pending.terminal || !pending.sheet
         || pending.requestId !== message.requestId || cancelledPasskeys.has(pending.requestId)) return false;
       const { sheet, ...popupPending } = pending;
-      await writePending(popupPending);
+      if (!await writePending(popupPending)) return false;
       dismissPasskeySheet(pending);
       return true;
     }).then(sendResponse, () => sendResponse(false));

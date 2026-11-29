@@ -453,6 +453,9 @@
   "unknownOrigin": {
     "message": "Невідоме джерело"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Час на підтвердження минув. Спробуйте ще раз на сайті."
+  },
   "passkeyNewEntryNote": {
     "message": "Буде створено новий запис."
   },

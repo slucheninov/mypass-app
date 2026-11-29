@@ -457,6 +457,9 @@
   "unknownOrigin": {
     "message": "Unknown origin"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Approval timed out. Try again on the website."
+  },
   "passkeyNewEntryNote": {
     "message": "A new entry will be created."
   },
