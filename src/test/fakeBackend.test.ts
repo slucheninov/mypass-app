@@ -3,9 +3,10 @@ import { resolve } from "node:path";
 import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it } from "vitest";
 import { createFakeBackend } from "./fakeBackend";
-import { BIN_GROUP_ID, FIXTURE_MASTER_PASSWORD, ROOT_GROUP_ID, WORK_GROUP_ID } from "./fixtures";
+import { BIN_GROUP_ID, FIXTURE_MASTER_PASSWORD, ROOT_GROUP_ID, WORK_GROUP_ID, makeEntry } from "./fixtures";
 import { renderWithBackend } from "./render";
 import MainApp from "../windows/MainApp.svelte";
+import { api } from "../lib/api";
 import { commands, events } from "../lib/bindings";
 
 describe("fake backend", () => {
@@ -196,6 +197,54 @@ describe("fake backend", () => {
     const bin = fake.state.groups.find((g) => g.isRecycleBin)?.id ?? "";
     expect(await commands.groupDelete(bin)).toMatchObject({ status: "error", error: { code: "invalidInput" } });
     expect(await commands.groupMove(bin, "")).toMatchObject({ status: "error", error: { code: "invalidInput" } });
+  });
+
+  it("merges a selected duplicate through the typed API and can restore the donor", async () => {
+    const fake = createFakeBackend({ session: "unlocked" });
+    const keeper = makeEntry({
+      id: "keeper", title: "Mail", modified: 1000, username: "private-account",
+    });
+    const donor = makeEntry({
+      id: "donor", title: "Imported Mail", modified: 2000, username: "private-account",
+      password: "private-password", groupId: WORK_GROUP_ID,
+    });
+    fake.state.entries.push(keeper, donor);
+    fake.state.duplicateGroups.push({ domain: "example.com", memberIds: ["keeper", "donor"] });
+    renderWithBackend(MainApp, {}, fake);
+    const list = await api.entryDuplicates();
+    const members = list.groups[0]!.members;
+    expect(members.map((m) => m.id)).toEqual(["donor", "keeper"]);
+    expect(JSON.stringify(list)).not.toMatch(/private-account|private-password/);
+    const request = {
+      sessionRef: list.sessionRef, keeperId: "keeper", donorId: "donor",
+      keeperRevision: members[1]!.revision, donorRevision: members[0]!.revision,
+    };
+    const seen: unknown[] = [];
+    const stop = await events.vaultChanged.listen((e) => seen.push(e.payload));
+    try {
+      fake.state.recycleBinEnabled = false;
+      await expect(api.entryMerge(request)).rejects.toMatchObject({ code: "invalidInput" });
+      fake.state.recycleBinEnabled = true;
+      keeper.model.notes = "changed in the same millisecond";
+      await expect(api.entryMerge(request)).rejects.toMatchObject({ code: "invalidInput" });
+      const refreshed = await api.entryDuplicates();
+      expect(seen).toEqual([]);
+      const current = { ...request, keeperRevision: refreshed.groups[0]!.members[1]!.revision };
+      await expect(api.entryMerge(current)).resolves.toBeNull();
+      expect(seen).toEqual([null]);
+      expect((await api.entryDuplicates()).groups).toEqual([]);
+      expect((await api.entryHistory("keeper"))).toHaveLength(1);
+      expect((await api.entryEditModel("keeper")).password).toBe("private-password");
+      await expect(api.entryMerge(current)).rejects.toMatchObject({ code: "notFound" });
+      await api.entryRestore("donor", null);
+      expect((await api.entryEditModel("donor"))).toMatchObject({
+        groupId: WORK_GROUP_ID, password: "private-password",
+      });
+      await api.vaultLock();
+      await expect(api.entryDuplicates()).rejects.toMatchObject({ code: "locked" });
+    } finally {
+      stop();
+    }
   });
 
   it("fake_detail_commands_reveal_copy_totp_export_and_save_like_the_backend", async () => {

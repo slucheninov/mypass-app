@@ -9,10 +9,11 @@
 
 use crate::dto::{
     timestamp_ms, AddressDto, AttachmentMeta, CardDto, Category, CategoryCount, CustomFieldDto,
-    EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto,
-    PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey,
-    SortOrder, TotpDto,
+    DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto,
+    GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag,
+    Sidebar, SignInDto, SortKey, SortOrder, TotpDto,
 };
+use crate::editing::revision_of;
 use crate::fields::{
     bin_id, is_history_group, parse_address_ids, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
     ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY,
@@ -21,6 +22,7 @@ use crate::fields::{
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
+use mypass_core::duplicates::duplicate_groups;
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
 use mypass_core::passkey::{b64url, parse_created, PasskeyRecord};
@@ -89,6 +91,37 @@ fn walk_group<'a>(bin: Option<Uuid>, group: &'a Group, parent_in_bin: bool, out:
     for child in group.groups.iter().filter(|g| !is_history_group(g)) {
         walk_group(bin, child, in_bin, out);
     }
+}
+
+/// The entries duplicate queries and merges can consider, excluding Deleted and generator history.
+pub(crate) fn live_entries(db: &Database) -> impl Iterator<Item = &Entry> {
+    walk(db)
+        .items
+        .into_iter()
+        .filter(|item| !item.in_bin)
+        .map(|item| item.entry)
+}
+
+pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
+    duplicate_groups(live_entries(db))
+        .into_iter()
+        .map(|group| DuplicateGroupDto {
+            domain: group.domain,
+            members: group
+                .members
+                .into_iter()
+                .map(|entry| DuplicateMemberDto {
+                    id: entry.uuid.simple().to_string(),
+                    title: entry.title().to_owned(),
+                    has_password: entry
+                        .field("Password")
+                        .is_some_and(|value| !value.is_empty()),
+                    modified: timestamp_ms(entry.modified),
+                    revision: revision_of(entry),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Passwords that occur on at least two visible entries, as SHA-256 digests.

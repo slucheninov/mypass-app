@@ -70,6 +70,7 @@ export const commands = {
 	draftVersions: (entryId: string) => typedError<DraftVersionDto[], ApiError>(__TAURI_INVOKE("draft_versions", { entryId })),
 	entryCopy: (id: string, field: FieldRef) => typedError<null, ApiError>(__TAURI_INVOKE("entry_copy", { id, field })),
 	entryDelete: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_delete", { id })),
+	entryDuplicates: () => typedError<DuplicateListDto, ApiError>(__TAURI_INVOKE("entry_duplicates")),
 	/**  Reveal command: the editor model carries the secrets of the entry being edited. */
 	entryEditModel: (id: string) => typedError<EntryEditModel_Serialize, ApiError>(__TAURI_INVOKE("entry_edit_model", { id })),
 	entryEmptyBin: () => typedError<number, ApiError>(__TAURI_INVOKE("entry_empty_bin")),
@@ -82,6 +83,7 @@ export const commands = {
 	 */
 	entryHistoryReveal: (id: string, revision: string, field: FieldRef) => typedError<SecretText, ApiError>(__TAURI_INVOKE("entry_history_reveal", { id, revision, field })),
 	entryList: (query: EntryQuery) => typedError<EntrySummary_Serialize[], ApiError>(__TAURI_INVOKE("entry_list", { query })),
+	entryMerge: (request: EntryMergeRequest) => typedError<null, ApiError>(__TAURI_INVOKE("entry_merge", { request })),
 	entryMove: (id: string, groupId: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_move", { id, groupId })),
 	entryNewModel: (entryType: EntryTypeDto, groupId: string | null) => typedError<EntryEditModel_Serialize, ApiError>(__TAURI_INVOKE("entry_new_model", { entryType, groupId })),
 	/**
@@ -634,6 +636,26 @@ export type DraftVersionDto = {
 	notes: string,
 };
 
+export type DuplicateGroupDto = {
+	domain: string,
+	/**  The first member is the recommended keeper. */
+	members: DuplicateMemberDto[],
+};
+
+export type DuplicateListDto = {
+	sessionRef: string,
+	groups: DuplicateGroupDto[],
+};
+
+export type DuplicateMemberDto = {
+	id: string,
+	title: string,
+	hasPassword: boolean,
+	/**  Unix milliseconds. */
+	modified: number | null,
+	revision: string,
+};
+
 export type EntryDetailDto = EntryDetailDto_Serialize | EntryDetailDto_Deserialize;
 
 export type EntryDetailDto_Deserialize = {
@@ -832,6 +854,14 @@ export type EntryEditModel_Serialize = {
 	 *  same one keeps it); `clear` removes it.
 	 */
 	signInEdit: SignInEdit,
+};
+
+export type EntryMergeRequest = {
+	sessionRef: string,
+	keeperId: string,
+	keeperRevision: string,
+	donorId: string,
+	donorRevision: string,
 };
 
 export type EntryQuery = {

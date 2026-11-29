@@ -9,8 +9,8 @@ use super::{blocking, ensure_unlocked};
 use crate::files::FileGrants;
 use crate::state::{AppState, ShellState};
 use mypass_session::dto::{
-    EntryDetailDto, EntryEditModel, EntryQuery, EntrySummary, EntryTypeDto, FieldRef, HistoryItem,
-    PasskeyDetails, SecretText, TotpDto,
+    DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary,
+    EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText, TotpDto,
 };
 use mypass_session::ApiError;
 use tauri::State;
@@ -22,6 +22,18 @@ pub fn entry_list(
     query: EntryQuery,
 ) -> Result<Vec<EntrySummary>, ApiError> {
     state.0.entry_list(query)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn entry_duplicates(state: State<'_, AppState>) -> Result<DuplicateListDto, ApiError> {
+    state.0.entry_duplicates()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn entry_merge(state: State<'_, AppState>, request: EntryMergeRequest) -> Result<(), ApiError> {
+    state.0.entry_merge(request)
 }
 
 #[tauri::command]

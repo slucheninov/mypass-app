@@ -25,10 +25,10 @@ use crate::csv_import::{self, CsvImportError};
 use crate::device_unlock::DeviceUnlockService;
 use crate::drafts::{self, DraftStore, DraftVersionDto};
 use crate::dto::{
-    AppInfo, CsvPreview, EntryDetailDto, EntryEditModel, EntryQuery, EntrySummary, EntryTypeDto,
-    FieldRef, FoundVaultFileDto, GenerateRequest, GeneratedPassword, GeneratorHistoryItem,
-    HistoryItem, ImportResult, LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto,
-    RulesSummary, SecretText, Sidebar, TotpDto,
+    AppInfo, CsvPreview, DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest,
+    EntryQuery, EntrySummary, EntryTypeDto, FieldRef, FoundVaultFileDto, GenerateRequest,
+    GeneratedPassword, GeneratorHistoryItem, HistoryItem, ImportResult, LoginItemStatus,
+    OpenWarning, PasskeyDetails, RecentVaultDto, RulesSummary, SecretText, Sidebar, TotpDto,
 };
 use crate::editing;
 use crate::generator_service;
@@ -589,6 +589,15 @@ impl AppCore {
         self.read(|db| Ok(queries::list_entries(db, &query, queries::SearchScope::App)))
     }
 
+    pub fn entry_duplicates(&self) -> Result<DuplicateListDto, ApiError> {
+        Ok(self
+            .session
+            .with_db_and_incarnation(|db, incarnation| DuplicateListDto {
+                session_ref: incarnation.to_string(),
+                groups: queries::duplicates(db),
+            })?)
+    }
+
     pub fn entry_get(&self, id: &str) -> Result<EntryDetailDto, ApiError> {
         self.read(|db| queries::entry_detail(db, parse_id(id)?).ok_or(SessionError::NotFound))
     }
@@ -666,6 +675,26 @@ impl AppCore {
     }
 
     // ---- entries (writes) ----
+
+    pub fn entry_merge(&self, request: EntryMergeRequest) -> Result<(), ApiError> {
+        self.writable()?;
+        let incarnation = request
+            .session_ref
+            .parse::<u64>()
+            .map_err(|_| editing::stale_duplicate())?;
+        if incarnation.to_string() != request.session_ref {
+            return Err(editing::stale_duplicate().into());
+        }
+        let keeper = parse_id(&request.keeper_id)?;
+        let donor = parse_id(&request.donor_id)?;
+        Ok(editing::merge_duplicates(
+            &self.session,
+            incarnation,
+            keeper,
+            donor,
+            &request,
+        )?)
+    }
 
     /// Creates or saves an entry; a Notes entry also drops its drafts. Returns the entry id.
     pub fn entry_save(&self, model: EntryEditModel) -> Result<String, ApiError> {
@@ -1594,6 +1623,14 @@ mod tests {
             sort: crate::dto::SortKey::Title,
             order: crate::dto::SortOrder::Ascending,
         }));
+        call!("entry_duplicates", c, a => c.entry_duplicates());
+        call!("entry_merge", c, a => c.entry_merge(EntryMergeRequest {
+            session_ref: "invalid".into(),
+            keeper_id: "invalid".into(),
+            keeper_revision: String::new(),
+            donor_id: a.entry.clone(),
+            donor_revision: String::new(),
+        }));
         call!("entry_get", c, a => c.entry_get(&a.entry));
         call!("entry_totp", c, a => c.entry_totp(&a.entry));
         call!("entry_passkey_details", c, a => c.entry_passkey_details(&a.entry));
@@ -2495,6 +2532,276 @@ mod tests {
         f.core.entry_delete(&b).unwrap();
         assert_eq!(f.core.entry_empty_bin().unwrap(), 2);
         assert_eq!(draft_files(&f), 0);
+    }
+
+    fn duplicate_pair(f: &Fx, identical: bool) -> (Uuid, Uuid, Uuid) {
+        let donor_parent = f.core.group_create(None, "Imported", None).unwrap();
+        let login = |group: &str, title: &str, password: &str| {
+            let mut model = new_model(EntryTypeDto::Login, Uuid::parse_str(group).unwrap());
+            model.title = title.into();
+            model.username = "duplicate-account-sentinel".into();
+            model.password = password.into();
+            model.urls = vec!["https://login.example.com".into()];
+            Uuid::parse_str(&f.core.entry_save(model).unwrap()).unwrap()
+        };
+        let keeper = login(&f.root(), "Mail", "original-password-sentinel");
+        let donor = if identical {
+            login(&donor_parent, "Mail", "original-password-sentinel")
+        } else {
+            login(&donor_parent, "Imported Mail", "")
+        };
+        (keeper, donor, Uuid::parse_str(&donor_parent).unwrap())
+    }
+
+    fn duplicate_entry(f: &Fx, id: Uuid) -> mypass_kdbx::Entry {
+        f.core
+            .session
+            .with_db(|db| db.find_entry(id).unwrap().clone())
+            .unwrap()
+    }
+
+    fn duplicate_request(f: &Fx, keeper: Uuid, donor: Uuid) -> EntryMergeRequest {
+        let list = f.core.entry_duplicates().unwrap();
+        let members = &list.groups.first().unwrap().members;
+        let member = |id: Uuid| {
+            members
+                .iter()
+                .find(|m| m.id == id.simple().to_string())
+                .unwrap()
+        };
+        EntryMergeRequest {
+            session_ref: list.session_ref,
+            keeper_id: member(keeper).id.clone(),
+            keeper_revision: member(keeper).revision.clone(),
+            donor_id: member(donor).id.clone(),
+            donor_revision: member(donor).revision.clone(),
+        }
+    }
+
+    fn assert_duplicate_refused(
+        f: &Fx,
+        request: EntryMergeRequest,
+        expected: ErrorCode,
+    ) -> ApiError {
+        let io = Arc::new(FailingFileIo::new(Arc::new(PlainFileIo)));
+        f.core.session.set_file_io(io.clone());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = events.clone();
+        f.core
+            .session
+            .add_observer(Arc::new(move |event| lock(&log).push(event.clone())));
+        let save = f.core.session.status().save;
+        assert_eq!(save.state, SaveState::Idle);
+        let error = f.core.entry_merge(request).unwrap_err();
+        assert_eq!(error.code, expected);
+        assert_eq!(f.core.session.status().save, save);
+        f.clock.advance(crate::saving::AUTOSAVE_DEBOUNCE);
+        assert_eq!(io.write_calls(), 0);
+        assert!(lock(&events).is_empty());
+        error
+    }
+
+    #[test]
+    fn duplicate_merge_is_atomic_and_retains_snapshot_and_deleted_donor() {
+        for identical in [false, true] {
+            let f = fx_open();
+            let (keeper_id, donor_id, donor_parent) = duplicate_pair(&f, identical);
+            let keeper_before = duplicate_entry(&f, keeper_id);
+            let donor_before = duplicate_entry(&f, donor_id);
+            let original_password = keeper_before.field("Password").unwrap();
+            let donor_ref = donor_id.simple().to_string();
+            assert!(f.core.draft_save(&donor_ref, "donor draft").unwrap());
+            f.core.session.flush().unwrap();
+            let request = duplicate_request(&f, keeper_id, donor_id);
+            f.clock.advance(Duration::from_secs(1));
+            f.core.entry_merge(request.clone()).unwrap();
+            assert_eq!(f.core.session.status().save.state, SaveState::Pending);
+
+            let check = |db: &Database| {
+                let keeper = db.find_entry(keeper_id).unwrap();
+                assert_eq!(keeper.history.len(), 1);
+                assert_eq!(keeper.modified, mypass_kdbx::Timestamp(T0 as i64 + 1));
+                assert_eq!(
+                    keeper.history.last().map(|e| e.field("Password")),
+                    Some(Some(original_password))
+                );
+                assert!(keeper.history.last().unwrap().content_eq(&keeper_before));
+                assert!(db.is_in_recycle_bin(donor_id));
+                let donor_after = db.find_entry(donor_id).unwrap();
+                assert!(donor_after.content_eq(&donor_before));
+                assert_eq!(db.restore_target_of_entry(donor_id), donor_parent);
+                assert_eq!(keeper.content_eq(&keeper_before), identical);
+            };
+            f.core.session.with_db(check).unwrap();
+            f.core.session.flush().unwrap();
+            check(&Database::open(&std::fs::read(&f.path).unwrap(), &pw("pw")).unwrap());
+            assert_duplicate_refused(&f, request, ErrorCode::NotFound);
+            f.core.entry_restore(&donor_ref, None).unwrap();
+            assert_eq!(
+                f.core.draft_versions(&donor_ref).unwrap()[0].notes,
+                "donor draft"
+            );
+        }
+
+        for (enabled, history_items, history_size, message) in [
+            (false, 10, -1, "Enable Deleted before merging entries"),
+            (
+                true,
+                0,
+                -1,
+                "History settings cannot retain a pre-merge snapshot",
+            ),
+            (
+                true,
+                10,
+                1,
+                "History settings cannot retain a pre-merge snapshot",
+            ),
+        ] {
+            let f = fx_open();
+            let (keeper, donor, _) = duplicate_pair(&f, false);
+            f.core
+                .session
+                .mutate(|db, now| {
+                    db.update_entry(keeper, now, |entry| {
+                        entry.set_field("Notes", "previous edit", false)
+                    })?;
+                    db.meta.recycle_bin_enabled = enabled;
+                    db.meta.history_max_items = history_items;
+                    db.meta.history_max_size = history_size;
+                    Ok(())
+                })
+                .unwrap();
+            f.core.session.flush().unwrap();
+            let before = [duplicate_entry(&f, keeper), duplicate_entry(&f, donor)];
+            let request = duplicate_request(&f, keeper, donor);
+            let error = assert_duplicate_refused(&f, request, ErrorCode::InvalidInput);
+            assert_eq!(error.message, message);
+            for original in before {
+                assert!(duplicate_entry(&f, original.uuid) == original);
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_merge_rejects_stale_or_ineligible_pairs_without_writing() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, false);
+        let (marked, deleted) = f
+            .core
+            .session
+            .mutate(|db, now| {
+                let mut hidden = mypass_kdbx::Group::new("Hidden", now);
+                hidden.set_custom(crate::fields::GENERATOR_HISTORY_MARKER, "1");
+                let mut entry = db.find_entry(keeper).unwrap().clone();
+                entry.set_field("Protected", "protected-field-sentinel", true);
+                *db.find_entry_mut(keeper).unwrap() = entry.clone();
+                entry.uuid = Uuid::new_v4();
+                let marked = entry.uuid;
+                hidden.entries.push(entry.clone());
+                db.add_group(db.root_id(), hidden, now)?;
+                entry.uuid = Uuid::new_v4();
+                let deleted = entry.uuid;
+                db.add_entry(db.root_id(), entry, now)?;
+                db.delete_entry(deleted, now)?;
+                Ok((marked, deleted))
+            })
+            .unwrap();
+        f.core.session.flush().unwrap();
+        let list = f.core.entry_duplicates().unwrap();
+        assert_eq!(list.groups.len(), 1);
+        let group = &list.groups[0];
+        assert_eq!(group.domain, "example.com");
+        assert_eq!(group.members.len(), 2);
+        assert_eq!(group.members[0].id, keeper.simple().to_string());
+        assert_eq!(group.members[1].id, donor.simple().to_string());
+        assert!(group.members[0].has_password);
+        assert_eq!(group.members[0].modified, T0 as f64 * 1000.0);
+        let json = serde_json::to_string(&list).unwrap();
+        for secret in [
+            "duplicate-account-sentinel",
+            "original-password-sentinel",
+            "protected-field-sentinel",
+        ] {
+            assert!(!json.contains(secret));
+        }
+
+        let request = duplicate_request(&f, keeper, donor);
+        let mut same = request.clone();
+        same.donor_id.clone_from(&request.keeper_id);
+        same.donor_revision.clone_from(&request.keeper_revision);
+        assert_duplicate_refused(&f, same, ErrorCode::InvalidInput);
+        for id in [Uuid::new_v4(), marked, deleted] {
+            let mut ineligible = request.clone();
+            ineligible.donor_id = id.simple().to_string();
+            assert_duplicate_refused(&f, ineligible, ErrorCode::NotFound);
+        }
+
+        for id in [keeper, donor] {
+            let request = duplicate_request(&f, keeper, donor);
+            let modified = duplicate_entry(&f, id).modified;
+            f.core
+                .session
+                .mutate(|db, _| {
+                    db.update_entry(id, modified, |entry| {
+                        entry.set_field("Notes", "same-timestamp edit", true)
+                    })?;
+                    Ok(())
+                })
+                .unwrap();
+            f.core.session.flush().unwrap();
+            assert_eq!(duplicate_entry(&f, id).modified, modified);
+            let stale = assert_duplicate_refused(&f, request, ErrorCode::InvalidInput);
+            assert_eq!(
+                stale.message,
+                "Duplicate entries changed. Refresh and try again"
+            );
+        }
+
+        let mut no_overlap = duplicate_request(&f, keeper, donor);
+        f.core
+            .session
+            .mutate(|db, _| {
+                db.find_entry_mut(donor)
+                    .unwrap()
+                    .set_field("URL", "https://example.org", false);
+                Ok(())
+            })
+            .unwrap();
+        f.core.session.flush().unwrap();
+        no_overlap.donor_revision = editing::revision_of(&duplicate_entry(&f, donor));
+        assert_duplicate_refused(&f, no_overlap, ErrorCode::InvalidInput);
+
+        f.core
+            .session
+            .mutate(|db, _| {
+                db.find_entry_mut(donor).unwrap().set_field(
+                    "URL",
+                    "https://login.example.com",
+                    false,
+                );
+                Ok(())
+            })
+            .unwrap();
+        f.core.session.flush().unwrap();
+        let request = duplicate_request(&f, keeper, donor);
+        let other = f.dir.path().join("other.kdbx");
+        std::fs::copy(&f.path, &other).unwrap();
+        f.core
+            .vault_open(other.to_str().unwrap(), pw("pw"))
+            .unwrap();
+        let fresh = duplicate_request(&f, keeper, donor);
+        assert_ne!(fresh.session_ref, request.session_ref);
+        assert_eq!(fresh.keeper_revision, request.keeper_revision);
+        assert_duplicate_refused(&f, request, ErrorCode::InvalidInput);
+
+        f.core.vault_lock().unwrap();
+        let invalid = EntryMergeRequest {
+            keeper_id: "bad-id".into(),
+            ..fresh
+        };
+        assert_eq!(code(f.core.entry_merge(invalid)), ErrorCode::Locked);
+        assert_eq!(code(f.core.entry_duplicates()), ErrorCode::Locked);
     }
 
     // ---- backups ----

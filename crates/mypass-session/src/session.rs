@@ -1267,9 +1267,17 @@ impl VaultSession {
 
     /// Read access to the unlocked database. Works while quitting.
     pub fn with_db<R>(&self, f: impl FnOnce(&Database) -> R) -> Result<R, SessionError> {
+        self.with_db_and_incarnation(|db, _| f(db))
+    }
+
+    /// Read the vault and its session incarnation under one acquisition of the lock.
+    pub(crate) fn with_db_and_incarnation<R>(
+        &self,
+        f: impl FnOnce(&Database, u64) -> R,
+    ) -> Result<R, SessionError> {
         let inner = lock(&self.0.inner);
         match &inner.db {
-            Some(db) => Ok(f(db)),
+            Some(db) => Ok(f(db, inner.incarnation)),
             None => Err(inner.not_unlocked()),
         }
     }

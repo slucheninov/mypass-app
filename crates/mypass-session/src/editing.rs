@@ -15,16 +15,18 @@
 
 use crate::dto::{
     timestamp_ms, AddressDto, AttachmentMeta, AttachmentOp, CardEdit, CustomFieldEdit,
-    EntryEditModel, EntryTypeDto, FieldRef, HistoryItem, HistoryReveal, PersonDto, SignInEdit,
+    EntryEditModel, EntryMergeRequest, EntryTypeDto, FieldRef, HistoryItem, HistoryReveal,
+    PersonDto, SignInEdit,
 };
 use crate::fields::{
     bin_id, is_valid_birth_date, require_not_history, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
     ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
     PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
-use crate::queries::{passkey_fingerprint, passkey_meta, person_of, totp_now};
+use crate::queries::{live_entries, passkey_fingerprint, passkey_meta, person_of, totp_now};
 use crate::session::{SessionError, VaultSession};
 use crate::sign_in::{set_sign_in_provider, sign_in_of};
+use mypass_core::duplicates::{are_duplicate_logins, merge_login_content};
 use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode, ENTRY_TYPE_FIELD};
 use mypass_core::passkey::PasskeyRecord;
 use mypass_core::TotpConfig;
@@ -820,6 +822,71 @@ pub fn delete_entry(session: &VaultSession, id: Uuid) -> Result<(), SessionError
     })
 }
 
+pub(crate) fn stale_duplicate() -> SessionError {
+    SessionError::InvalidInput("Duplicate entries changed. Refresh and try again".into())
+}
+
+pub(crate) fn merge_duplicates(
+    session: &VaultSession,
+    incarnation: u64,
+    keeper_id: Uuid,
+    donor_id: Uuid,
+    request: &EntryMergeRequest,
+) -> Result<(), SessionError> {
+    session
+        .mutate_if_incarnation(incarnation, |db, now| {
+            if keeper_id == donor_id {
+                return Err(stale_duplicate());
+            }
+            let keeper = db.find_entry(keeper_id).ok_or(SessionError::NotFound)?;
+            let donor = db.find_entry(donor_id).ok_or(SessionError::NotFound)?;
+            // Check the exact entries the mutation API will resolve, even in a vault with
+            // repeated UUIDs. A copy of the donor UUID in the bin would make delete purge it.
+            let live_count = live_entries(db)
+                .filter(|entry| std::ptr::eq(*entry, keeper) || std::ptr::eq(*entry, donor))
+                .take(2)
+                .count();
+            if live_count != 2 || db.is_in_recycle_bin(donor_id) {
+                return Err(SessionError::NotFound);
+            }
+            if revision_of(keeper) != request.keeper_revision
+                || revision_of(donor) != request.donor_revision
+                || !are_duplicate_logins(keeper, donor)
+            {
+                return Err(stale_duplicate());
+            }
+            if !db.meta.recycle_bin_enabled {
+                return Err(SessionError::InvalidInput(
+                    "Enable Deleted before merging entries".into(),
+                ));
+            }
+
+            let mut snapshot = keeper.clone();
+            snapshot.history.clear();
+            let donor = donor.clone();
+            let max_items = db.meta.history_max_items;
+            let max_size = db.meta.history_max_size;
+            let changed =
+                db.update_entry(keeper_id, now, |keeper| merge_login_content(keeper, &donor))?;
+            let keeper = db.find_entry_mut(keeper_id).ok_or(SessionError::NotFound)?;
+            if !changed {
+                // The regular edit API does not record history for identical content. A merge still
+                // removes a live entry, so it always needs a recovery point.
+                keeper.history.push(snapshot.clone());
+                keeper.modified = now;
+                keeper.trim_history(max_items, max_size);
+            }
+            if keeper.history.last() != Some(&snapshot) {
+                return Err(SessionError::InvalidInput(
+                    "History settings cannot retain a pre-merge snapshot".into(),
+                ));
+            }
+            db.delete_entry(donor_id, now)?;
+            Ok(((), true))
+        })?
+        .ok_or_else(stale_duplicate)
+}
+
 /// Moves an entry out of the recycle bin into `group`, or, with `None`, back to the group it was
 /// deleted from (the KDBX 4.1 `PreviousParentGroup`), falling back to the root when that group no
 /// longer exists or is itself in the bin.
@@ -986,10 +1053,10 @@ fn revision_salt() -> &'static [u8; 32] {
     })
 }
 
-/// The opaque name of one history version: a salted digest of its date and the
-/// content restored by [`restore_history`]. Frame each field and include collection
-/// counts so an item cannot be mistaken for a member of a neighbouring collection.
-fn revision_of(version: &Entry) -> String {
+/// The opaque revision used for history versions and duplicate confirmations. The salted
+/// digest covers the modification date and the field and attachment content. Frame each field
+/// and include collection counts so items cannot be mistaken for members of another collection.
+pub(crate) fn revision_of(version: &Entry) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(revision_salt());

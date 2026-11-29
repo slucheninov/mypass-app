@@ -23,6 +23,7 @@ import type {
   BrowserStatus_Serialize,
   BrowserProposal_Serialize,
   EntryEditModel_Serialize,
+  EntryMergeRequest,
   CsvPreview,
   commands,
   DraftVersionDto,
@@ -138,6 +139,8 @@ export interface FakeState {
   session: SessionStatus_Serialize;
   settings: Settings_Serialize;
   entries: FixtureEntry[];
+  /** Candidate buckets seeded by tests. The real account/domain matcher runs in Rust. */
+  duplicateGroups: { domain: string; memberIds: string[] }[];
   /** The group tree below the root (the recycle bin last); `group_*` commands edit it. */
   groups: GroupNode_Serialize[];
   masterPassword: string;
@@ -239,6 +242,7 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     session: sessionStatus(opts.session ?? "locked"),
     settings: defaultSettings(),
     entries: fixtureEntries(),
+    duplicateGroups: [],
     groups: fixtureGroups(),
     masterPassword: FIXTURE_MASTER_PASSWORD,
     vaults: {},
@@ -446,8 +450,10 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
   /** Tokens `attachment_pick` handed out; `entry_save` swaps each for its file and spends it. */
   const pickedFiles = new Map<string, PickedFile>();
 
+  let sessionRef = 0;
   const setSession = (next: SessionStatus_Serialize) => {
     if (state.session.state !== next.state || state.session.vaultPath !== next.vaultPath) {
+      sessionRef++;
       Object.assign(state.device, { deviceFailures: 0, deviceBlocked: false });
     }
     state.session = next;
@@ -474,6 +480,23 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       save: { state: "idle", message: null },
     });
   };
+
+  const duplicateGate = () => {
+    if (state.session.state === "noVault") throw apiError("noVault");
+    requireUnlocked();
+  };
+  const liveDuplicateEntry = (id: string) =>
+    state.entries.find((e) => e.summary.id === id && !e.summary.inRecycleBin);
+  const duplicateRevisions = new WeakMap<FixtureEntry, { content: string; revision: string }>();
+  const duplicateRevision = (entry: FixtureEntry) => {
+    const content = JSON.stringify([entry.modified, entry.model]);
+    const current = duplicateRevisions.get(entry);
+    if (current?.content === content) return current.revision;
+    const revision = `duplicate-${++revisionSeq}`;
+    duplicateRevisions.set(entry, { content, revision });
+    return revision;
+  };
+  const staleDuplicate = () => apiError("invalidInput", "Duplicate entries changed. Refresh and try again");
 
   const handlers = {
     appHomeDir: () => os === "windows" ? "C:\\Users\\someone" : "/Users/someone",
@@ -601,6 +624,23 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       changed();
       return null;
     },
+    entryDuplicates: () => {
+      duplicateGate();
+      const groups = state.duplicateGroups.flatMap(({ domain, memberIds }) => {
+        const members = [...new Set(memberIds)].flatMap((id) => {
+          const entry = liveDuplicateEntry(id);
+          if (!entry || entry.model.entryType !== "login") return [];
+          return [{
+            id, title: entry.model.title, hasPassword: entry.model.password !== "",
+            modified: entry.modified, revision: duplicateRevision(entry),
+          }];
+        });
+        members.sort((a, b) =>
+          Number(b.hasPassword) - Number(a.hasPassword) || b.modified - a.modified || a.id.localeCompare(b.id));
+        return members.length > 1 ? [{ domain, members }] : [];
+      });
+      return { sessionRef: String(sessionRef), groups };
+    },
     entryEditModel: ({ id }) => {
       requireUnlocked();
       return structuredClone(findEntry(id).model);
@@ -664,6 +704,28 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     entryList: ({ query }) => {
       requireUnlocked();
       return listEntries(state.entries, query, state.groups);
+    },
+    entryMerge: ({ request }) => {
+      duplicateGate();
+      const { sessionRef: expectedSession, keeperId, keeperRevision, donorId, donorRevision }: EntryMergeRequest = request;
+      if (expectedSession !== String(sessionRef) || keeperId === donorId) throw staleDuplicate();
+      const keeper = liveDuplicateEntry(keeperId);
+      const donor = liveDuplicateEntry(donorId);
+      if (!keeper || !donor) throw apiError("notFound");
+      if (duplicateRevision(keeper) !== keeperRevision || duplicateRevision(donor) !== donorRevision
+        || keeper.model.entryType !== "login" || donor.model.entryType !== "login"
+        || !state.duplicateGroups.some(({ memberIds }) => memberIds.includes(keeperId) && memberIds.includes(donorId))) {
+        throw staleDuplicate();
+      }
+      if (!state.recycleBinEnabled) throw apiError("invalidInput", "Enable Deleted before merging entries");
+      keeper.history.push({ model: structuredClone(keeper.model), modified: keeper.modified });
+      keeper.model.password ||= donor.model.password;
+      keeper.model.urls = [...new Set([...keeper.model.urls, ...donor.model.urls])];
+      keeper.summary.hasPassword = keeper.model.password !== "";
+      keeper.modified = keeper.summary.modified = Math.max(keeper.modified, donor.modified) + 1000;
+      sendToBin(donor);
+      changed();
+      return null;
     },
     entryMove: ({ id, groupId }) => {
       requireUnlocked();

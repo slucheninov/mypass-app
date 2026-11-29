@@ -182,6 +182,42 @@ pub struct EntrySummary {
     pub sign_in_provider: Option<SignInProvider>,
 }
 
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateListDto {
+    pub session_ref: String,
+    pub groups: Vec<DuplicateGroupDto>,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroupDto {
+    pub domain: String,
+    /// The first member is the recommended keeper.
+    pub members: Vec<DuplicateMemberDto>,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMemberDto {
+    pub id: String,
+    pub title: String,
+    pub has_password: bool,
+    /// Unix milliseconds.
+    pub modified: f64,
+    pub revision: String,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryMergeRequest {
+    pub session_ref: String,
+    pub keeper_id: String,
+    pub keeper_revision: String,
+    pub donor_id: String,
+    pub donor_revision: String,
+}
+
 /// `count` is `None` for `Security`: the sidebar shows an em dash instead of a number.
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
