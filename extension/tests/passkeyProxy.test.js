@@ -1,5 +1,5 @@
 const assert = require('node:assert');
-const { mock } = require('node:test');
+const { mock, test } = require('node:test');
 
 // `chrome.storage.local`/`.session` are stubbed callback-style, matching both the real
 // MV3 API surface background.js wraps and pairing.test.js's existing stub shape.
@@ -227,6 +227,102 @@ function sheetAction(model, sender = senderA, overrides = {}, handler = handleRu
     }, sender, resolve);
     if (!accepted) resolve(null);
   });
+}
+
+async function watchdogDuringBrowserCompletion(kind) {
+  const h = sheetHarness();
+  const create = kind === 'create';
+  const listener = create ? createListener : getListener;
+  const method = create ? 'completeCreateRequest' : 'completeGetRequest';
+  const started = defer();
+  const acknowledge = defer();
+  const chromeSettled = defer();
+  const completions = [];
+  const complete = mock.method(chrome.webAuthenticationProxy, method, async (details) => {
+    completions.push(details);
+    if (details.error) {
+      await chromeSettled.promise;
+      throw Error('request already settled');
+    }
+    started.resolve();
+    await acknowledge.promise;
+  });
+  try {
+    await h.request(51, listener);
+    const model = await h.showing;
+    const approval = sheetAction(model, senderA, create ? { type: 'passkeyCreateConfirm', replace: true } : {});
+    await started.promise;
+    assert.equal((await readPending()).terminal, 'settling');
+    delete alarms[PASSKEY_WATCHDOG_ALARM]; // Chrome consumes the one-shot alarm on delivery.
+    alarmListener({ name: PASSKEY_WATCHDOG_ALARM });
+    await tick();
+    const rearmed = alarms[PASSKEY_WATCHDOG_ALARM];
+
+    acknowledge.resolve();
+    const reply = await approval;
+    chromeSettled.resolve();
+    await tick();
+    assert.equal(await readPending(), null, 'Chrome acknowledgment releases the reservation');
+    assert.equal(sessionStore.lastPasskeyFailure, undefined);
+    assert.equal(reply.error, undefined);
+    assert.equal(completions.length, 1, 'the watchdog does not submit a second completion');
+    assert.equal(nativeCancels().length, 0);
+    assert.ok(rearmed, 'the watchdog stays armed while Chrome is settling');
+    assert.equal(alarms[PASSKEY_WATCHDOG_ALARM], undefined);
+
+    await h.request(52, listener);
+    assert.equal((await readPending()).requestId, 52, 'the next ceremony can reserve the slot');
+  } finally {
+    complete.mock.restore();
+  }
+}
+
+async function popupTakesOverSheet() {
+  const ack = defer();
+  const h = sheetHarness({ deliver: () => ack.promise });
+  const sending = h.request();
+  const model = await h.showing;
+  const takeover = { type: 'claimPasskeyPopup', requestId: model.requestId };
+  assert.equal(handleRuntimeMessage(takeover, senderA, () => {}), false);
+  assert.equal((await readPending()).sheet.sheetId, model.sheetId);
+
+  handleRuntimeMessage(takeover, popupSender, () => {});
+  await tick();
+  ack.resolve({ type: 'passkeySheetShown', requestId: model.requestId, sheetId: model.sheetId });
+  await sending;
+  assert.deepEqual(h.dismissed, [{ requestId: model.requestId, sheetId: model.sheetId }]);
+  assert.equal((await readPending()).sheet, undefined, 'the late sheet acknowledgment cannot restore ownership');
+  assert.equal(h.fallbackCalls, 0, 'the worker does not reopen the toolbar popup');
+
+  assert.equal((await sheetAction(model)).error.name, 'NotAllowedError');
+  assert.equal(nativeApprovals().length, 0);
+  const approve = () => new Promise((resolve) => handleRuntimeMessage({
+    type: 'passkeyGetApprove', requestId: model.requestId, entryId: 'offered'
+  }, popupSender, resolve));
+  const [first, duplicate] = await Promise.all([approve(), approve()]);
+  assert.equal(first.error, undefined);
+  assert.equal(duplicate.error.name, 'NotAllowedError');
+  assert.equal(nativeApprovals().length, 1);
+  handleRuntimeMessage(takeover, popupSender, () => {});
+  await tick();
+  assert.equal(await readPending(), null, 'opening the popup cannot revive a settled request');
+  assert.equal(h.dismissed.length, 1);
+
+  const cancellable = sheetHarness();
+  await cancellable.request(42);
+  const active = await cancellable.showing;
+  assert.equal(await new Promise((resolve) => handleRuntimeMessage(takeover, popupSender, resolve)), false);
+  assert.equal((await readPending()).sheet.sheetId, active.sheetId, 'an old popup cannot take over a new request');
+  const nextTakeover = { ...takeover, requestId: active.requestId };
+  assert.equal(await new Promise((resolve) => handleRuntimeMessage(nextTakeover, popupSender, resolve)), true);
+  const cancel = await new Promise((resolve) => handleRuntimeMessage({
+    type: 'passkeyCancelUI', requestId: active.requestId
+  }, popupSender, resolve));
+  assert.equal(cancel.error, undefined);
+  assert.equal(nativeCancels().length, 1);
+  assert.equal(await new Promise((resolve) => handleRuntimeMessage(nextTakeover, popupSender, resolve)), false);
+  assert.equal(await readPending(), null, 'opening the popup cannot revive a cancelled request');
+  assert.deepEqual(cancellable.dismissed, [{ requestId: active.requestId, sheetId: active.sheetId }]);
 }
 
 async function sheet_requires_proven_source_and_single_current_claim() {
@@ -959,6 +1055,9 @@ async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() 
   }
   console.log('passkeyProxy.test.js: status, passive recovery, concurrency, cancellation and diagnostics OK');
 
+  await test('get completion survives the watchdog', () => watchdogDuringBrowserCompletion('get'));
+  await test('create completion survives the watchdog', () => watchdogDuringBrowserCompletion('create'));
+  await test('opening the toolbar popup transfers approval from the sheet', popupTakesOverSheet);
   await sheet_requires_proven_source_and_single_current_claim();
   await sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony();
 

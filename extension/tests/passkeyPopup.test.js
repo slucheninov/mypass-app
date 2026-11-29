@@ -402,6 +402,20 @@ rehydratePendingPasskeyCeremony((tookOver) => {
 });
 console.log('passkeyPopup.test.js: rehydration takeover OK');
 
+resetPanels();
+const sheetBound = { kind: 'get', requestId: 29, rpId: 'example.com', matches: [withPasskey], sheet: { sheetId: 'sheet-a' } };
+sessionStore[PENDING_PASSKEY_KEY] = sheetBound;
+rehydratePendingPasskeyCeremony((tookOver) => assert.strictEqual(tookOver, true));
+assert.deepStrictEqual(sentMessages, [{ type: 'claimPasskeyPopup', requestId: 29 }]);
+assert.strictEqual(elements['passkey-use-panel'].hidden, true, 'wait for the worker to transfer ownership');
+assert.strictEqual(elements['passkey-checking-cancel-btn'].disabled, true);
+const { sheet, ...popupOwned } = sheetBound;
+sessionStore[PENDING_PASSKEY_KEY] = popupOwned;
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { oldValue: sheetBound, newValue: popupOwned } }, 'session');
+assert.strictEqual(elements['passkey-use-panel'].hidden, false);
+elements['passkey-use-cancel-btn'].onclick();
+assert.deepStrictEqual(sentMessages.at(-1), { type: 'passkeyCancelUI', requestId: 29 });
+
 // --- refreshPasskeyProxy resync trigger --------------------------------------
 // Regression coverage for the bug where the only resync send lived inside
 // initPasskeySettingsToggle, which is skipped whenever a ceremony takes over the
@@ -482,9 +496,14 @@ initPasskeyPopupUI();
 assert.strictEqual(elements['passkey-checking-panel'].hidden, false);
 assert.strictEqual(elements['passkey-save-panel'].hidden, true);
 const ready = { kind: 'create', requestId: 80, rpId: 'example.com', matches: [] };
-sessionStore[PENDING_PASSKEY_KEY] = ready;
-pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: ready } }, 'local');
+const readyInSheet = { ...ready, sheet: { sheetId: 'sheet-b' } };
+sessionStore[PENDING_PASSKEY_KEY] = readyInSheet;
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: readyInSheet } }, 'local');
 assert.strictEqual(elements['passkey-checking-panel'].hidden, false, 'local storage must not drive session ceremonies');
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: readyInSheet } }, 'session');
+assert.deepStrictEqual(sentMessages.at(-1), { type: 'claimPasskeyPopup', requestId: 80 });
+assert.strictEqual(elements['passkey-save-panel'].hidden, true, 'an already open popup waits for ownership too');
+sessionStore[PENDING_PASSKEY_KEY] = ready;
 pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: ready } }, 'session');
 assert.strictEqual(elements['passkey-checking-panel'].hidden, true);
 assert.strictEqual(elements['passkey-save-panel'].hidden, false, 'late native reply renders confirmation in the already-open popup');

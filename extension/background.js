@@ -88,6 +88,7 @@ function withProxyOperation(operation) {
 }
 const dispatchingPasskeys = new Set();
 const cancelledPasskeys = new Set();
+const settlingPasskeys = new Set();
 const PENDING_KEY = "pendingPasskeyCeremony";
 const PASSKEY_FAILURE_KEY = "lastPasskeyFailure";
 const PASSKEY_ENABLED_KEY = "passkeyProxyEnabled";
@@ -972,6 +973,7 @@ async function completePasskeyRequest(kind, details, expectedPhase) {
     const { sheet, ...rest } = pending;
     const completionAttempt = (pending.completionAttempt ?? 0) + 1;
     await writePending({ ...rest, phase: "completing", terminal: "settling", completionAttempt });
+    settlingPasskeys.add(requestId);
     return { ...pending, completionAttempt };
   });
   if (expectedPhase !== undefined && !reservation) return { error: passkeyRequestEnded() };
@@ -1024,6 +1026,7 @@ async function completePasskeyRequest(kind, details, expectedPhase) {
   }
   const stillOwned = await withPasskeyState(async () => {
     if (!reservation) return true;
+    settlingPasskeys.delete(requestId);
     if (!ownsCompletion(await readPending())) return false;
     if (acknowledged) await clearPasskeyReservation();
     return true;
@@ -2323,6 +2326,20 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
+  if (message?.type === "claimPasskeyPopup") {
+    if (sender?.tab || !isAddressPopup(sender)) return false;
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (!passkeyAwaitingApproval(pending) || pending.terminal || !pending.sheet
+        || pending.requestId !== message.requestId || cancelledPasskeys.has(pending.requestId)) return false;
+      const { sheet, ...popupPending } = pending;
+      await writePending(popupPending);
+      dismissPasskeySheet(pending);
+      return true;
+    }).then(sendResponse, () => sendResponse(false));
+    return true;
+  }
+
   if (["passkeyCreateConfirm", "passkeyGetApprove", "passkeyCancelUI"].includes(message?.type)) {
     if (!Object.hasOwn(message, "sheetId") && (sender?.tab || !isAddressPopup(sender))) return false;
     handlePasskeyAction(message, sender).then(sendResponse, () => sendResponse({
@@ -2585,6 +2602,12 @@ if (chrome.alarms?.get || chrome.webAuthenticationProxy) {
     withPasskeyState(async () => {
       const pending = await readPending();
       if (!pending || cancelledPasskeys.has(pending.requestId)) return null;
+      // A live Chrome completion owns settlement, including its error retry.
+      // After a worker restart or a rejected retry, the watchdog can take over.
+      if (settlingPasskeys.has(pending.requestId)) {
+        chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: 0.5 });
+        return null;
+      }
       return reservePasskeyCancellation(pending);
     }).then((claim) => claim && finishPasskeyCancellation(claim, "Timed out waiting for confirmation"))
       .catch(() => {});

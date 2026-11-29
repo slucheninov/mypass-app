@@ -2020,11 +2020,19 @@ if (typeof document !== 'undefined') {
 
   renderPasskeyCeremonyPanel = function (pending) {
     if (pending) activePasskeyRequestId = pending.requestId;
-    if (pending && (pending.phase === 'checking' || pending.phase === 'completing')) {
+    const takingOverSheet = !!pending?.sheet && !pending.terminal
+      && (pending.phase === undefined || pending.phase === 'awaiting');
+    if (takingOverSheet || (pending && (pending.phase === 'checking' || pending.phase === 'completing'))) {
       document.getElementById('passkey-checking-title').textContent = i18n.t(pending.phase === 'completing' ? 'passkeyCompleting' : 'passkeyPreparing');
       document.getElementById('passkey-checking-message').textContent = i18n.t(pending.phase === 'completing' ? 'passkeyWaitingBrowser' : 'passkeyWaitingMyPass');
-      document.getElementById('passkey-checking-cancel-btn').onclick = () => sendPasskeyCancel(pending.requestId);
+      const cancel = document.getElementById('passkey-checking-cancel-btn');
+      cancel.onclick = () => sendPasskeyCancel(pending.requestId);
+      cancel.disabled = takingOverSheet;
       showPanel('passkey-checking');
+      // The storage listener renders approval once the worker clears the sheet binding.
+      if (takingOverSheet) {
+        chrome.runtime.sendMessage({ type: 'claimPasskeyPopup', requestId: pending.requestId }, () => { void chrome.runtime.lastError; });
+      }
       return true;
     }
     const panel = choosePasskeyPanel(pending);
