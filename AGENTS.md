@@ -517,6 +517,9 @@ change is done.
        Movement between sampled frames can escape geometry sampling. Browser pinch zoom
        scales the visual viewport without changing the layout rectangles from `getBoundingClientRect()`.
        The macOS device presence prompt names only the validated rpId.
+       The sheet renders the candidate titles and user names inside the page's renderer process.
+       The closed shadow root keeps them from page scripts, but a compromised renderer can read them.
+       The page can also infer the number of candidates from the size of the sheet host.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release
   workflow signs but does not notarize (owner policy Q1); INSTALL.txt documents quarantine removal.
