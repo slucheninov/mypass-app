@@ -477,10 +477,11 @@ change is done.
     It checks `isTrusted`, and the worker verifies the tab, frame, document, origin, request
     and `sheetId` before accepting an action. The `sheetId` stays in the extension.
     IntersectionObserver v2 tracks occlusion. Approve, save, replace and select require the
-    activated button to have reported continuous visibility for at least 500 ms, including
-    for keyboard-generated clicks. Cancel, close and Escape remain available. Unsupported
-    visibility tracking or a sheet that never reports visible within 1.5 seconds returns
-    approval to the toolbar popup while the ceremony is still pending.
+    activated button to have reported continuous visibility without detected movement or resizing
+    of the button or sheet host for at least 500 ms, including for keyboard-generated clicks.
+    Cancel, close and Escape remain available. Unsupported visibility tracking or a sheet that
+    never reports visible within 1.5 seconds returns approval to the toolbar popup while the
+    ceremony is still pending.
   - Stage 5 closed the missing per-ceremony UV/presence check and broad webview command access:
     per-window ACLs now restrict every command to its intended windows. Every macOS phase two
     verifies device-owner presence before taking the session lock. The
@@ -505,7 +506,9 @@ change is done.
        is locked (the proxy stays attached and every request fails with "MyPass is locked"; only the toggle
        detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Passkeys work only on `https` sites.
     6. The page owns the DOM and can hide or remove the sheet or otherwise deny service.
-       Occlusion depends on the browser's visibility heuristics and asynchronous sampling.
+       Occlusion depends on the browser's visibility heuristics. With the IntersectionObserver v2
+       delay of 100 ms, a click within about 100 ms plus one frame after the page covers the
+       sheet can still pass before the browser reports occlusion.
        The macOS device presence prompt names only the validated rpId.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release

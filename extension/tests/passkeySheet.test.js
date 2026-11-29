@@ -42,6 +42,7 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     const element = createElement(tag);
     const attachShadow = element.attachShadow.bind(element);
     const focus = element.focus.bind(element);
+    element.getBoundingClientRect = () => ({ x: 20, y: 40, width: 100, height: 32 });
     element.attachShadow = ({ mode }) => {
       host = element;
       shadow = attachShadow();
@@ -135,6 +136,7 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     blurWindow() { focused = false; },
     get pendingTimers() { return timers.size; },
     exit(isTrusted = true) { windowEvents.dispatchEvent(event('pagehide', { isTrusted })); },
+    windowEvent(type) { windowEvents.dispatchEvent(event(type)); },
     button
   };
 }
@@ -387,6 +389,62 @@ test('visibility must be continuous on the activated button and queued occlusion
   approve.dispatchEvent(event('click', { detail: 0 }));
   expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
   assert.equal(h.observers[0].targets.size, 0, 'closing disarms visibility tracking');
+});
+
+test('moving a visible approval button restarts its 500 ms guard', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const approve = h.button('approve');
+  h.elapsed(600);
+  approve.getBoundingClientRect = () => ({ x: 220, y: 40, width: 100, height: 32 });
+  click(approve);
+  assert.deepEqual(h.sent, [], 'a visible button at a new position cannot approve immediately');
+  h.elapsed(499);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'the new position needs the full guard');
+  h.elapsed(1);
+  click(approve);
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+});
+
+test('resizing the sheet host invalidates approval even if the button rect is unchanged', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  h.elapsed(600);
+  h.host.getBoundingClientRect = () => ({ x: 20, y: 40, width: 120, height: 32 });
+  click(h.button('approve'));
+  assert.deepEqual(h.sent, []);
+});
+
+test('a visible sample that detects a resized button restarts its guard', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const approve = h.button('approve');
+  h.elapsed(600);
+  approve.getBoundingClientRect = () => ({ x: 20, y: 40, width: 110, height: 32 });
+  h.visibility(approve, true);
+  h.elapsed(499);
+  click(approve);
+  assert.deepEqual(h.sent, []);
+  h.elapsed(1);
+  click(approve);
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+});
+
+test('viewport and sheet scroll samples catch movement between clicks', () => {
+  for (const type of ['resize', 'scroll', 'sheet scroll']) {
+    const h = harness();
+    assert.equal(h.controller.show(ceremony), true);
+    const approve = h.button('approve');
+    const originalRect = approve.getBoundingClientRect;
+    h.elapsed(600);
+    approve.getBoundingClientRect = () => ({ x: 20, y: 90, width: 100, height: 32 });
+    if (type === 'sheet scroll') h.shadow.querySelector('section').dispatchEvent(event('scroll'));
+    else h.windowEvent(type);
+    approve.getBoundingClientRect = originalRect;
+    click(approve);
+    assert.deepEqual(h.sent, [], `movement detected on ${type} resets the clock`);
+  }
 });
 
 test('unsupported visibility declines show and a covered sheet requests fallback on deadline', () => {

@@ -4,6 +4,7 @@ var mypassPasskeySheet = (function () {
   const { choosePasskeyPanel, preferredMatch, createConfirmMessage } =
     typeof require === 'function' ? require('./passkey-approval.js') : mypassPasskeyApproval;
   const APPROVAL_VISIBLE_MS = 500;
+  const RECT_EPSILON_PX = 1;
   const SHEET_VISIBILITY_TIMEOUT_MS = 1500;
 
   const SHEET_CSS = `
@@ -100,6 +101,9 @@ var mypassPasskeySheet = (function () {
       view.clearTimeout(state.visibilityTimer);
       state.observer.disconnect();
       view.removeEventListener('pagehide', state.onExit);
+      view.removeEventListener('resize', state.onGeometryChange);
+      view.removeEventListener('scroll', state.onGeometryChange);
+      state.dialog.removeEventListener('scroll', state.onGeometryChange);
       state.host.remove();
       if (restore) state.priorFocus.focus({ preventScroll: true });
     }
@@ -113,18 +117,40 @@ var mypassPasskeySheet = (function () {
       return true;
     }
 
+    function sameRect(a, b) {
+      return Math.abs(a.x - b.x) <= RECT_EPSILON_PX
+        && Math.abs(a.y - b.y) <= RECT_EPSILON_PX
+        && Math.abs(a.width - b.width) <= RECT_EPSILON_PX
+        && Math.abs(a.height - b.height) <= RECT_EPSILON_PX;
+    }
+
+    function recordGeometry(state, node, hostRect) {
+      const buttonRect = node.getBoundingClientRect();
+      const previous = state.buttonVisibility.get(node);
+      // Keep the clock's original rects so repeated subpixel changes cannot accumulate.
+      if (previous && sameRect(previous.buttonRect, buttonRect) && sameRect(previous.hostRect, hostRect)) {
+        return true;
+      }
+      state.buttonVisibility.set(node, { since: view.performance.now(), buttonRect, hostRect });
+      return false;
+    }
+
     function recordVisibility(state, entries) {
       if (active !== state) return;
+      let hostRect;
       for (const { target, isVisible } of entries) {
         if (target === state.dialog && isVisible === true) {
           state.sawVisiblePanel = true;
           view.clearTimeout(state.visibilityTimer);
           state.observer.unobserve(target);
         }
-        if (state.visibleSince.has(target)) {
-          state.visibleSince.set(target, isVisible === true
-            ? state.visibleSince.get(target) ?? view.performance.now()
-            : null);
+        if (state.buttonVisibility.has(target)) {
+          if (isVisible === true) {
+            hostRect ??= state.host.getBoundingClientRect();
+            recordGeometry(state, target, hostRect);
+          } else {
+            state.buttonVisibility.set(target, null);
+          }
         }
       }
     }
@@ -133,8 +159,10 @@ var mypassPasskeySheet = (function () {
       // Apply any occlusion already recorded by the browser before it runs the
       // observer callback. Native keyboard activation generates this same click.
       recordVisibility(state, state.observer.takeRecords());
-      const since = state.visibleSince.get(node);
-      return since != null && view.performance.now() - since >= APPROVAL_VISIBLE_MS;
+      const sample = state.buttonVisibility.get(node);
+      // A button can move or resize without a new visibility notification.
+      return sample != null && recordGeometry(state, node, state.host.getBoundingClientRect())
+        && view.performance.now() - sample.since >= APPROVAL_VISIBLE_MS;
     }
 
     function button(state, parent, label, action, { className, needsVisibility } = {}) {
@@ -149,7 +177,7 @@ var mypassPasskeySheet = (function () {
       });
       parent.appendChild(node);
       if (needsVisibility) {
-        state.visibleSince.set(node, null);
+        state.buttonVisibility.set(node, null);
         state.observer.observe(node);
       }
       return node;
@@ -199,8 +227,8 @@ var mypassPasskeySheet = (function () {
         'passkey-replace': 'passkeyReplaceTitle'
       }[panel];
       heading.textContent = t(titleKey);
-      for (const node of state.visibleSince.keys()) state.observer.unobserve(node);
-      state.visibleSince.clear();
+      for (const node of state.buttonVisibility.keys()) state.observer.unobserve(node);
+      state.buttonVisibility.clear();
       body.textContent = '';
       if (!picker && !match) body.appendChild(element('p', t('passkeyNewEntryNote')));
       details(body, model, match, picker);
@@ -318,12 +346,19 @@ var mypassPasskeySheet = (function () {
       root.appendChild(dialog);
 
       const state = {
-        model, host, root, dialog, heading, body, visibleSince: new Map(), sawVisiblePanel: false,
+        model, host, root, dialog, heading, body, buttonVisibility: new Map(), sawVisiblePanel: false,
         priorFocus: document.activeElement,
         initialPanel: panel,
         preferred: preferredMatch(model),
         onExit(event) {
           if (event.isTrusted === true) close(state, false);
+        },
+        onGeometryChange(event) {
+          if (event.isTrusted !== true || !isLive(state)) return;
+          const hostRect = host.getBoundingClientRect();
+          for (const [node, sample] of state.buttonVisibility) {
+            if (sample) recordGeometry(state, node, hostRect);
+          }
         }
       };
       try {
@@ -344,6 +379,9 @@ var mypassPasskeySheet = (function () {
 
       active = state;
       view.addEventListener('pagehide', state.onExit);
+      view.addEventListener('resize', state.onGeometryChange);
+      view.addEventListener('scroll', state.onGeometryChange);
+      dialog.addEventListener('scroll', state.onGeometryChange);
       state.timer = view.setTimeout(() => close(state), Math.max(0, model.deadlineMs - now()));
       state.visibilityTimer = view.setTimeout(() => {
         recordVisibility(state, state.observer.takeRecords());
