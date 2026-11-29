@@ -88,10 +88,8 @@ fn login_account(entry: &Entry) -> Option<String> {
 }
 
 fn login_domains(entry: &Entry) -> HashSet<String> {
-    entry
-        .urls()
-        .iter()
-        .filter_map(|url| host_of(url))
+    all_urls(entry)
+        .filter_map(host_of)
         .filter(|host| host.parse::<IpAddr>().is_err())
         .filter_map(|host| psl::registrable_domain(&host))
         .collect()
@@ -131,8 +129,22 @@ pub fn merge_login_content(keeper: &mut Entry, donor: &Entry) {
     }
     merge_passkeys(keeper, donor);
     merge_urls(keeper, donor);
+    let keeper_array_keys: HashSet<_> = keeper
+        .string_arrays
+        .iter()
+        .map(|array| array.key.as_str())
+        .collect();
+    let donor_arrays: Vec<_> = donor
+        .string_arrays
+        .iter()
+        .filter(|array| {
+            array.key != ADDITIONAL_URLS_KEY && !keeper_array_keys.contains(array.key.as_str())
+        })
+        .cloned()
+        .collect();
+    keeper.string_arrays.extend(donor_arrays);
     for attachment in &donor.attachments {
-        merge_attachment(keeper, attachment);
+        merge_attachment(keeper, attachment, &donor.attachments);
     }
 }
 
@@ -283,14 +295,13 @@ fn merge_urls(keeper: &mut Entry, donor: &Entry) {
     // The keeper may already match on a URL that the donor stores protected.
     // Keep that existing match and avoid introducing a new unprotected copy.
     let donor_extras = all_urls(donor)
-        .chain(donor_urls.skip(1).map(|field| field.value().to_owned()))
-        .filter(|url| !protected_urls.contains(url.as_str()));
+        .chain(donor_urls.skip(1).map(Field::value))
+        .filter(|url| !protected_urls.contains(url));
     let mut extras = Some(
         all_urls(keeper)
             .chain(donor_extras)
-            .filter(|url| {
-                !url.is_empty() && Some(url.as_str()) != primary && seen.insert(url.clone())
-            })
+            .filter(|url| !url.is_empty() && Some(*url) != primary && seen.insert(*url))
+            .map(str::to_owned)
             .collect::<Vec<_>>(),
     );
     // Coalescing KP2A_URL arrays drops only empty or redundant values. Protected donor
@@ -314,16 +325,14 @@ fn merge_urls(keeper: &mut Entry, donor: &Entry) {
     }
 }
 
-fn all_urls(entry: &Entry) -> impl Iterator<Item = String> + '_ {
-    // EntryExt supplies the primary and the first array. Keep values imported in
-    // any later KP2A_URL arrays when coalescing them into the canonical array.
-    entry.urls().into_iter().chain(
+fn all_urls(entry: &Entry) -> impl Iterator<Item = &str> {
+    // Imported entries can contain more than one KP2A_URL array.
+    entry.field("URL").into_iter().chain(
         entry
             .string_arrays
             .iter()
             .filter(|array| array.key == ADDITIONAL_URLS_KEY)
-            .skip(1)
-            .flat_map(|array| array.values.iter().cloned()),
+            .flat_map(|array| array.values.iter().map(String::as_str)),
     )
 }
 
@@ -344,7 +353,7 @@ fn archive_field(entry: &mut Entry, base: &str, donor: &Field, protected: bool) 
         .push(Field::new(&key, donor.value(), protected));
 }
 
-fn merge_attachment(entry: &mut Entry, donor: &Attachment) {
+fn merge_attachment(entry: &mut Entry, donor: &Attachment, donor_attachments: &[Attachment]) {
     let mut occupied = HashSet::new();
     for attachment in &mut entry.attachments {
         if let Some(slot) = name_slot(&attachment.name, &donor.name, " (merged ") {
@@ -355,6 +364,13 @@ fn merge_attachment(entry: &mut Entry, donor: &Attachment) {
             occupied.insert(slot);
         }
     }
+    // Leave original donor names available even when they look like generated names.
+    occupied.extend(
+        donor_attachments
+            .iter()
+            .filter_map(|attachment| name_slot(&attachment.name, &donor.name, " (merged "))
+            .filter(|slot| *slot > 1),
+    );
     let mut attachment = donor.clone();
     attachment.name = available_name(&donor.name, " (merged ", &occupied);
     entry.attachments.push(attachment);
@@ -429,10 +445,12 @@ mod tests {
     fn duplicate_groups_use_account_and_psl_domain_without_transitive_merges() {
         let left = login(4, 30, "Alice", "https://one.example.com");
         let mut overlap = login(3, 8, "ALICE", "https://two.example.com");
-        overlap.string_arrays.push(array(
-            ADDITIONAL_URLS_KEY,
-            &["https://example.net", "https://three.example.com"],
-        ));
+        overlap
+            .string_arrays
+            .push(array(ADDITIONAL_URLS_KEY, &["https://three.example.com"]));
+        overlap
+            .string_arrays
+            .push(array(ADDITIONAL_URLS_KEY, &["https://example.net"]));
         overlap.set_field("Password", "sentinel-3", true);
         let different_domain = login(7, 10, "alice", "https://portal.example.net");
         let mut earlier_id = login(1, 8, "alice", "https://example.com");
@@ -634,6 +652,8 @@ mod tests {
             ),
             array(ADDITIONAL_URLS_KEY, &["https://d.example.com"]),
             array("DonorArray", &["donor-array-value"]),
+            array("KeeperArray", &["conflicting-donor-array-value"]),
+            array("DonorArray", &["another-donor-array-value"]),
         ]);
         donor.attachments.extend([
             attachment("collision.bin", 6, true),
@@ -748,9 +768,19 @@ mod tests {
                 .count(),
             1
         );
-        assert!(keeper
-            .string_arrays
-            .contains(&array("KeeperArray", &["keeper-array-value"])));
+        assert_eq!(
+            keeper
+                .string_arrays
+                .iter()
+                .filter(|a| a.key != ADDITIONAL_URLS_KEY)
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                array("KeeperArray", &["keeper-array-value"]),
+                array("DonorArray", &["donor-array-value"]),
+                array("DonorArray", &["another-donor-array-value"]),
+            ]
+        );
         assert_eq!(
             keeper.attachments,
             [
@@ -765,6 +795,29 @@ mod tests {
         let merged = keeper.clone();
         merge_login_content(&mut keeper, &donor);
         assert_eq!(keeper, merged);
+    }
+
+    #[test]
+    fn attachment_conflicts_leave_original_donor_names_available() {
+        let mut keeper = login(1, 0, "alice", "https://example.com");
+        keeper.attachments.push(attachment("report.bin", 1, false));
+        let mut donor = login(2, 0, "alice", "https://example.com");
+        donor.attachments.extend([
+            attachment("report.bin", 2, true),
+            attachment("report.bin (merged 2)", 3, false),
+        ]);
+
+        merge_login_content(&mut keeper, &donor);
+        merge_login_content(&mut keeper, &donor);
+
+        assert_eq!(
+            keeper.attachments,
+            [
+                attachment("report.bin", 1, false),
+                attachment("report.bin (merged 3)", 2, true),
+                attachment("report.bin (merged 2)", 3, false),
+            ]
+        );
     }
 
     #[test]
@@ -953,6 +1006,10 @@ mod tests {
         let mut keeper = login(1, 0, "alice", primary);
         keeper.set_field("URL", primary, true);
         let mut donor = login(2, 0, "alice", "");
+        donor.fields.push(Field::new("URL", primary, false));
+        donor
+            .fields
+            .push(Field::new("URL", "https://secret.example.net", true));
         donor
             .string_arrays
             .push(array(ADDITIONAL_URLS_KEY, &[primary, "", extra, extra]));
@@ -960,6 +1017,7 @@ mod tests {
         merge_login_content(&mut keeper, &donor);
 
         assert_field(&keeper, "URL", primary, true);
+        assert_field(&keeper, "Merged URL", "https://secret.example.net", true);
         assert_eq!(keeper.string_arrays, [array(ADDITIONAL_URLS_KEY, &[extra])]);
     }
 
