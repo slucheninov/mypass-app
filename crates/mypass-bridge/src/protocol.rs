@@ -491,6 +491,9 @@ pub enum Response {
         rp_id: String,
         rp_name: String,
         matches: Vec<ExtensionCredentialSummary>,
+        /// ID of the suggested same-account match, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preferred_entry_id: Option<String>,
     },
     PasskeyCreateComplete {
         request_id: i64,

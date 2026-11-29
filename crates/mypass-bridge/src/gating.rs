@@ -610,6 +610,7 @@ mod tests {
                 rp_id: "r".into(),
                 rp_name: "n".into(),
                 matches: vec![],
+                preferred_entry_id: None,
             },
             Response::PasskeyGetPending {
                 request_id: 1,
