@@ -3,21 +3,20 @@
 //! `hotkeys`, `lifecycle`); what is left here needs a running app and is covered by the manual
 //! checklist.
 //!
-//! Threading rules: the main thread never waits. Work that must run on it (tray, menu, theme,
-//! global shortcuts) is posted with `run_on_main_thread`, which returns at once; the model of a
-//! menu is built on the calling thread first. The quit flow runs on a worker thread because it
+//! Threading rules: the main thread never waits. Work that must run on it (tray, theme,
+//! global shortcuts) is posted with `run_on_main_thread`, which returns at once.
+//! The quit flow runs on a worker thread because it
 //! flushes to disk and shows a blocking dialog.
 
 use crate::app_icon::{self, AppIconState};
-use crate::commands::app::{app_open_settings, open_entry, MAIN_WINDOW};
+use crate::commands::app::MAIN_WINDOW;
 use crate::events::ShortcutConflictEvent;
 use crate::hotkeys::{self, ConflictGate};
 use crate::i18n;
 use crate::lifecycle::{
-    attach_platform_events, confirm_discard_edits, current_tray_model, emit_save_state,
-    emit_settings, lock_via_scheduler, on_exit_requested, start_external_poll,
-    sync_login_item_report, ExitGate, ExitOutcome, ExitRequest, ExternalWatcher, QuitPort,
-    QuitWorkerGuard, ShellTarget, TrayRefresher, EXTERNAL_POLL,
+    attach_platform_events, confirm_discard_edits, emit_save_state, emit_settings,
+    on_exit_requested, start_external_poll, sync_login_item_report, ExitGate, ExitOutcome,
+    ExitRequest, ExternalWatcher, QuitPort, QuitWorkerGuard, ShellTarget, EXTERNAL_POLL,
 };
 use crate::shell::{
     close_action, current_os, fit_panel_height, refit_panel_y, show_main, themed_windows,
@@ -25,18 +24,16 @@ use crate::shell::{
 };
 use crate::state::{AppState, EditorDirty, ShellState};
 use crate::tray::{
-    action_for_id, choose_panel_material, separator_before, PanelMaterial, TrayAction,
-    TrayMenuModel, TrayOs, PANEL_WIDTH, PANEL_WINDOW, TRAY_ID,
+    choose_panel_material, PanelMaterial, TrayOs, PANEL_WIDTH, PANEL_WINDOW, TRAY_ID,
 };
 use mypass_platform::Subscription;
 use mypass_session::settings::{Language, Settings, Theme};
-use mypass_session::{AppCore, LockReason};
+use mypass_session::AppCore;
 use std::sync::{Arc, Mutex, PoisonError};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, Runtime, WebviewWindow, Window,
-    WindowEvent, Wry,
+    WindowEvent,
 };
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -59,53 +56,31 @@ impl KeepAlive {
 // ---------------------------------------------------------------------------------------------
 // Tray
 
-fn build_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<Menu<Wry>> {
-    let menu = Menu::new(app)?;
-    let mut previous = None;
-    for item in &model.items {
-        if previous.is_some_and(|prev| separator_before(prev, item)) {
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-        }
-        let row = MenuItem::with_id(
-            app,
-            item.id(),
-            item.label(model.language),
-            true,
-            None::<&str>,
-        )?;
-        menu.append(&row)?;
-        previous = Some(item);
-    }
-    Ok(menu)
+fn opens_panel(button: MouseButton, state: MouseButtonState) -> bool {
+    matches!(button, MouseButton::Left | MouseButton::Right) && state == MouseButtonState::Up
 }
 
-/// Creates the tray icon (a template image on macOS, a green key on Windows) with `model`'s menu. Main thread only.
-fn create_tray(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<()> {
+/// Creates the tray icon and routes both buttons to the panel. Main thread only.
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     if app.tray_by_id(TRAY_ID).is_some() {
-        return apply_menu(app, model);
+        return Ok(());
     }
-    let menu = build_menu(app, model)?;
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            if let Some(action) = action_for_id(event.id().as_ref()) {
-                run_tray_action(app, action);
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                rect,
-                position,
-                ..
-            } = event
-            {
-                // `position` and `rect` are the tray API's own snapshot of the click.
-                toggle_panel(tray.app_handle(), rect, position);
-            }
-        });
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID).on_tray_icon_event(|tray, event| {
+        let TrayIconEvent::Click {
+            button,
+            button_state,
+            rect,
+            position,
+            ..
+        } = event
+        else {
+            return;
+        };
+        if opens_panel(button, button_state) {
+            // `position` and `rect` are the tray API's own snapshot of the click.
+            toggle_panel(tray.app_handle(), rect, position);
+        }
+    });
     // One tilted key: a template on macOS (the menu bar tints it), a green key on Windows.
     let custom =
         crate::tray::tray_icon_png(crate::tray::TrayOs::current()).and_then(|(png, template)| {
@@ -125,14 +100,6 @@ fn create_tray(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Replaces the menu of the tray, if there is one. Main thread only.
-fn apply_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<()> {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        tray.set_menu(Some(build_menu(app, model)?))?;
-    }
-    Ok(())
-}
-
 /// Removes the tray icon and the panel it opened. Main thread only.
 fn remove_tray(app: &AppHandle) {
     let _ = app.remove_tray_by_id(TRAY_ID);
@@ -143,37 +110,6 @@ fn remove_tray(app: &AppHandle) {
 
 fn tray_visible(app: &AppHandle) -> bool {
     app.tray_by_id(TRAY_ID).is_some()
-}
-
-fn run_tray_action(app: &AppHandle, action: TrayAction) {
-    let (Some(core), Some(shell)) = (app.try_state::<AppState>(), app.try_state::<ShellState>())
-    else {
-        return;
-    };
-    match action {
-        TrayAction::OpenRelease => {
-            let _ = crate::commands::update::open_release(app, &core.0);
-        }
-        TrayAction::ShowMain => {
-            let _ = show_main(shell.windows.as_ref());
-        }
-        TrayAction::OpenEntry(id) => {
-            if let Ok(Some(event)) = open_entry(&core.0, shell.windows.as_ref(), &id, false) {
-                let _ = event.emit(app);
-            }
-        }
-        // A menu callback runs on the main thread: the lock goes through the scheduler.
-        TrayAction::Lock => lock_via_scheduler(&core.0, LockReason::Manual),
-        // Creating a window on the main thread from an event callback can deadlock on Windows.
-        TrayAction::OpenSettings => {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = app_open_settings(app).await;
-            });
-        }
-        // The one quit entry point, shared with the tray panel's `app_quit`.
-        TrayAction::Quit => crate::commands::app::request_quit(app),
-    }
 }
 
 /// The material is chosen before the window is shown and stays fixed for its lifetime.
@@ -271,7 +207,7 @@ pub fn fit_panel(panel: &WebviewWindow, height: f64) -> tauri::Result<PanelMater
     Ok(material)
 }
 
-/// Left click on the icon: toggle the panel, placed under the icon inside the monitor. `click` is
+/// Toggle the panel at the tray icon, within the monitor. `click` is
 /// the pointer position the tray event carried (physical, at the icon's own scale).
 fn toggle_panel(app: &AppHandle, tray: tauri::Rect, click: PhysicalPosition<f64>) {
     let Some(panel) = app.get_webview_window(PANEL_WINDOW) else {
@@ -452,21 +388,14 @@ pub fn hide_panel(app: &AppHandle) {
 pub struct TauriTarget {
     app: AppHandle,
     core: Arc<AppCore>,
-    refresher: Arc<TrayRefresher>,
     conflicts: Arc<ConflictGate>,
 }
 
 impl TauriTarget {
-    pub fn new(
-        app: AppHandle,
-        core: Arc<AppCore>,
-        refresher: Arc<TrayRefresher>,
-        conflicts: Arc<ConflictGate>,
-    ) -> Self {
+    pub fn new(app: AppHandle, core: Arc<AppCore>, conflicts: Arc<ConflictGate>) -> Self {
         Self {
             app,
             core,
-            refresher,
             conflicts,
         }
     }
@@ -480,18 +409,13 @@ impl TauriTarget {
 
 impl ShellTarget for TauriTarget {
     fn set_tray_visible(&self, visible: bool) {
-        let model = current_tray_model(&self.core, None);
         self.on_main(move |app| {
             if visible {
-                let _ = create_tray(app, &model);
+                let _ = create_tray(app);
             } else {
                 remove_tray(app);
             }
         });
-    }
-
-    fn rebuild_tray_menu(&self) {
-        self.refresher.request(std::time::Duration::ZERO);
     }
 
     fn register_hotkeys(&self) {
@@ -613,21 +537,6 @@ fn emit_conflicts(app: &AppHandle, conflicts: Vec<ShortcutConflictEvent>) {
     }
 }
 
-/// The tray refresher of the app: the model is built on the scheduler thread, the menu is swapped
-/// on the main thread.
-pub fn tray_refresher(app: &AppHandle, core: Arc<AppCore>) -> Arc<TrayRefresher> {
-    let app = app.clone();
-    TrayRefresher::new(
-        core,
-        Arc::new(move |model: TrayMenuModel| {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = apply_menu(&handle, &model);
-            });
-        }),
-    )
-}
-
 // ---------------------------------------------------------------------------------------------
 // Startup
 
@@ -667,13 +576,13 @@ pub fn start(app: &tauri::App) {
     apply_theme_to_windows(&handle, settings.theme);
     // The icon itself is applied at `RunEvent::Ready`, after the framework's own dev-mode icon.
     app.manage(AppIconState::default());
-    apply_startup_ui(&handle, &core, &settings);
+    apply_startup_ui(&handle, &settings);
 }
 
-fn apply_startup_ui(handle: &AppHandle, core: &Arc<AppCore>, settings: &Settings) {
+fn apply_startup_ui(handle: &AppHandle, settings: &Settings) {
     if settings.show_menu_bar_extra {
         // `setup` runs on the main thread.
-        let _ = create_tray(handle, &current_tray_model(core, None));
+        let _ = create_tray(handle);
     }
     // Held until the frontend takes them (`shortcut_conflicts_take`): nothing listens yet.
     if let Some(gate) = handle.try_state::<Arc<ConflictGate>>() {
@@ -1170,5 +1079,31 @@ mod tests {
             assert_eq!(quit_anyway_chosen(&result, quit), expected, "{result:?}");
         }
         assert_eq!(MessageDialogResult::default(), MessageDialogResult::Cancel);
+    }
+}
+
+#[cfg(test)]
+mod tray_click_tests {
+    use super::*;
+
+    #[test]
+    fn left_and_right_release_open_the_same_menu_free_panel() {
+        assert!(opens_panel(MouseButton::Left, MouseButtonState::Up));
+        assert!(opens_panel(MouseButton::Right, MouseButtonState::Up));
+        assert!(!opens_panel(MouseButton::Middle, MouseButtonState::Up));
+        assert!(!opens_panel(MouseButton::Right, MouseButtonState::Down));
+
+        let builder = include_str!("shell_runtime.rs")
+            .split_once("fn create_tray(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert_eq!(builder.matches("toggle_panel(").count(), 1);
+        assert!(builder.contains("if opens_panel(button, button_state)"));
+        for menu_call in [".menu(", ".on_menu_event(", ".set_menu("] {
+            assert!(!builder.contains(menu_call));
+        }
     }
 }

@@ -89,13 +89,11 @@ pub fn commands() -> Commands<tauri::Wry> {
         entry::entry_new_model,
         entry::entry_passkey_details,
         entry::entry_purge,
-        entry::entry_recent,
         entry::entry_restore,
         entry::entry_reveal,
         entry::entry_save,
         entry::entry_set_favorite,
         entry::entry_totp,
-        entry::entry_touch,
         generator::generator_copy,
         generator::generator_use,
         generator::generator_generate,
@@ -144,9 +142,9 @@ pub fn commands() -> Commands<tauri::Wry> {
 pub fn specta_builder() -> Builder<tauri::Wry> {
     use events::{
         BridgeChangedEvent, ClipboardClearedEvent, DeviceUnlockChanged, NewEntryEvent,
-        OpenEntryEvent, PairingChallengeEvent, ProposalEvent, SaveStateChanged, SessionChanged,
-        SettingsChanged, SettingsPaneEvent, ShortcutConflictEvent, StorageStatusChanged,
-        SyncStatusChanged, UnlockRequestedEvent, UpdateChanged, VaultChanged,
+        PairingChallengeEvent, ProposalEvent, SaveStateChanged, SessionChanged, SettingsChanged,
+        SettingsPaneEvent, ShortcutConflictEvent, StorageStatusChanged, SyncStatusChanged,
+        UnlockRequestedEvent, UpdateChanged, VaultChanged,
     };
     Builder::<tauri::Wry>::new()
         .commands(commands())
@@ -154,7 +152,6 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             BridgeChangedEvent,
             ClipboardClearedEvent,
             NewEntryEvent,
-            OpenEntryEvent,
             PairingChallengeEvent,
             ProposalEvent,
             SaveStateChanged,
@@ -406,8 +403,6 @@ mod tests {
                 "{required} not in snap"
             );
         }
-        use tauri_specta::Event;
-        assert_eq!(events::OpenEntryEvent::NAME, "open-entry-event");
     }
 
     #[test]
@@ -425,7 +420,6 @@ mod tests {
             events::ShortcutConflictEvent::NAME,
             "shortcut-conflict-event"
         );
-        assert_eq!(events::OpenEntryEvent::NAME, "open-entry-event");
         assert_eq!(events::NewEntryEvent::NAME, "new-entry-event");
         assert_eq!(
             events::PairingChallengeEvent::NAME,

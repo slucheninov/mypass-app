@@ -27,8 +27,8 @@ use crate::drafts::{self, DraftStore, DraftVersionDto};
 use crate::dto::{
     AppInfo, CsvPreview, EntryDetailDto, EntryEditModel, EntryQuery, EntrySummary, EntryTypeDto,
     FieldRef, FoundVaultFileDto, GenerateRequest, GeneratedPassword, GeneratorHistoryItem,
-    HistoryItem, ImportResult, LoginItemStatus, OpenEntryEvent, OpenWarning, PasskeyDetails,
-    RecentVaultDto, RulesSummary, SecretText, Sidebar, TotpDto,
+    HistoryItem, ImportResult, LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto,
+    RulesSummary, SecretText, Sidebar, TotpDto,
 };
 use crate::editing;
 use crate::generator_service;
@@ -482,31 +482,6 @@ impl AppCore {
         Ok(())
     }
 
-    /// The tray's Edit button: `None` while locked (the shell then only shows `main`, whose unlock
-    /// screen appears), the event to emit otherwise.
-    pub fn open_entry_request(
-        &self,
-        id: &str,
-        edit: bool,
-    ) -> Result<Option<OpenEntryEvent>, ApiError> {
-        if !self.session.is_unlocked() {
-            return Ok(None);
-        }
-        if self.session.is_quitting() {
-            return Err(SessionError::Quitting.into());
-        }
-        let entry = parse_id(id)?;
-        self.read(|db| {
-            db.find_entry(entry)
-                .map(|_| ())
-                .ok_or(SessionError::NotFound)
-        })?;
-        Ok(Some(OpenEntryEvent {
-            id: entry.simple().to_string(),
-            edit,
-        }))
-    }
-
     /// The current vault's backup folder, created when missing (`app_reveal_backups` opens it).
     pub fn backup_folder(&self) -> Result<PathBuf, ApiError> {
         let id = self.vault_id()?;
@@ -612,10 +587,6 @@ impl AppCore {
     pub fn entry_list(&self, query: EntryQuery) -> Result<Vec<EntrySummary>, ApiError> {
         // In-app search covers everything visible; the bridge uses `SearchScope::Autofill`.
         self.read(|db| Ok(queries::list_entries(db, &query, queries::SearchScope::App)))
-    }
-
-    pub fn entry_recent(&self, limit: u32) -> Result<Vec<EntrySummary>, ApiError> {
-        self.read(|db| Ok(queries::recent_entries(db, limit as usize)))
     }
 
     pub fn entry_get(&self, id: &str) -> Result<EntryDetailDto, ApiError> {
@@ -757,17 +728,6 @@ impl AppCore {
             parse_id(id)?,
             parse_id(group_id)?,
         )?)
-    }
-
-    /// Records that the entry was used (access time and count); never marks the vault dirty.
-    pub fn entry_touch(&self, id: &str) -> Result<(), ApiError> {
-        self.writable()?;
-        let id = parse_id(id)?;
-        if self.session.touch(|db, now| db.mark_accessed(id, now))? {
-            Ok(())
-        } else {
-            Err(SessionError::NotFound.into())
-        }
     }
 
     pub fn entry_history_restore(&self, id: &str, revision: &str) -> Result<(), ApiError> {
@@ -1634,7 +1594,6 @@ mod tests {
             sort: crate::dto::SortKey::Title,
             order: crate::dto::SortOrder::Ascending,
         }));
-        call!("entry_recent", c, a => c.entry_recent(5));
         call!("entry_get", c, a => c.entry_get(&a.entry));
         call!("entry_totp", c, a => c.entry_totp(&a.entry));
         call!("entry_passkey_details", c, a => c.entry_passkey_details(&a.entry));
@@ -1649,7 +1608,6 @@ mod tests {
         call!("entry_empty_bin", c, a => c.entry_empty_bin());
         call!("entry_set_favorite", c, a => c.entry_set_favorite(&a.entry, true));
         call!("entry_move", c, a => c.entry_move(&a.entry, &a.root));
-        call!("entry_touch", c, a => c.entry_touch(&a.entry));
         call!("entry_history", c, a => c.entry_history(&a.entry));
         call!("entry_history_restore", c, a => c.entry_history_restore(&a.entry, "rev"));
         call!("entry_history_reveal", c, a => c.entry_history_reveal(&a.entry, "rev", FieldRef::Password));
@@ -1889,41 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn open_entry_request_unlocked_returns_event_locked_returns_none_and_unknown_id_is_not_found() {
-        let f = fx_open();
-        let id = f.login("Mail", "pw");
-        assert_eq!(
-            f.core.open_entry_request(&id, true).unwrap(),
-            Some(OpenEntryEvent {
-                id: id.clone(),
-                edit: true
-            })
-        );
-        assert_eq!(
-            code(
-                f.core
-                    .open_entry_request(&Uuid::new_v4().simple().to_string(), false)
-            ),
-            ErrorCode::NotFound
-        );
-        assert_eq!(
-            code(f.core.open_entry_request("not-an-id", false)),
-            ErrorCode::InvalidInput
-        );
-        f.core.begin_quit();
-        assert_eq!(
-            code(f.core.open_entry_request(&id, false)),
-            ErrorCode::Quitting
-        );
-        f.core.cancel_quit();
-        f.core.vault_lock().unwrap();
-        assert_eq!(f.core.open_entry_request(&id, true).unwrap(), None);
-        // Locked wins over quitting.
-        f.core.begin_quit();
-        assert_eq!(f.core.open_entry_request(&id, true).unwrap(), None);
-    }
-
-    #[test]
     fn app_info_reports_device_unlock_available() {
         let f = fx();
         let info = f.core.app_info();
@@ -2119,53 +2042,6 @@ mod tests {
         );
         let unknown = Uuid::new_v4().simple().to_string();
         assert_eq!(code(f.core.entry_get(&unknown)), ErrorCode::NotFound);
-    }
-
-    #[test]
-    fn entry_touch_marks_accessed_without_dirty_and_unknown_id_is_not_found() {
-        let f = fx_open();
-        let id = f.login("Mail", "pw");
-        f.clock.advance(crate::saving::AUTOSAVE_DEBOUNCE);
-        assert_eq!(f.core.session.status().save.state, SaveState::Idle);
-        f.clock.advance(Duration::from_secs(100));
-        let uuid = Uuid::parse_str(&id).unwrap();
-        let before = f
-            .core
-            .session
-            .with_db(|db| db.find_entry(uuid).map(|e| (e.accessed, e.usage_count)))
-            .unwrap()
-            .unwrap();
-        f.core.entry_touch(&id).unwrap();
-        let after = f
-            .core
-            .session
-            .with_db(|db| db.find_entry(uuid).map(|e| (e.accessed, e.usage_count)))
-            .unwrap()
-            .unwrap();
-        assert!(after.0 > before.0, "access time moved");
-        assert_eq!(after.1, before.1 + 1);
-        assert_eq!(f.core.session.status().save.state, SaveState::Idle);
-        assert_eq!(
-            code(f.core.entry_touch(&Uuid::new_v4().simple().to_string())),
-            ErrorCode::NotFound
-        );
-    }
-
-    #[test]
-    fn entry_touch_does_not_schedule_save() {
-        let f = fx_open();
-        let id = f.login("Mail", "pw");
-        f.clock.advance(crate::saving::AUTOSAVE_DEBOUNCE);
-        let pending = f.clock.pending();
-        let bytes = std::fs::read(&f.path).unwrap();
-        f.core.entry_touch(&id).unwrap();
-        assert_eq!(f.clock.pending(), pending, "no save job armed");
-        f.clock.advance(Duration::from_secs(10));
-        assert_eq!(
-            std::fs::read(&f.path).unwrap(),
-            bytes,
-            "the file is untouched"
-        );
     }
 
     // ---- clipboard ----

@@ -40,13 +40,11 @@ entry_move
 entry_new_model
 entry_passkey_details
 entry_purge
-entry_recent
 entry_restore
 entry_reveal
 entry_save
 entry_set_favorite
 entry_totp
-entry_touch
 generator_copy
 generator_generate
 generator_history_copy

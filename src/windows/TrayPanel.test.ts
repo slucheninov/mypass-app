@@ -6,34 +6,27 @@ import { describe, expect, it } from "vitest";
 import { formatShortcut } from "../lib/shortcuts";
 import { toasts } from "../lib/stores/toasts.svelte";
 import { expectNoAxeViolations } from "../test/axe";
-import { FIXTURE_LOGIN_PASSWORD, FIXTURE_MASTER_PASSWORD, makeEntry } from "../test/fixtures";
+import { FIXTURE_MASTER_PASSWORD } from "../test/fixtures";
 import { calls } from "../test/mainApp";
 import { sourceFiles } from "../test/sourceScan";
 import { renderTrayPanel } from "../test/trayApp";
-import { apiError, type FakeBackend } from "../test/fakeBackend";
+import { type FakeBackend } from "../test/fakeBackend";
 
 async function unlockedTray(prepare?: (fake: FakeBackend) => void) {
   const app = await renderTrayPanel({}, prepare);
-  await screen.findByRole("group", { name: "Recent" });
+  await screen.findByRole("menuitem", { name: "Lock" });
   return { ...app, user: userEvent.setup() };
-}
-
-async function fiveRecents() {
-  return unlockedTray((fake) => {
-    fake.state.entries = fake.state.entries.filter((entry) => entry.summary.title.startsWith("Git"));
-    for (const n of [1, 2, 3, 4]) {
-      fake.state.entries.push(makeEntry({ id: `extra-${n}`, title: `Extra ${n}`, modified: 1_600_000_000_000 + n }));
-    }
-  });
 }
 
 const panelSource = sourceFiles(["svelte"]).find((file) => file.path.endsWith("/TrayPanel.svelte"))?.text ?? "";
 
-async function openActions(entry = "GitHub") {
-  const app = await unlockedTray();
-  await app.user.click(await screen.findByRole("menuitem", { name: entry }));
-  return app;
-}
+it("unlocked tray contains only application actions", async () => {
+  await renderTrayPanel();
+  await screen.findByRole("menuitem", { name: "Lock" });
+  const menuLabels = screen.getAllByRole("menuitem").map((item) => item.getAttribute("aria-label"));
+  expect(menuLabels).toEqual(["Open MyPass", "Lock", "Settings…", "Quit"]);
+  expect(screen.queryByText("Recent")).toBeNull();
+});
 
 describe("tray panel, locked", () => {
   it("tray_locked_shows_password_field_and_unlock_calls_vault_unlock", async () => {
@@ -43,7 +36,7 @@ describe("tray panel, locked", () => {
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitFor(() => expect(calls(fake, "vaultUnlock")).toHaveLength(1));
     expect(calls(fake, "vaultUnlock")[0]?.args).toEqual({ password: FIXTURE_MASTER_PASSWORD });
-    expect(await screen.findByRole("group", { name: "Recent" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Lock" })).toBeTruthy();
   });
 
   it("a_wrong_password_shows_the_localised_error_and_stays_locked", async () => {
@@ -52,7 +45,7 @@ describe("tray panel, locked", () => {
     await user.type(await screen.findByLabelText("Master password"), "nope");
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Wrong master password");
-    expect(screen.queryByRole("group", { name: "Recent" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Lock" })).toBeNull();
   });
 
   it("the_locked_panel_shows_the_main_unlock_card_and_only_settings_and_quit", async () => {
@@ -97,27 +90,9 @@ describe("tray panel, locked", () => {
     }
   });
 
-  it("the_locked_panel_lists_no_entries", async () => {
-    const { fake } = await renderTrayPanel({ session: "locked" });
-    await screen.findByLabelText("Master password");
-    expect(calls(fake, "entryRecent")).toHaveLength(0);
-  });
 });
 
-describe("tray panel, unlocked list", () => {
-  it("tray_unlocked_lists_five_recents", async () => {
-    const { fake } = await unlockedTray((f) => {
-      for (const n of [1, 2, 3, 4]) {
-        f.state.entries.push(makeEntry({ id: `extra-${n}`, title: `Extra ${n}`, modified: 1_600_000_000_000 + n }));
-      }
-    });
-    const list = screen.getByRole("group", { name: "Recent" });
-    expect(within(list).getAllByRole("menuitem")).toHaveLength(5);
-    expect(calls(fake, "entryRecent")[0]?.args).toEqual({ limit: 5 });
-    // Titles only: no username line, no secret.
-    expect(list.textContent).not.toContain(FIXTURE_LOGIN_PASSWORD);
-  });
-
+describe("tray panel, application actions", () => {
   it("the_panel_has_no_search_field", async () => {
     await unlockedTray();
     expect(screen.queryByRole("searchbox")).toBeNull();
@@ -129,37 +104,11 @@ describe("tray panel, unlocked list", () => {
     expect(calls(fake, "sidebarGet")).toHaveLength(0);
   });
 
-  it("each_recent_row_shows_the_letter_avatar_title_and_user_name", async () => {
-    await unlockedTray();
-    const row = screen.getByRole("menuitem", { name: "GitHub" });
-    expect(row.querySelector(".avatar")?.textContent).toBe("G");
-    expect(row.textContent).toContain("octo");
-    expect(row.getAttribute("aria-describedby")).toBeTruthy();
-  });
-
-  it("an_empty_vault_says_so_instead_of_an_empty_list", async () => {
-    await renderTrayPanel({}, (f) => {
-      f.state.entries = [];
-    });
-    expect(await screen.findByText("Nothing here yet")).toBeTruthy();
-  });
-
   it("tray_lock_button_calls_vault_lock", async () => {
     const { fake, user } = await unlockedTray();
     await user.click(screen.getByRole("menuitem", { name: "Lock" }));
     await waitFor(() => expect(calls(fake, "vaultLock")).toHaveLength(1));
     expect(await screen.findByLabelText("Master password")).toBeTruthy();
-  });
-
-  it("the_unlocked_panel_lists_recents_then_open_lock_settings_quit", async () => {
-    await fiveRecents();
-    const menu = screen.getByRole("menu", { name: "MyPass" });
-    const names = within(menu).getAllByRole("menuitem").map((el) =>
-      el.getAttribute("aria-label"),
-    );
-    expect(names.slice(0, 5)).toEqual(["GitHub", "GitLab", "Extra 4", "Extra 3", "Extra 2"]);
-    expect(names.slice(5)).toEqual(["Open MyPass", "Lock", "Settings…", "Quit"]);
-    expect(screen.getByText("Recent")).toBeTruthy();
   });
 
   it.each([
@@ -173,26 +122,13 @@ describe("tray panel, unlocked list", () => {
   });
 
   it("arrow keys wrap and Enter activates the highlighted row", async () => {
-    const { user, fake } = await fiveRecents();
+    const { user, fake } = await unlockedTray();
     await user.keyboard("{ArrowDown}{ArrowUp}");
     expect(screen.getByRole("menuitem", { name: "Quit" }).hasAttribute("data-active")).toBe(true);
-    await user.keyboard("{ArrowDown>6/}");
+    await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Open MyPass" }).hasAttribute("data-active")).toBe(true);
     await user.keyboard("{Enter}");
     expect(calls(fake, "appShowMain")).toHaveLength(1);
-  });
-
-  it("the highlight clamps within recents when the list shrinks", async () => {
-    const { user, fake } = await fiveRecents();
-    await user.keyboard("{ArrowDown>5/}");
-    fake.state.entries = fake.state.entries.filter((entry) => !entry.summary.id.startsWith("extra-"));
-    await fake.emit("vaultChanged", null);
-    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Extra 2" })).toBeNull());
-    expect(screen.getByRole("menuitem", { name: "GitLab" }).hasAttribute("data-active")).toBe(true);
-    await user.keyboard("{Enter}");
-    expect(calls(fake, "entryTouch")[0]?.args).toEqual({
-      id: fake.state.entries.find((entry) => entry.summary.title === "GitLab")?.summary.id,
-    });
   });
 
   it("Cmd+, opens settings, Cmd+Q quits and Escape hides", async () => {
@@ -277,121 +213,6 @@ describe("tray panel, unlocked list", () => {
   });
 });
 
-describe("tray panel, entry actions", () => {
-  it("a_save_state_change_does_not_refetch_the_recents", async () => {
-    const { fake } = await unlockedTray();
-    expect(calls(fake, "entryRecent")).toHaveLength(1);
-    await fake.emit("saveStateChanged", { state: "saving", message: null });
-    await fake.emit("saveStateChanged", { state: "idle", message: null });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(calls(fake, "entryRecent")).toHaveLength(1);
-  });
-
-  it("clicking_an_entry_replaces_the_list_with_its_actions", async () => {
-    const { fake } = await openActions();
-    const menu = await screen.findByRole("menu", { name: "GitHub" });
-    expect(within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label")))
-      .toEqual(["Back", "Copy user name", "Copy password", "Copy code"]);
-    expect(screen.queryByText("Recent")).toBeNull();
-    expect(calls(fake, "entryTouch").map((call) => call.args)).toEqual([{ id: "e-github" }]);
-  });
-
-  it("copy_code_shows_only_for_totp_entries", async () => {
-    await openActions("GitLab");
-    await screen.findByRole("menuitem", { name: "Copy password" });
-    expect(screen.queryByRole("menuitem", { name: "Copy code" })).toBeNull();
-  });
-
-  it.each([
-    { username: "", password: "test-password", action: "Copy password" },
-    { username: "octo", password: "", action: "Copy user name" },
-  ])("shows only $action when the other field is empty", async ({ username, password, action }) => {
-    const { user } = await unlockedTray((fake) => {
-      fake.state.entries = [makeEntry({
-        id: "partial", title: "Partial login", subtitle: "example.com", username, password, modified: 1,
-      })];
-    });
-    await user.click(await screen.findByRole("menuitem", { name: "Partial login" }));
-    const menu = await screen.findByRole("menu", { name: "Partial login" });
-    expect(within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label")))
-      .toEqual(["Back", action]);
-  });
-
-  it.each([
-    ["Copy user name", "username"],
-    ["Copy password", "password"],
-    ["Copy code", "totp"],
-  ])("%s copies through Rust and hides the panel", async (name, kind) => {
-    const { fake, user } = await openActions();
-    await user.click(await screen.findByRole("menuitem", { name }));
-    expect(calls(fake, "entryCopy").map((call) => call.args)).toEqual([{ id: "e-github", field: { kind } }]);
-    await screen.findByRole("group", { name: "Recent" });
-    expect(calls(fake, "trayPanelHide")).toHaveLength(1);
-    for (const command of ["entryGet", "entryReveal", "entryTotp"] as const) {
-      expect(calls(fake, command)).toHaveLength(0);
-    }
-  });
-
-  it("a_copy_finishing_after_blur_does_not_hide_the_reopened_action_view", async () => {
-    const { fake, user } = await openActions();
-    let finish = () => {};
-    const pending = new Promise<null>((resolve) => {
-      finish = () => resolve(null);
-    });
-    fake.handlers.entryCopy = () => pending;
-    await user.click(await screen.findByRole("menuitem", { name: "Copy password" }));
-    expect(calls(fake, "entryCopy")).toHaveLength(1);
-
-    window.dispatchEvent(new Event("blur"));
-    await user.click(await screen.findByRole("menuitem", { name: "GitHub" }));
-    await screen.findByRole("menu", { name: "GitHub" });
-    await act(async () => {
-      finish();
-      await pending;
-    });
-    expect(screen.getByRole("menu", { name: "GitHub" })).toBeTruthy();
-    expect(calls(fake, "trayPanelHide")).toHaveLength(0);
-  });
-
-  it("a_copy_failure_reports_the_error_and_keeps_the_actions_open", async () => {
-    const { fake, user } = await openActions();
-    fake.handlers.entryCopy = () => { throw apiError("notFound"); };
-    await user.click(await screen.findByRole("menuitem", { name: "Copy password" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByRole("menu", { name: "GitHub" })).toBeTruthy();
-    expect(calls(fake, "trayPanelHide")).toHaveLength(0);
-  });
-
-  it("right_arrow_opens_and_left_or_escape_goes_back", async () => {
-    const { fake, user } = await unlockedTray();
-    await user.keyboard("{ArrowDown}{ArrowRight}");
-    await screen.findByRole("menu", { name: "GitHub" });
-    await user.keyboard("{ArrowLeft}");
-    await screen.findByRole("group", { name: "Recent" });
-    await user.keyboard("{ArrowRight}");
-    await screen.findByRole("menu", { name: "GitHub" });
-    await user.keyboard("{Escape}");
-    await screen.findByRole("group", { name: "Recent" });
-    expect(calls(fake, "trayPanelHide")).toHaveLength(0);
-  });
-
-  it("a_lock_closes_the_action_view", async () => {
-    const { fake } = await openActions();
-    await screen.findByRole("menuitem", { name: "Copy password" });
-    fake.handlers.vaultLock({});
-    await screen.findByLabelText("Master password");
-    expect(screen.queryByRole("menuitem", { name: "Copy password" })).toBeNull();
-  });
-
-  it("a_window_blur_closes_the_action_view", async () => {
-    await openActions();
-    await screen.findByRole("menuitem", { name: "Copy password" });
-    window.dispatchEvent(new Event("blur"));
-    await screen.findByRole("group", { name: "Recent" });
-    expect(screen.queryByRole("menuitem", { name: "Copy password" })).toBeNull();
-  });
-});
-
 describe("tray panel, hide without visibilitychange", () => {
   it("a_window_blur_empties_a_half_typed_master_password", async () => {
     const user = userEvent.setup();
@@ -403,24 +224,9 @@ describe("tray panel, hide without visibilitychange", () => {
   });
 });
 
-describe("tray panel, vault switch while unlocked", () => {
-  it("a_switch_closes_the_action_view_and_loads_the_new_recents", async () => {
-    const { fake } = await openActions();
-    await screen.findByRole("menuitem", { name: "Copy password" });
-    fake.state.session = { ...fake.state.session, vaultPath: "/vaults/Other.kdbx", vaultName: "Other" };
-    await fake.emit("sessionChanged", fake.state.session);
-    expect(await screen.findByRole("group", { name: "Recent" })).toBeTruthy();
-    expect(screen.queryByRole("menu", { name: "GitHub" })).toBeNull();
-    expect(calls(fake, "entryRecent").length).toBeGreaterThanOrEqual(2);
-  });
-});
-
 describe("tray panel, accessibility and toasts", () => {
-  it("tray_list_and_entry_actions_pass_axe", async () => {
-    const { container, user } = await unlockedTray();
-    await expectNoAxeViolations(container);
-    await user.click(screen.getByRole("menuitem", { name: "GitHub" }));
-    await screen.findByRole("menu", { name: "GitHub" });
+  it("tray_application_actions_pass_axe", async () => {
+    const { container } = await unlockedTray();
     await expectNoAxeViolations(container);
   });
 

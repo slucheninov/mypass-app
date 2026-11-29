@@ -119,9 +119,6 @@ const TRAY_PANEL: &[&str] = &[
     "app_record_activity",
     "app_show_main",
     "device_unlock_offer",
-    "entry_copy",
-    "entry_recent",
-    "entry_touch",
     "platform_keyboard_layout",
     "settings_get",
     "settings_get_public",
@@ -258,6 +255,10 @@ fn per_window_app_command_grants_are_exact() {
             .filter_map(|p| p.as_str().and_then(|s| s.strip_prefix("allow-")))
             .map(|s| s.replace('-', "_"))
             .collect();
+        if label == "tray-panel" {
+            let actual_tray: Vec<_> = grants.iter().map(String::as_str).collect();
+            assert!(!actual_tray.contains(&"entry_copy"));
+        }
         assert_eq!(grants, expected, "{label} command grants changed");
     }
 }
@@ -276,7 +277,6 @@ fn tray_panel_cannot_configure_device_move_vault_read_passkeys_or_take_proposals
             "allow-vault-location-change",
             "allow-entry-passkey-details",
             "allow-browser-proposal-take",
-            // The tray panel only queries recents.
             "allow-app-new-entry",
             "allow-app-open-entry",
             "allow-entry-get",

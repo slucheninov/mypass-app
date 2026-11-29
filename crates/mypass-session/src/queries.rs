@@ -732,19 +732,6 @@ pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
     })
 }
 
-/// The most recently accessed visible entries, newest first, at most `limit`.
-pub fn recent_entries(db: &Database, limit: usize) -> Vec<EntrySummary> {
-    let walked = walk(db);
-    let audit = Audit::new(&walked.items);
-    let mut items: Vec<&Item<'_>> = walked.items.iter().filter(|i| !i.in_bin).collect();
-    items.sort_by_key(|i| std::cmp::Reverse(i.entry.accessed));
-    items
-        .into_iter()
-        .take(limit)
-        .map(|i| summary(i, &audit))
-        .collect()
-}
-
 // ---- tests ----
 #[cfg(test)]
 mod tests {
@@ -1081,7 +1068,6 @@ mod tests {
             order: SortOrder::Ascending,
         };
         assert!(list_entries(&s.db, &q, SearchScope::App).is_empty());
-        assert!(!ids(&recent_entries(&s.db, 50)).contains(&h));
         // Recognised by the marker as well, whatever the UUID.
         let mut db = fast_database("m");
         let root = db.root_id();
@@ -1880,56 +1866,6 @@ mod tests {
             .unwrap()
             .set_custom(crate::fields::GROUP_EMOJI, "\u{1F3E0}");
         assert_eq!(sidebar(&db).groups[0].emoji.as_deref(), Some("\u{1F3E0}"));
-    }
-
-    #[test]
-    fn recent_entries_report_copyable_credentials_independently_of_the_subtitle() {
-        let mut db = fast_database("r");
-        let root = db.root_id();
-        db.add_entry(
-            root,
-            login("password only", "", "synthetic", "https://example.com"),
-            NOW,
-        )
-        .unwrap();
-        db.add_entry(root, login("user only", "octo", "", ""), NOW)
-            .unwrap();
-        db.add_entry(root, entry("neither"), NOW).unwrap();
-        let recent = recent_entries(&db, 5);
-        let by_title = |title| recent.iter().find(|entry| entry.title == title).unwrap();
-
-        assert_eq!(by_title("password only").subtitle, "example.com");
-        assert!(!by_title("password only").has_username);
-        assert!(by_title("password only").has_password);
-        assert!(by_title("user only").has_username);
-        assert!(!by_title("user only").has_password);
-        assert!(!by_title("neither").has_username);
-        assert!(!by_title("neither").has_password);
-    }
-
-    #[test]
-    fn recent_entries_orders_by_access_and_limits_to_five() {
-        let mut db = fast_database("r");
-        let root = db.root_id();
-        let mut made = Vec::new();
-        for i in 0..7 {
-            let e = entry(&format!("e{i}"));
-            made.push(e.uuid);
-            db.add_entry(root, e, NOW).unwrap();
-        }
-        for (i, id) in made.iter().enumerate() {
-            db.find_entry_mut(*id).unwrap().accessed = Timestamp(1000 + i as i64);
-        }
-        let mut bin_entry = entry("binned");
-        bin_entry.accessed = Timestamp(99_999);
-        let bin_id = bin_entry.uuid;
-        db.add_entry(root, bin_entry, NOW).unwrap();
-        db.delete_entry(bin_id, NOW).unwrap();
-        db.find_entry_mut(bin_id).unwrap().accessed = Timestamp(99_999);
-        let recent = recent_entries(&db, 5);
-        assert_eq!(titles(&recent), ["e6", "e5", "e4", "e3", "e2"]);
-        assert_eq!(recent_entries(&db, 2).len(), 2);
-        assert!(recent_entries(&db, 0).is_empty());
     }
 
     #[test]

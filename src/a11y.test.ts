@@ -80,16 +80,13 @@ describe("axe on the real windows", () => {
     }
   });
 
-  it("the_tray_panel_passes_axe_locked_unlocked_and_in_actions", async () => {
+  it("the_tray_panel_passes_axe_locked_and_unlocked", async () => {
     const locked = await renderTrayPanel({ session: "locked" });
     await screen.findByLabelText("Master password");
     await expectNoAxeViolations(locked.container);
     locked.unmount();
     const app = await renderTrayPanel({ session: "unlocked" });
-    const user = userEvent.setup();
-    await expectNoAxeViolations(app.container);
-    await user.click(await screen.findByRole("menuitem", { name: "GitHub" }));
-    await screen.findByRole("menu", { name: "GitHub" });
+    await screen.findByRole("menuitem", { name: "Lock" });
     await expectNoAxeViolations(app.container);
   });
 });

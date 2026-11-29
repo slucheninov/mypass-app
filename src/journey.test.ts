@@ -340,13 +340,12 @@ describe("journeys", () => {
     expect(body()).not.toContain("notes-large-1");
   });
 
-  it("journey_tray_recent_copies_a_password_and_closes_the_panel", async () => {
+  it("journey_tray_locks_the_main_window", async () => {
     const { fake, user } = await unlocked();
     // Rendered beside the main window without replacing its backend event listeners.
     const tray = render(TrayPanel);
-    await user.click(await tray.findByRole("menuitem", { name: "GitHub" }));
-    await user.click(await tray.findByRole("menuitem", { name: "Copy password" }));
-    await waitFor(() => expect(calls(fake, "trayPanelHide")).toHaveLength(1));
-    expect(calls(fake, "entryCopy")[0]?.args).toEqual({ id: "e-github", field: { kind: "password" } });
+    await user.click(await tray.findByRole("menuitem", { name: "Lock" }));
+    await within(screen.getByTestId("main-app")).findByLabelText("Master password");
+    expect(calls(fake, "vaultLock")).toHaveLength(1);
   });
 });

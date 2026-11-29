@@ -1,6 +1,6 @@
 //! The decisions of the app's lifecycle, as plain functions over `AppCore` and small seams:
 //! platform events into auto-lock, the quit flow, the external-change watcher, the launch-at-login
-//! reconcile, the settings-effect runner and the tray refresh.
+//! reconcile and the settings-effect runner.
 //!
 //! The Tauri-runtime glue in `shell_runtime.rs` only calls these. Nothing here listens to a
 //! webview event: every trigger is a Rust call (a session observer, a platform sink, a menu or
@@ -12,12 +12,11 @@ use crate::shell::{
     WindowOps,
 };
 use crate::state::EffectRunner;
-use crate::tray::{tray_menu_model, RecentEntry, TrayMenuModel, MAX_RECENTS};
 use mypass_platform::{PlatformResult, Subscription};
 use mypass_session::scheduler::Scheduler;
 use mypass_session::session::SessionError;
 use mypass_session::settings::{Language, Settings, SettingsPatch, Theme};
-use mypass_session::{AppCore, LockReason, Platform, SaveStatus, SessionState};
+use mypass_session::{AppCore, LockReason, Platform, SaveStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -358,84 +357,12 @@ pub fn sync_login_item_report(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The tray menu
-
-/// The tray menu for the current state: the language from the settings, recent entries only
-/// while unlocked.
-pub fn current_tray_model(core: &AppCore, update: Option<&str>) -> TrayMenuModel {
-    let state = core.session.status().state;
-    let recents: Vec<RecentEntry> = if state == SessionState::Unlocked {
-        core.entry_recent(MAX_RECENTS as u32)
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|e| RecentEntry {
-                        id: e.id,
-                        title: e.title,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let available = core.update.status().banner;
-    tray_menu_model(
-        state,
-        &recents,
-        core.settings.get().language,
-        update.or(available.as_ref().map(|r| r.version.as_str())),
-    )
-}
-
-/// Rebuilds the tray menu after the session or the vault changed. Requests coalesce: any number
-/// arriving before the scheduled build runs cause one build, and the model is built on the
-/// scheduler thread, so neither the caller nor the main thread waits for the vault.
-pub struct TrayRefresher {
-    core: Arc<AppCore>,
-    apply: Arc<dyn Fn(TrayMenuModel) + Send + Sync>,
-    pending: Arc<AtomicBool>,
-}
-
-/// The delay that lets a burst of vault edits collapse into one tray rebuild.
-pub const TRAY_REFRESH_DELAY: Duration = Duration::from_millis(250);
-
-impl TrayRefresher {
-    pub fn new(core: Arc<AppCore>, apply: Arc<dyn Fn(TrayMenuModel) + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self {
-            core,
-            apply,
-            pending: Arc::new(AtomicBool::new(false)),
-        })
-    }
-
-    /// Rebuilds the menu after `delay` (one build for any number of requests meanwhile).
-    pub fn request(&self, delay: Duration) {
-        if self.pending.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let core = self.core.clone();
-        let apply = self.apply.clone();
-        let pending = self.pending.clone();
-        self.core.scheduler().schedule(
-            delay,
-            Box::new(move || {
-                // Cleared first: a request that arrives while building schedules another build.
-                pending.store(false, Ordering::SeqCst);
-                apply(current_tray_model(&core, None));
-            }),
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // Settings effects
 
 /// What the effect runner needs from the runtime. Every method may be called from any thread and
 /// must not block on the main thread (the runtime implementation hops to it without waiting).
 pub trait ShellTarget: Send + Sync {
     fn set_tray_visible(&self, visible: bool);
-    fn rebuild_tray_menu(&self);
     fn register_hotkeys(&self);
     fn apply_theme(&self, theme: Theme);
     fn refresh_app_icon(&self);
@@ -469,10 +396,8 @@ impl EffectRunner for ShellEffects {
                 Effect::RegisterHotkeys => self.target.register_hotkeys(),
                 Effect::ApplyTheme(theme) => self.target.apply_theme(theme),
                 Effect::RefreshAppIcon => self.target.refresh_app_icon(),
-                // The language lives in the settings, which the tray model reads: the
-                // `RebuildTrayMenu` that always follows is what makes it visible.
+                // Webviews read the language from the SettingsChanged event.
                 Effect::ApplyLanguage(_) => {}
-                Effect::RebuildTrayMenu => self.target.rebuild_tray_menu(),
                 Effect::RearmAutoLock => self.core.autolock.settings_changed(),
             }
         }
@@ -495,11 +420,10 @@ pub fn emit_save_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>, status: Sav
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{settings_effects, FakeWindowOps};
+    use crate::shell::FakeWindowOps;
     use crate::testing::{dirty_world_with_failing_writes, open_world, pw, world};
-    use crate::tray::TrayItem;
     use mypass_platform::{LoginItemStatus, PlatformError, SystemEvent};
-    use mypass_session::settings::Language;
+    use mypass_session::SessionState;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicUsize;
 
@@ -949,56 +873,9 @@ mod tests {
         assert!(w.core.settings.get().launch_at_login);
     }
 
-    // ---- tray refresh and effects ----
-
-    #[test]
-    fn tray_model_follows_the_session_state() {
-        let w = open_world();
-        w.login("One");
-        let unlocked = current_tray_model(&w.core, None);
-        assert!(unlocked.items.contains(&TrayItem::Lock));
-        assert!(matches!(
-            unlocked.items.first(),
-            Some(TrayItem::Recent { .. })
-        ));
-        w.core.vault_lock().unwrap();
-        let locked = current_tray_model(&w.core, None);
-        assert!(locked.items.contains(&TrayItem::Unlock));
-        assert!(!locked
-            .items
-            .iter()
-            .any(|i| matches!(i, TrayItem::Recent { .. })));
-        w.core.vault_unlock(pw("pw")).unwrap();
-        assert!(current_tray_model(&w.core, Some("2.0"))
-            .items
-            .contains(&TrayItem::UpdateAvailable("2.0".into())));
-    }
-
-    #[test]
-    fn tray_refresh_coalesces_a_burst_into_one_build() {
-        let w = open_world();
-        let built = Arc::new(Mutex::new(Vec::new()));
-        let sink = built.clone();
-        let refresher = TrayRefresher::new(
-            Arc::new(w.core.clone()),
-            Arc::new(move |m| sink.lock().unwrap().push(m)),
-        );
-        for _ in 0..5 {
-            refresher.request(TRAY_REFRESH_DELAY);
-        }
-        w.clock.advance(Duration::from_millis(249));
-        assert!(built.lock().unwrap().is_empty());
-        w.clock.advance(Duration::from_millis(1));
-        assert_eq!(built.lock().unwrap().len(), 1);
-        refresher.request(TRAY_REFRESH_DELAY);
-        w.clock.advance(TRAY_REFRESH_DELAY);
-        assert_eq!(built.lock().unwrap().len(), 2);
-    }
-
     #[derive(Default)]
     struct RecordingTarget {
         calls: Mutex<Vec<String>>,
-        refresher: Mutex<Option<Arc<TrayRefresher>>>,
     }
 
     impl ShellTarget for RecordingTarget {
@@ -1007,12 +884,6 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("tray_visible {visible}"));
-        }
-        fn rebuild_tray_menu(&self) {
-            self.calls.lock().unwrap().push("rebuild_tray_menu".into());
-            if let Some(refresher) = self.refresher.lock().unwrap().as_ref() {
-                refresher.request(Duration::ZERO);
-            }
         }
         fn register_hotkeys(&self) {
             self.calls.lock().unwrap().push("register_hotkeys".into());
@@ -1024,39 +895,6 @@ mod tests {
         fn refresh_app_icon(&self) {
             self.calls.lock().unwrap().push("refresh_app_icon".into());
         }
-    }
-
-    #[test]
-    fn language_change_rebuilds_tray_menu() {
-        let w = open_world();
-        let built = Arc::new(Mutex::new(Vec::<TrayMenuModel>::new()));
-        let sink = built.clone();
-        let refresher = TrayRefresher::new(
-            Arc::new(w.core.clone()),
-            Arc::new(move |m| sink.lock().unwrap().push(m)),
-        );
-        let target = Arc::new(RecordingTarget::default());
-        *target.refresher.lock().unwrap() = Some(refresher);
-        let effects = ShellEffects::new(Arc::new(w.core.clone()), target.clone());
-
-        // The update the command would make: settings first, then the effects of the diff.
-        let old = w.core.settings_get().unwrap();
-        let new = w
-            .core
-            .settings_update(SettingsPatch {
-                language: Some(Language::Uk),
-                ..SettingsPatch::default()
-            })
-            .unwrap();
-        effects.run(settings_effects(&old, &new));
-        w.run_scheduled();
-
-        assert_eq!(*target.calls.lock().unwrap(), ["rebuild_tray_menu"]);
-        let models = built.lock().unwrap();
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].language, Language::Uk);
-        let uk_lock = crate::i18n::lookup(crate::i18n::Language::Uk, "Lock").unwrap();
-        assert!(models[0].labels().iter().any(|l| l == uk_lock));
     }
 
     #[test]

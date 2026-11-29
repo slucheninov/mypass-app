@@ -905,14 +905,6 @@ impl From<mypass_platform::LoginItemStatus> for LoginItemStatus {
     }
 }
 
-/// Asks the main window to open entry `id` (in the editor when `edit`); the Tauri event wraps it.
-#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenEntryEvent {
-    pub id: String,
-    pub edit: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

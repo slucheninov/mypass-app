@@ -29,11 +29,8 @@ pub enum Effect {
     ApplyTheme(Theme),
     /// Refresh the Dock or taskbar icon from its own appearance setting.
     RefreshAppIcon,
-    /// Apply the language. Always followed by [`Effect::RebuildTrayMenu`] so the tray is never
-    /// stale. The language may still be `System`; the caller resolves it.
+    /// A language change, delivered to the webviews through the settings event.
     ApplyLanguage(Language),
-    /// Rebuild the tray menu (labels follow the language).
-    RebuildTrayMenu,
     /// Restart the idle auto-lock timer with the new timeout.
     RearmAutoLock,
 }
@@ -53,7 +50,6 @@ pub fn settings_effects(old: &Settings, new: &Settings) -> Vec<Effect> {
     }
     if old.language != new.language {
         effects.push(Effect::ApplyLanguage(new.language));
-        effects.push(Effect::RebuildTrayMenu);
     }
     if old.show_menu_bar_extra != new.show_menu_bar_extra {
         effects.push(Effect::SetTrayVisible(new.show_menu_bar_extra));
@@ -626,13 +622,13 @@ mod tests {
     }
 
     #[test]
-    fn language_change_emits_apply_language_then_rebuild_tray_menu() {
+    fn language_change_emits_apply_language() {
         let old = Settings::default();
         let mut new = old.clone();
         new.language = Language::Uk;
         assert_eq!(
             settings_effects(&old, &new),
-            vec![Effect::ApplyLanguage(Language::Uk), Effect::RebuildTrayMenu]
+            vec![Effect::ApplyLanguage(Language::Uk)]
         );
     }
 

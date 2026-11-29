@@ -1,6 +1,6 @@
 //! `app_*`: app-level commands (version, activity, windows, reveal in the file manager).
 
-use crate::events::{OpenEntryEvent, SettingsPaneEvent};
+use crate::events::SettingsPaneEvent;
 use crate::shell::WindowOps;
 use crate::state::{AppState, EditorDirty, ShellState};
 use mypass_session::dto::AppInfo;
@@ -24,23 +24,6 @@ pub fn info_with_version(core: &AppCore, version: &str) -> AppInfo {
         version: version.to_owned(),
         ..core.app_info()
     }
-}
-
-/// Asks the facade to open an entry; when it says yes, shows and focuses the main window and
-/// returns the event to emit. `None` (locked, or the entry is gone) leaves every window alone.
-pub fn open_entry(
-    core: &AppCore,
-    windows: &dyn WindowOps,
-    id: &str,
-    edit: bool,
-) -> Result<Option<OpenEntryEvent>, ApiError> {
-    let Some(request) = core.open_entry_request(id, edit)? else {
-        return Ok(None);
-    };
-    for result in [windows.show(MAIN_WINDOW), windows.focus(MAIN_WINDOW)] {
-        result.map_err(super::internal)?;
-    }
-    Ok(Some(request.into()))
 }
 
 /// Takes the pending new-entry request for the main window (`label`): the entry type, at most
@@ -84,15 +67,14 @@ pub fn app_record_activity(state: State<'_, AppState>) -> Result<(), ApiError> {
     state.0.app_record_activity()
 }
 
-/// Shows and focuses the main window (the tray panel's Open MyPass). The same path as the tray
-/// menu, the hotkey and the second launch.
+/// Shows and focuses the main window (the tray panel's Open MyPass). The hotkey and
+/// second launch share this path.
 pub fn show_main_window(windows: &dyn WindowOps) -> Result<(), ApiError> {
     crate::shell::show_main(windows).map_err(super::internal)
 }
 
 /// Asks the runtime to exit. This only RAISES `ExitRequested`: the quit flow (`begin_quit`, the
-/// final flush, the data-loss prompt, `ExitGate`) decides whether the process really goes, exactly
-/// as for the tray menu's Quit, so nothing here can bypass it.
+/// final flush, the data-loss prompt, `ExitGate`) decides whether the process really goes.
 pub fn request_quit<R: tauri::Runtime>(app: &AppHandle<R>) {
     app.exit(0);
 }
@@ -254,33 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn open_entry_shows_and_focuses_main_and_returns_the_event() {
-        let w = open_world();
-        let id = w.login("Site");
-        let windows = FakeWindowOps::default();
-        let event = open_entry(&w.core, &windows, &id, true).unwrap().unwrap();
-        assert_eq!(
-            event,
-            OpenEntryEvent {
-                id: id.clone(),
-                edit: true
-            }
-        );
-        let calls: Vec<_> = windows
-            .calls()
-            .into_iter()
-            .map(|(op, label, _)| (op, label))
-            .collect();
-        assert_eq!(
-            calls,
-            vec![
-                ("show".to_owned(), "main".to_owned()),
-                ("focus".to_owned(), "main".to_owned())
-            ]
-        );
-    }
-
-    #[test]
     fn the_main_window_takes_a_request_once() {
         let w = open_world();
         w.core.new_entry_requests.request(EntryTypeDto::Login);
@@ -378,9 +333,9 @@ mod tests {
 
     /// Every `.exit(` call in the shell, comments and test modules aside: the guard is a source
     /// scan, not a behavioural test, on purpose. Which call site reaches which quit path is wiring
-    /// between the tray and window callbacks and the Tauri runtime, and the mock runtime cannot
+    /// between the commands and window callbacks and the Tauri runtime, and the mock runtime cannot
     /// raise `ExitRequested` (its `request_exit` is unimplemented), so no plain decision function
-    /// sees it. The decisions themselves (`close_action`, the tray menu ids) have table tests; this
+    /// sees it. The decisions themselves (`close_action`, quit handling) have table tests; this
     /// pins the wiring around them.
     fn exit_call_sites() -> Vec<(String, usize, String)> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -443,28 +398,19 @@ mod tests {
         );
     }
 
-    /// The tray menu's Quit and the window close's `QuitApp` arms both quit through `request_quit`.
     #[test]
-    fn the_tray_quit_and_close_quit_arms_call_request_quit() {
+    fn the_quit_command_and_close_quit_arm_call_request_quit() {
+        let command = include_str!("app.rs")
+            .split_once("pub fn app_quit(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(command.contains("request_quit(&app);"));
         let runtime = include_str!("../shell_runtime.rs");
-        for arm in ["TrayAction::Quit =>", "CloseAction::QuitApp =>"] {
-            let line = runtime
-                .lines()
-                .find(|l| l.contains(arm))
-                .unwrap_or_else(|| panic!("no `{arm}` arm in shell_runtime.rs"));
-            assert!(
-                line.contains("request_quit(app)"),
-                "`{arm}` must quit through request_quit: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn open_entry_while_locked_touches_no_window_and_emits_nothing() {
-        let w = world();
-        let windows = FakeWindowOps::default();
-        let event = open_entry(&w.core, &windows, "00000000000000000000000000000000", false);
-        assert_eq!(event.unwrap(), None);
-        assert!(windows.calls().is_empty());
+        assert!(
+            runtime.contains("CloseAction::QuitApp => crate::commands::app::request_quit(app),")
+        );
     }
 }

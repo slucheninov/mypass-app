@@ -194,8 +194,6 @@ export interface FakeState {
   /** Like `AppCore::new_entry_requests` (without its TTL, which Rust tests pin): the one pending
    *  new-entry request, taken by `appTakeNewEntry`. */
   newEntryRequest: EntryTypeDto | null;
-  /** Ids `entry_touch` was called with, in order. */
-  touched: string[];
   /** What `sync_status` answers; `sync_now` and `sync_disconnect_secondary` edit it. */
   sync: SecondaryStatus_Serialize;
   /** What `sync_displaced_status` answers; `sync_displaced_delete` removes the copy whose id it names. */
@@ -267,7 +265,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     settingsFailure: null,
     csvPreview: null,
     csvFailure: null,
-    touched: [],
     shortcutConflicts: [],
     newEntryRequest: null,
     sync: { state: "off" },
@@ -738,15 +735,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       changed();
       return null;
     },
-    // The fixture has no access times, so "recently used" is "recently modified".
-    entryRecent: ({ limit }) => {
-      requireUnlocked();
-      return state.entries
-        .filter((e) => !e.summary.inRecycleBin)
-        .sort((a, b) => b.modified - a.modified)
-        .slice(0, limit)
-        .map((e) => structuredClone(e.summary));
-    },
     // Like `editing::restore_entry`: only a bin entry, into `groupId`, or (null) back into the group
     // it was deleted from while that group is still live, the root otherwise.
     entryRestore: ({ id, groupId }) => {
@@ -915,12 +903,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       requireUnlocked();
       if (!findEntry(id).summary.hasTotp) throw apiError("invalidInput");
       return { ...state.totp };
-    },
-    entryTouch: ({ id }) => {
-      requireUnlocked();
-      findEntry(id);
-      state.touched.push(id);
-      return null;
     },
     // The value goes to the (fake) clipboard inside Rust; with a record URL the history is written first.
     generatorCopy: ({ value, recordUrl }) => {

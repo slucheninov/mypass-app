@@ -90,14 +90,12 @@ export const commands = {
 	 */
 	entryPasskeyDetails: (id: string) => typedError<PasskeyDetails_Serialize | null, ApiError>(__TAURI_INVOKE("entry_passkey_details", { id })),
 	entryPurge: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_purge", { id })),
-	entryRecent: (limit: number) => typedError<EntrySummary_Serialize[], ApiError>(__TAURI_INVOKE("entry_recent", { limit })),
 	entryRestore: (id: string, groupId: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("entry_restore", { id, groupId })),
 	/**  Reveal command: returns one secret value after the user's explicit click. */
 	entryReveal: (id: string, field: FieldRef) => typedError<SecretText, ApiError>(__TAURI_INVOKE("entry_reveal", { id, field })),
 	entrySave: (model: EntryEditModel_Deserialize) => typedError<string, ApiError>(__TAURI_INVOKE("entry_save", { model })),
 	entrySetFavorite: (id: string, favorite: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("entry_set_favorite", { id, favorite })),
 	entryTotp: (id: string) => typedError<TotpDto, ApiError>(__TAURI_INVOKE("entry_totp", { id })),
-	entryTouch: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_touch", { id })),
 	generatorCopy: (value: string, recordUrl: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("generator_copy", { value, recordUrl })),
 	/**
 	 *  Records a password the form took with "Use" in the generator history (the website is
@@ -172,7 +170,6 @@ export const events = {
 	clipboardClearedEvent: makeEvent<ClipboardClearedEvent, ClipboardClearedEvent>("clipboard-cleared-event"),
 	deviceUnlockChanged: makeEvent<DeviceUnlockChanged, DeviceUnlockChanged>("device-unlock-changed"),
 	newEntryEvent: makeEvent<NewEntryEvent, NewEntryEvent>("new-entry-event"),
-	openEntryEvent: makeEvent<OpenEntryEvent, OpenEntryEvent>("open-entry-event"),
 	pairingChallengeEvent: makeEvent<PairingChallengeEvent, PairingChallengeEvent>("pairing-challenge-event"),
 	proposalEvent: makeEvent<ProposalEvent_Serialize, ProposalEvent_Deserialize>("proposal-event"),
 	saveStateChanged: makeEvent<SaveStateChanged_Serialize, SaveStateChanged_Deserialize>("save-state-changed"),
@@ -1123,12 +1120,6 @@ export type OfferBlock =
 "deviceWindowExpired" | 
 /**  The master password was last typed longer ago than the account window (or never). */
 "accountWindowExpired";
-
-/**  The main window should open entry `id` (in the editor when `edit`). */
-export type OpenEntryEvent = {
-	id: string,
-	edit: boolean,
-};
 
 /**  A reason to ask for confirmation before creating or opening a vault (D6, D7). */
 export type OpenWarning = 
