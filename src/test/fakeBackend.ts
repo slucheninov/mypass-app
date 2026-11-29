@@ -158,6 +158,8 @@ export interface FakeState {
   existingFiles: string[];
   /** The vault's `RecycleBinEnabled` flag, reported by `sidebar_get`; when false a delete purges. */
   recycleBinEnabled: boolean;
+  /** Refuse a merge when the vault cannot retain the pre-merge snapshot. */
+  historyCannotRetain: boolean;
   /** What `entry_totp` answers (and `entry_reveal`/`entry_copy` resolve a `totp` field to). */
   totp: TotpDto;
   /** Makes `attachment_export` answer `false`, like a cancelled save dialog. */
@@ -252,6 +254,7 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     foundFiles: [],
     existingFiles: [],
     recycleBinEnabled: true,
+    historyCannotRetain: false,
     totp: { code: "123456", secondsRemaining: 12, period: 30 },
     exportCancelled: false,
     minimized: false,
@@ -636,7 +639,8 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
           }];
         });
         members.sort((a, b) =>
-          Number(b.hasPassword) - Number(a.hasPassword) || b.modified - a.modified || a.id.localeCompare(b.id));
+          Number(b.hasPassword) - Number(a.hasPassword) || b.modified - a.modified
+          || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         return members.length > 1 ? [{ domain, members }] : [];
       });
       return { sessionRef: String(sessionRef), groups };
@@ -692,8 +696,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       };
       found.summary.title = found.model.title;
       found.summary.subtitle = found.model.username;
-      found.summary.hasUsername = found.model.username !== "";
-      found.summary.hasPassword = found.model.password !== "";
       found.summary.hasTotp = found.model.totp !== "";
       found.summary.attachmentCount = found.model.attachments.length;
       found.modified += 1;
@@ -718,10 +720,10 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         throw staleDuplicate();
       }
       if (!state.recycleBinEnabled) throw apiError("invalidInput", "Enable Deleted before merging entries");
+      if (state.historyCannotRetain) throw apiError("invalidInput", "History settings cannot retain a pre-merge snapshot");
       keeper.history.push({ model: structuredClone(keeper.model), modified: keeper.modified });
       keeper.model.password ||= donor.model.password;
       keeper.model.urls = [...new Set([...keeper.model.urls, ...donor.model.urls])];
-      keeper.summary.hasPassword = keeper.model.password !== "";
       keeper.modified = keeper.summary.modified = Math.max(keeper.modified, donor.modified) + 1000;
       sendToBin(donor);
       changed();
@@ -918,8 +920,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         found.summary.title = title;
         found.summary.favorite = model.favorite;
         found.summary.subtitle = model.username;
-        found.summary.hasUsername = model.username !== "";
-        found.summary.hasPassword = model.password !== "";
         found.summary.groupId = model.groupId;
         // Like `save_entry`: a save into another group moves the entry, out of the bin too.
         found.summary.inRecycleBin = locate(model.groupId)?.node.isRecycleBin ?? false;

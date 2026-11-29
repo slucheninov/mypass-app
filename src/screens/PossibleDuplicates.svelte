@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { api } from "../lib/api";
   import { events, type DuplicateGroupDto, type DuplicateMemberDto, type EntryMergeRequest } from "../lib/bindings";
+  import { formatDate } from "../lib/i18n/format";
   import { t } from "../lib/i18n/index.svelte";
   import { lockGuard } from "../lib/lock-guard";
   import { navigation } from "../lib/stores/navigation.svelte";
@@ -26,6 +27,7 @@
   let groups = $state<Group[] | null>(null);
   let review = $state<Review | null>(null);
   let merging = $state(false);
+  let refreshing = $state(false);
   let loadFailed = $state(false);
   let mergeFailed = $state(false);
 
@@ -39,42 +41,62 @@
 
   function chooseKeeper(group: Group, id: string) {
     group.keeperId = id;
-    if (group.donorId === id) group.donorId = group.members.find((member) => member.id !== id)!.id;
+    if (group.donorId === id) {
+      const donor = group.members.find((member) => member.id !== id);
+      if (donor) group.donorId = donor.id;
+    }
   }
 
   function memberLabel(group: Group, member: DuplicateMemberDto): string {
-    // Different records can have the same title. The ID distinguishes those copies
-    // in both the chooser and the confirmation.
-    return group.members.some((other) => other.id !== member.id && other.title === member.title)
-      ? `${member.title} · ${member.id}`
-      : member.title;
+    if (!group.members.some((other) => other.id !== member.id && other.title === member.title)) {
+      return member.title;
+    }
+    const modified = member.modified === null ? t("Unknown date") : formatDate(member.modified, "datetime");
+    return `${member.title} · ${modified}`;
   }
 
   async function refresh() {
     if (!current()) return;
     const request = ++generation;
+    refreshing = true;
     try {
       const next = await api.entryDuplicates();
       if (!current() || request !== generation) return;
 
-      const previous = new Map(groups?.map((group) => [group.key, group]));
+      // Within a domain, an entry belongs to at most one account group.
+      const previous = new Map<string, Group>();
+      for (const group of groups ?? []) {
+        for (const member of group.members) previous.set(`${group.domain}:${member.id}`, group);
+      }
       groups = next.groups.flatMap((group) => {
         const [first, second] = group.members;
         if (!first || !second) return [];
-        // Each member belongs to at most one account bucket per domain.
-        const key = `${group.domain}:${first.id}`;
-        const old = previous.get(key);
-        const keeper = group.members.find((member) => member.id === old?.keeperId) ?? first;
-        const donor = group.members.find((member) => member.id === old?.donorId && member.id !== keeper.id)
-          ?? (keeper.id === first.id ? second : first);
-        return [{ ...group, key, keeperId: keeper.id, donorId: donor.id }];
+        const overlap = new Map<Group, number>();
+        let old: Group | undefined;
+        let mostShared = 0;
+        for (const member of group.members) {
+          const candidate = previous.get(`${group.domain}:${member.id}`);
+          if (!candidate) continue;
+          const shared = (overlap.get(candidate) ?? 0) + 1;
+          overlap.set(candidate, shared);
+          if (shared > mostShared) {
+            old = candidate;
+            mostShared = shared;
+          }
+        }
+        const keeper = group.members.find((member) => member.id === old?.keeperId);
+        const donor = group.members.find((member) => member.id === old?.donorId);
+        const keeperId = keeper?.id ?? (donor?.id === first.id ? second.id : first.id);
+        const donorId = donor?.id ?? (keeperId === first.id ? second.id : first.id);
+        return [{ ...group, key: `${group.domain}:${first.id}`, keeperId, donorId }];
       });
       sessionRef = next.sessionRef;
       loadFailed = false;
     } catch {
       if (!current() || request !== generation) return;
-      groups = null;
       loadFailed = true;
+    } finally {
+      if (request === generation && current()) refreshing = false;
     }
   }
 
@@ -102,7 +124,7 @@
   });
 
   function openReview(group: Group) {
-    if (!current() || editorOpen || merging || review) return;
+    if (!current() || editorOpen || merging || refreshing || review) return;
     const keeper = group.members.find((member) => member.id === group.keeperId);
     const donor = group.members.find((member) => member.id === group.donorId);
     if (!keeper || !donor || keeper.id === donor.id) return;
@@ -126,7 +148,7 @@
   }
 
   async function confirmMerge() {
-    if (!review || merging || editorOpen || !current()) return;
+    if (!review || merging || refreshing || loadFailed || editorOpen || !current()) return;
     merging = true;
     try {
       await api.entryMerge(review.request);
@@ -135,12 +157,11 @@
     }
 
     if (!current()) return;
-    const reloading = refresh();
+    void refresh();
     review = null;
     // The opener is disabled while the list reloads and may disappear with the donor's group.
     await tick();
     if (current() && !editorOpen && document.activeElement === document.body) heading?.focus();
-    await reloading;
     if (current()) merging = false;
   }
 </script>
@@ -152,7 +173,7 @@
   {/if}
   {#if loadFailed}
     {#if !mergeFailed}<p class="error" role="alert">{t("Something went wrong")}</p>{/if}
-    <Button onclick={() => void refresh()}>{t("Retry")}</Button>
+    <Button disabled={refreshing} onclick={() => void refresh()}>{t("Retry")}</Button>
   {:else if groups !== null && groups.length === 0}
     <p class="empty" role="status">{t("No possible duplicates found")}</p>
   {:else if groups !== null}
@@ -178,7 +199,7 @@
             onchange={(id) => (group.donorId = id)}
           />
         </label>
-        <Button disabled={editorOpen || merging} onclick={() => openReview(group)}>{t("Merge duplicate logins")}</Button>
+        <Button disabled={editorOpen || merging || refreshing} onclick={() => openReview(group)}>{t("Merge duplicate logins")}</Button>
       </fieldset>
     {/each}
   {/if}
@@ -189,7 +210,7 @@
     <p class="confirm">{t("Keep “{0}” and move “{1}” to Deleted?", [review.keeperTitle, review.donorTitle])}</p>
     {#snippet footer()}
       <Button disabled={merging} onclick={cancelReview}>{t("Cancel")}</Button>
-      <Button disabled={merging} variant="danger" onclick={() => void confirmMerge()}>{t("Merge")}</Button>
+      <Button disabled={merging || refreshing || loadFailed} variant="danger" onclick={() => void confirmMerge()}>{t("Merge")}</Button>
     {/snippet}
   </Modal>
 {/if}

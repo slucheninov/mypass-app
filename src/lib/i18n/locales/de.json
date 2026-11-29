@@ -597,6 +597,6 @@
   "Move entry to Deleted": "Eintrag in den Papierkorb verschieben",
   "Merge duplicate logins": "Doppelte Anmeldedaten zusammenführen",
   "Keep “{0}” and move “{1}” to Deleted?": "„{0}“ behalten und „{1}“ in den Papierkorb verschieben?",
-  "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.": "Die Einträge konnten nicht zusammengeführt werden. Aktualisieren Sie die Liste und prüfen Sie die Einstellungen für Papierkorb und Verlauf des Tresors.",
+  "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.": "Die Einträge konnten nicht zusammengeführt werden. Aktualisiere die Liste und prüfe die Einstellungen für Papierkorb und Verlauf des Tresors.",
   "Merge": "Zusammenführen"
 }

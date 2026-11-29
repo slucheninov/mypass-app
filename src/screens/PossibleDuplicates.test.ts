@@ -1,7 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { api } from "../lib/api";
 import type { DuplicateListDto } from "../lib/bindings";
+import { formatDate } from "../lib/i18n/format";
 import { navigation } from "../lib/stores/navigation.svelte";
 import { expectNoAxeViolations } from "../test/axe";
 import { apiError, createFakeBackend, type FakeBackend } from "../test/fakeBackend";
@@ -11,12 +13,12 @@ import { calls, renderMainApp } from "../test/mainApp";
 function backend() {
   const fake = createFakeBackend({ session: "unlocked" });
   fake.state.entries.push(
-    makeEntry({ id: "preferred-id", title: "Primary login", password: "primary-password", modified: 3000 }),
-    makeEntry({ id: "second-id", title: "Secondary login", password: "secondary-password", modified: 2000 }),
-    makeEntry({ id: "third-id", title: "Imported login", password: "imported-password", modified: 1000 }),
+    makeEntry({ id: "z-primary", title: "Primary login", password: "primary-password", modified: 1_700_000_300_000 }),
+    makeEntry({ id: "a-secondary", title: "Secondary login", password: "secondary-password", modified: 1_700_000_200_000 }),
+    makeEntry({ id: "m-imported", title: "Imported login", password: "", modified: 1_700_000_400_000 }),
   );
   fake.state.duplicateGroups = [
-    { domain: "example.com", memberIds: ["preferred-id", "second-id", "third-id"] },
+    { domain: "example.com", memberIds: ["m-imported", "a-secondary", "z-primary"] },
   ];
   return fake;
 }
@@ -60,16 +62,19 @@ it("security_shows_duplicates_and_merges_the_user_chosen_pair", async () => {
   const region = screen.getByRole("region", { name: "Possible duplicates" });
   expect(screen.getByRole("heading", { name: "Possible duplicates" })).toBeTruthy();
   expect(within(region).getByText("example.com")).toBeTruthy();
-  expect((keepControl as HTMLSelectElement).value).toBe("preferred-id");
-  expect((donorControl as HTMLSelectElement).value).toBe("second-id");
+  const [first, second] = reviewed.groups[0]!.members;
+  expect(first!.id).toBe("z-primary");
+  expect(second!.id).toBe("a-secondary");
+  expect((keepControl as HTMLSelectElement).value).toBe(first!.id);
+  expect((donorControl as HTMLSelectElement).value).toBe(second!.id);
   expect(screen.getByRole("listbox").contains(region)).toBe(false);
   await expectNoAxeViolations(region);
 
   const user = userEvent.setup();
-  await user.selectOptions(keepControl, "second-id");
-  expect((donorControl as HTMLSelectElement).value).toBe("preferred-id");
+  await user.selectOptions(keepControl, "a-secondary");
+  expect((donorControl as HTMLSelectElement).value).toBe("z-primary");
   expect(within(donorControl).queryByRole("option", { name: "Secondary login" })).toBeNull();
-  await user.selectOptions(donorControl, "third-id");
+  await user.selectOptions(donorControl, "m-imported");
   let dialog = await openReview();
   expect(within(dialog).getByText("Keep “Secondary login” and move “Imported login” to Deleted?")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -84,9 +89,9 @@ it("security_shows_duplicates_and_merges_the_user_chosen_pair", async () => {
   expect(calls(fake, "entryMerge").map(({ args }) => args)).toEqual([{
     request: {
       sessionRef: reviewed.sessionRef,
-      keeperId: "second-id",
+      keeperId: "a-secondary",
       keeperRevision: reviewed.groups[0]!.members[1]!.revision,
-      donorId: "third-id",
+      donorId: "m-imported",
       donorRevision: reviewed.groups[0]!.members[2]!.revision,
     },
   }]);
@@ -160,7 +165,7 @@ it("a_stale_merge_reports_the_problem_and_reloads_with_the_current_revisions", a
   await openSecurity(fake);
   const dialog = await openReview();
   const reviewed: DuplicateListDto = await fake.handlers.entryDuplicates({});
-  const preferred = fake.state.entries.find(({ model }) => model.id === "preferred-id")!;
+  const preferred = fake.state.entries.find(({ model }) => model.id === "z-primary")!;
   preferred.model.title = "Renamed primary login";
   preferred.modified += 1;
   const current: DuplicateListDto = await fake.handlers.entryDuplicates({});
@@ -186,25 +191,31 @@ it("a_stale_merge_reports_the_problem_and_reloads_with_the_current_revisions", a
   });
 });
 
-it("a_merge_error_after_lock_does_not_reopen_review_or_refresh_the_new_view", async () => {
-  const fake = backend();
-  const pending = deferred<null>();
-  fake.handlers.entryMerge = () => pending.promise;
-  await openSecurity(fake);
-  await userEvent.setup().click(within(await openReview()).getByRole("button", { name: "Merge" }));
-  expect(calls(fake, "entryMerge")).toHaveLength(1);
+it.each(["success", "error"] as const)(
+  "a merge %s after lock does not reopen review or refresh the new view",
+  async (result) => {
+    const fake = backend();
+    const pending = deferred<null>();
+    fake.handlers.entryMerge = () => pending.promise;
+    await openSecurity(fake);
+    await userEvent.setup().click(within(await openReview()).getByRole("button", { name: "Merge" }));
+    expect(calls(fake, "entryMerge")).toHaveLength(1);
 
-  await fake.emit("sessionChanged", sessionStatus("locked"));
-  await screen.findByTestId("unlock-screen");
-  await fake.emit("sessionChanged", sessionStatus("unlocked"));
-  await chooseSecurity();
-  await screen.findByRole("combobox", { name: "Keep entry" });
-  const beforeError = calls(fake, "entryDuplicates").length;
-  await act(() => pending.reject(apiError("changedOnDisk")));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(calls(fake, "entryDuplicates")).toHaveLength(beforeError);
-});
+    await fake.emit("sessionChanged", sessionStatus("locked"));
+    await screen.findByTestId("unlock-screen");
+    await fake.emit("sessionChanged", sessionStatus("unlocked"));
+    await chooseSecurity();
+    await screen.findByRole("combobox", { name: "Keep entry" });
+    const beforeError = calls(fake, "entryDuplicates").length;
+    await act(() => {
+      if (result === "success") pending.resolve(null);
+      else pending.reject(apiError("changedOnDisk"));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls(fake, "entryDuplicates")).toHaveLength(beforeError);
+  },
+);
 
 it("uses_only_the_latest_refresh_when_duplicate_responses_arrive_out_of_order", async () => {
   const fake = backend();
@@ -223,4 +234,102 @@ it("uses_only_the_latest_refresh_when_duplicate_responses_arrive_out_of_order", 
   await act(() => pending.resolve(stale));
   expect(screen.getByText("No possible duplicates found")).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: "Keep entry" })).toBeNull();
+});
+
+it("retries_a_failed_duplicate_load", async () => {
+  const fake = backend();
+  const original = fake.handlers.entryDuplicates;
+  fake.handlers.entryDuplicates = () => { throw apiError("locked"); };
+  await openSecurity(fake);
+  const region = screen.getByRole("region", { name: "Possible duplicates" });
+  expect((await within(region).findByRole("alert")).textContent).toBe("Something went wrong");
+
+  fake.handlers.entryDuplicates = original;
+  const beforeRetry = calls(fake, "entryDuplicates").length;
+  await userEvent.setup().click(within(region).getByRole("button", { name: "Retry" }));
+
+  expect(await within(region).findByRole("combobox", { name: "Keep entry" })).toBeTruthy();
+  expect(within(region).queryByRole("alert")).toBeNull();
+  expect(calls(fake, "entryDuplicates")).toHaveLength(beforeRetry + 1);
+});
+
+it("retains_the_pair_when_a_refresh_changes_the_first_member", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  const user = userEvent.setup();
+  const keep = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Keep entry" });
+  await user.selectOptions(keep, "m-imported");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Move entry to Deleted" }), "z-primary");
+
+  const secondary = fake.state.entries.find(({ model }) => model.id === "a-secondary")!;
+  secondary.modified += 200_000;
+  secondary.model.title = "Updated secondary login";
+  await fake.emit("vaultChanged", null);
+  await waitFor(() => expect(within(screen.getByRole("combobox", { name: "Keep entry" }))
+    .getByRole("option", { name: "Updated secondary login" })).toBeTruthy());
+
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Keep entry" }).value).toBe("m-imported");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Move entry to Deleted" }).value).toBe("z-primary");
+});
+
+it("keeps_merge_disabled_until_the_latest_refresh_finishes", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  const dialog = await openReview();
+  const snapshot = await fake.handlers.entryDuplicates({});
+  const list = vi.spyOn(api, "entryDuplicates");
+  onTestFinished(() => { list.mockRestore(); });
+  const superseded = deferred<DuplicateListDto>();
+  fake.handlers.entryDuplicates = () => superseded.promise;
+  fake.handlers.entryMerge = () => { throw apiError("invalidInput"); };
+  await userEvent.setup().click(within(dialog).getByRole("button", { name: "Merge" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect((reviewButton() as HTMLButtonElement).disabled).toBe(true);
+
+  const latest = deferred<DuplicateListDto>();
+  fake.handlers.entryDuplicates = () => latest.promise;
+  const beforeRefresh = calls(fake, "entryDuplicates").length;
+  await fake.emit("vaultChanged", null);
+  await waitFor(() => expect(calls(fake, "entryDuplicates")).toHaveLength(beforeRefresh + 1));
+
+  const [supersededRequest, latestRequest] = list.mock.results;
+  await act(async () => {
+    superseded.resolve(snapshot);
+    await supersededRequest!.value;
+  });
+  expect((reviewButton() as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => {
+    latest.resolve(snapshot);
+    await latestRequest!.value;
+  });
+  expect((reviewButton() as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("labels_same_title_entries_with_their_localized_modified_dates", async () => {
+  const fake = backend();
+  const keeper = fake.state.entries.find(({ model }) => model.id === "z-primary")!;
+  const donor = fake.state.entries.find(({ model }) => model.id === "a-secondary")!;
+  donor.model.title = keeper.model.title;
+  const label = (modified: number) => `Primary login · ${formatDate(modified, "datetime")}`;
+  await openSecurity(fake);
+  const keep = await screen.findByRole("combobox", { name: "Keep entry" });
+  expect(within(keep).getByRole("option", { name: label(keeper.modified) })).toBeTruthy();
+  expect(within(keep).getByRole("option", { name: label(donor.modified) })).toBeTruthy();
+  const dialog = await openReview();
+  expect(within(dialog).getByText(
+    `Keep “${label(keeper.modified)}” and move “${label(donor.modified)}” to Deleted?`,
+  )).toBeTruthy();
+});
+
+it("reports_history_retention_failure_without_moving_the_donor", async () => {
+  const fake = backend();
+  fake.state.historyCannotRetain = true;
+  await openSecurity(fake);
+  const dialog = await openReview();
+  await userEvent.setup().click(within(dialog).getByRole("button", { name: "Merge" }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not merge entries.");
+  const donor = fake.state.entries.find(({ model }) => model.id === "a-secondary")!;
+  expect(donor.summary.inRecycleBin).toBe(false);
 });
