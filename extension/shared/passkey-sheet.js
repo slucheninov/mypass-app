@@ -1,0 +1,317 @@
+// The worker owns the ceremony. This isolated-world controller renders one approval at a time.
+var mypassPasskeySheet = (function () {
+  const { t } = typeof require === 'function' ? require('./i18n.js') : mypassI18n;
+  const { choosePasskeyPanel, preferredMatch, createConfirmMessage } =
+    typeof require === 'function' ? require('./passkey-approval.js') : mypassPasskeyApproval;
+
+  const SHEET_CSS = `
+    section {
+      --surface: #fff;
+      --text: #182420;
+      --muted: #485a52;
+      --border: #d5dfd9;
+      --button: #f4f7f5;
+      --primary: #176247;
+      --danger: #a32e3c;
+      --focus: #127554;
+      color-scheme: light dark;
+      color: var(--text);
+      background: var(--surface);
+      font: 14px/1.5 system-ui, sans-serif;
+      direction: ltr;
+      box-sizing: border-box;
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: min(100%, 384px);
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      overflow-wrap: anywhere;
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 28px #0003;
+      padding: 20px;
+      pointer-events: auto;
+      animation: enter 180ms ease-out;
+    }
+    @keyframes enter { from { transform: translateX(100%); } to { transform: translateX(0); } }
+    @media (prefers-reduced-motion: reduce) { section { animation: none; } }
+    @media (prefers-color-scheme: dark) {
+      section {
+        --surface: #18211d;
+        --text: #f0f7f3;
+        --muted: #b9c9c0;
+        --border: #46564d;
+        --button: #27352e;
+        --primary: #176247;
+        --danger: #a32e3c;
+        --focus: #8adebd;
+      }
+    }
+    header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+    h2 { margin: 0; font-size: 1.25em; }
+    p, dl, ul { margin: 16px 0; }
+    dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 12px; }
+    dt, .secondary { color: var(--muted); }
+    dd { margin: 0; unicode-bidi: plaintext; }
+    ul { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      cursor: pointer;
+      font: inherit;
+      color: var(--text);
+      background: var(--button);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      text-align: start;
+      overflow-wrap: anywhere;
+    }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    button:hover { border-color: var(--focus); }
+    .primary, .danger { background: var(--primary); color: #fff; }
+    .danger { background: var(--danger); }
+    .close { font-size: 20px; line-height: 1; padding: 7px 10px; }
+    .candidate { display: grid; gap: 2px; width: 100%; }
+  `;
+
+  function createController({ document, send, now = Date.now }) {
+    const view = document.defaultView;
+    let active = null;
+    let disposed = false;
+
+    function element(tag, text) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function ownsFocus(state) {
+      return state.host.isConnected && document.hasFocus()
+        && document.activeElement === state.host && !!state.root.activeElement;
+    }
+
+    function close(state, restoreFocus = true) {
+      if (!state || active !== state) return;
+      const restore = restoreFocus && ownsFocus(state) && state.priorFocus?.isConnected;
+      active = null;
+      view.clearTimeout(state.timer);
+      view.removeEventListener('pagehide', state.onExit);
+      state.host.remove();
+      if (restore) state.priorFocus.focus({ preventScroll: true });
+    }
+
+    function isLive(state) {
+      if (active !== state) return false;
+      if (!state.host.isConnected || now() >= state.model.deadlineMs) {
+        close(state);
+        return false;
+      }
+      return true;
+    }
+
+    function button(state, parent, label, action, className) {
+      const node = element('button', label);
+      node.type = 'button';
+      if (className) node.setAttribute('class', className);
+      node.addEventListener('click', (event) => {
+        if (event.isTrusted !== true || !isLive(state) || !state.dialog.contains(node)) return;
+        event.stopPropagation();
+        action();
+      });
+      parent.appendChild(node);
+      return node;
+    }
+
+    function submit(state, message) {
+      // Retire the surface before sending. The worker handles the outcome, including rejection,
+      // and a late reply has no UI to update.
+      close(state);
+      try {
+        Promise.resolve(send({ ...message, sheetId: state.model.sheetId })).catch(() => {});
+      } catch {
+        // The extension context may have gone away while the sheet was open.
+      }
+    }
+
+    function cancel(state) {
+      submit(state, { type: 'passkeyCancelUI', requestId: state.model.requestId });
+    }
+
+    function details(parent, model, match, picker) {
+      const list = element('dl');
+      const rows = [
+        [t('detailWebsite'), model.rpId || t('unknownWebsite')],
+        [t('detailOrigin'), model.originUrl || t('unknownOrigin')]
+      ];
+      if (!picker) rows.unshift(
+        [t('detailEntry'), match ? match.title : model.rpId],
+        [t('detailAccount'), match?.username || t('notProvided')]
+      );
+      for (const [label, value] of rows) {
+        list.appendChild(element('dt', label));
+        list.appendChild(element('dd', value));
+      }
+      parent.appendChild(list);
+    }
+
+    function render(state, panel, match) {
+      const { model, heading, body, closeButton } = state;
+      const { kind, requestId, matches } = model;
+      const picker = panel === 'passkey-picker';
+      const replace = panel === 'passkey-replace';
+      const titleKey = {
+        'passkey-picker': 'chooseEntry',
+        'passkey-use': 'passkeyUseTitle',
+        'passkey-save': 'passkeySaveTitle',
+        'passkey-replace': 'passkeyReplaceTitle'
+      }[panel];
+      heading.textContent = t(titleKey);
+      body.textContent = '';
+      if (!picker && !match) body.appendChild(element('p', t('passkeyNewEntryNote')));
+      details(body, model, match, picker);
+      if (replace) body.appendChild(element('p', t('passkeyReplaceHelper')));
+
+      const approve = (entryId) => submit(state, { type: 'passkeyGetApprove', requestId, entryId });
+      const save = (entryId, replaceExisting = false) => submit(state, createConfirmMessage(requestId, entryId, replaceExisting));
+      const actions = element('div');
+      actions.setAttribute('class', 'actions');
+      if (picker) {
+        const list = element('ul');
+        for (const candidate of matches) {
+          const item = element('li');
+          const select = button(state, item, '', () => {
+            if (kind === 'get') {
+              approve(candidate.id);
+            } else {
+              const targetPanel = choosePasskeyPanel({ ...model, preferredEntryId: candidate.id });
+              render(state, targetPanel, candidate);
+            }
+          }, 'candidate');
+          select.appendChild(element('bdi', candidate.title));
+          if (candidate.username) {
+            const account = element('bdi', candidate.username);
+            account.setAttribute('class', 'secondary');
+            select.appendChild(account);
+          }
+          if (candidate.hasPasskey) {
+            const badge = element('span', t('passkeyBadge'));
+            badge.setAttribute('class', 'secondary');
+            select.appendChild(badge);
+          }
+          list.appendChild(item);
+        }
+        body.appendChild(list);
+        if (state.preferred) {
+          button(state, actions, t('back'), () => render(state, state.initialPanel, state.preferred));
+        }
+      } else if (kind === 'get') {
+        button(state, actions, t('approve'), () => approve(match.id), 'primary');
+      } else {
+        button(state, actions, t(replace ? 'replace' : 'save'), () => save(match?.id, replace), replace ? 'danger' : 'primary');
+        if (matches.length > 1) button(state, actions, t('chooseEntry'), () => render(state, 'passkey-picker'));
+      }
+      if (kind === 'create' && (picker || match)) {
+        button(state, actions, t('passkeySaveAsNewEntry'), () => save(null));
+      }
+      button(state, actions, t('cancel'), () => cancel(state));
+      body.appendChild(actions);
+      if (state.host.isConnected) {
+        state.dialog.scrollTop = 0;
+        closeButton.focus({ preventScroll: true });
+      }
+    }
+
+    function onKeyDown(state, event) {
+      if (event.isTrusted !== true || !isLive(state) || !ownsFocus(state)) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel(state);
+      } else if (event.key === 'Tab') {
+        const buttons = state.dialog.querySelectorAll('button');
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        const atBoundary = state.root.activeElement === (event.shiftKey ? first : last);
+        if (atBoundary) {
+          event.preventDefault();
+          event.stopPropagation();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+    }
+
+    function show(model) {
+      if (disposed || !Array.isArray(model?.matches)
+        || !Number.isFinite(model.deadlineMs) || now() >= model.deadlineMs) return false;
+      const panel = choosePasskeyPanel(model);
+      if (!panel) return false;
+      if (active?.model.requestId === model.requestId && active.model.sheetId === model.sheetId) {
+        return isLive(active);
+      }
+      close(active);
+
+      const host = element('div');
+      host.style.setProperty('all', 'initial', 'important');
+      host.style.setProperty('position', 'fixed', 'important');
+      host.style.setProperty('inset', '0', 'important');
+      host.style.setProperty('z-index', '2147483647', 'important');
+      host.style.setProperty('overflow', 'hidden', 'important');
+      host.style.setProperty('pointer-events', 'none', 'important');
+      const root = host.attachShadow({ mode: 'closed' });
+      const style = new view.CSSStyleSheet();
+      style.replaceSync(SHEET_CSS);
+      root.adoptedStyleSheets = [style];
+
+      const dialog = element('section');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-labelledby', 'passkey-sheet-title');
+      const header = element('header');
+      const heading = element('h2');
+      heading.setAttribute('id', 'passkey-sheet-title');
+      header.appendChild(heading);
+      const body = element('div');
+      dialog.appendChild(header);
+      dialog.appendChild(body);
+      root.appendChild(dialog);
+
+      const state = {
+        model, host, root, dialog, heading, body,
+        priorFocus: document.activeElement,
+        initialPanel: panel,
+        preferred: preferredMatch(model),
+        onExit(event) {
+          if (event.isTrusted === true) close(state, false);
+        }
+      };
+      state.closeButton = button(state, header, '×', () => cancel(state), 'close');
+      state.closeButton.setAttribute('aria-label', t('cancel'));
+      dialog.addEventListener('keydown', (event) => onKeyDown(state, event));
+      render(state, panel, state.preferred || model.matches?.[0]);
+
+      active = state;
+      view.addEventListener('pagehide', state.onExit);
+      state.timer = view.setTimeout(() => close(state), Math.max(0, model.deadlineMs - now()));
+      document.documentElement.appendChild(host);
+      if (!isLive(state)) return false;
+      state.closeButton.focus({ preventScroll: true });
+      return isLive(state);
+    }
+
+    function dismiss({ requestId, sheetId }) {
+      if (active?.model.requestId === requestId && active.model.sheetId === sheetId) close(active);
+    }
+
+    function dispose() {
+      disposed = true;
+      close(active);
+    }
+
+    return { show, dismiss, dispose };
+  }
+
+  return { createController };
+})();
+
+if (typeof module !== 'undefined') {
+  module.exports = mypassPasskeySheet;
+}

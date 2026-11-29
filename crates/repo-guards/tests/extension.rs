@@ -32,8 +32,12 @@ fn extension_suites_are_discovered_and_manifest_pins_the_extension_id() {
     // 52: `socialSignInBackground.test.js`, 53: `socialSignInPopup.test.js`,
     // 54: `socialSignInPage.test.js`, 55: `contactForm.test.js`, 56: `totpContext.test.js`,
     // 57: `confirmPassword.test.js`, 58: `saveAfterSubmit.test.js`,
-    // 59: `popupTouchIdFirst.test.js`).
-    assert_eq!(suites().len(), 59);
+    // 59: `popupTouchIdFirst.test.js`, 60: `passkeySheet.test.js`).
+    let found = suites();
+    assert_eq!(found.len(), 60);
+    assert!(found
+        .iter()
+        .any(|suite| suite == "extension/tests/passkeySheet.test.js"));
     let manifest: serde_json::Value =
         serde_json::from_str(&read("extension/manifest.json")).unwrap();
     let key = manifest["key"].as_str().expect("manifest.json needs a key");
