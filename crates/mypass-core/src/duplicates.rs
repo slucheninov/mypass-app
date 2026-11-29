@@ -50,10 +50,11 @@ pub fn duplicate_groups<'a>(
         .map(|((domain, _), entries)| {
             let mut members: Vec<_> = entries.into_values().collect();
             members.sort_unstable_by_key(|entry| {
-                let has_password = entry
-                    .field("Password")
-                    .is_some_and(|value| !value.is_empty());
-                (Reverse(has_password), Reverse(entry.modified), entry.uuid)
+                (
+                    Reverse(has_password(entry)),
+                    Reverse(entry.modified),
+                    entry.uuid,
+                )
             });
             DuplicateGroup { domain, members }
         })
@@ -67,13 +68,22 @@ pub fn are_duplicate_logins(left: &Entry, right: &Entry) -> bool {
         && !login_domains(left).is_disjoint(&login_domains(right))
 }
 
+/// Whether any Password field contains a value, including repeated fields in imported entries.
+pub fn has_password(entry: &Entry) -> bool {
+    entry
+        .fields
+        .iter()
+        .any(|field| field.key == "Password" && !field.value().is_empty())
+}
+
 fn login_account(entry: &Entry) -> Option<String> {
     if entry.entry_type() != EntryType::Login {
         return None;
     }
     entry
         .field("UserName")
-        .filter(|account| !account.trim().is_empty())
+        .map(str::trim)
+        .filter(|account| !account.is_empty())
         .map(str::to_lowercase)
 }
 
@@ -138,7 +148,7 @@ fn merge_field(keeper: &mut Entry, donor: &Field, first: bool) -> bool {
     // An absent match mode or type still defines the keeper's active defaults.
     let reserved_preference = matches!(key, URI_MATCH_MODE_FIELD | ENTRY_TYPE_FIELD);
     match existing.next() {
-        Some(slot) if standard && first && slot.value().is_empty() && !donor.value().is_empty() => {
+        Some(slot) if standard && slot.value().is_empty() && !donor.value().is_empty() => {
             let mut protected = slot.protected || donor.protected;
             for field in existing.filter(|field| field.value() == donor.value()) {
                 field.protected |= donor.protected;
@@ -283,7 +293,9 @@ fn merge_urls(keeper: &mut Entry, donor: &Entry) {
             })
             .collect::<Vec<_>>(),
     );
-    // Update the first array in place so unrelated arrays keep their relative order.
+    // Coalescing KP2A_URL arrays drops only empty or redundant values. Protected donor
+    // URLs remain in the primary or archived fields. Update the first array in place
+    // so unrelated arrays keep their relative order.
     keeper.string_arrays.retain_mut(|array| {
         if array.key != ADDITIONAL_URLS_KEY {
             return true;
@@ -494,6 +506,44 @@ mod tests {
         assert!(!are_duplicate_logins(&left, &person));
         assert!(!are_duplicate_logins(&left, &bob));
         assert!(!are_duplicate_logins(&bare_suffix, &bare_suffix_peer));
+    }
+
+    #[test]
+    fn group_logins_with_trimmed_accounts_once_per_shared_domain() {
+        let mut first = login(1, 0, " Alice ", "https://example.com");
+        let mut second = login(2, 0, "alice\t", "https://portal.example.net");
+        first.string_arrays.push(array(
+            ADDITIONAL_URLS_KEY,
+            &["https://example.net", "https://portal.example.com"],
+        ));
+        second.string_arrays.push(array(
+            ADDITIONAL_URLS_KEY,
+            &["https://example.com", "https://example.net"],
+        ));
+        assert!(are_duplicate_logins(&first, &second));
+        let groups = duplicate_groups([&first, &second]);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group.domain.as_str())
+                .collect::<Vec<_>>(),
+            ["example.com", "example.net"]
+        );
+        for group in groups {
+            assert_eq!(group.members, [&first, &second]);
+        }
+    }
+
+    #[test]
+    fn group_ranks_an_entry_with_a_later_nonempty_password_first() {
+        let mut first = login(2, 0, "alice", "https://example.com");
+        first.set_field("Password", "", false);
+        first
+            .fields
+            .push(Field::new("Password", "sentinel-password", true));
+        let second = login(1, 1, "alice", "https://example.com");
+        let groups = duplicate_groups([&first, &second]);
+        assert_eq!(groups[0].members, [&first, &second]);
     }
 
     #[test]
@@ -874,6 +924,43 @@ mod tests {
                 "https://last.example.com"
             ]
         );
+    }
+
+    #[test]
+    fn later_donor_value_fills_the_empty_keeper_slot() {
+        let mut keeper = login(1, 0, "alice", "https://example.com");
+        keeper.set_field("Password", "", true);
+        let mut donor = keeper.clone();
+        donor.uuid = Uuid::from_u128(2);
+        donor
+            .fields
+            .push(Field::new("Password", "sentinel-password", false));
+        donor
+            .fields
+            .push(Field::new("Password", "sentinel-alternate", false));
+
+        merge_login_content(&mut keeper, &donor);
+
+        assert_field(&keeper, "Password", "sentinel-password", true);
+        assert_field(&keeper, "Merged Password", "sentinel-alternate", true);
+        assert!(keeper.field("Merged Password (2)").is_none());
+    }
+
+    #[test]
+    fn donor_array_does_not_duplicate_the_keepers_protected_primary() {
+        let primary = "https://example.com";
+        let extra = "https://portal.example.net";
+        let mut keeper = login(1, 0, "alice", primary);
+        keeper.set_field("URL", primary, true);
+        let mut donor = login(2, 0, "alice", "");
+        donor
+            .string_arrays
+            .push(array(ADDITIONAL_URLS_KEY, &[primary, "", extra, extra]));
+
+        merge_login_content(&mut keeper, &donor);
+
+        assert_field(&keeper, "URL", primary, true);
+        assert_eq!(keeper.string_arrays, [array(ADDITIONAL_URLS_KEY, &[extra])]);
     }
 
     #[test]
