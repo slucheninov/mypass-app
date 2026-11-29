@@ -421,7 +421,7 @@ pub fn emit_save_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>, status: Sav
 mod tests {
     use super::*;
     use crate::shell::FakeWindowOps;
-    use crate::testing::{dirty_world_with_failing_writes, open_world, pw, world};
+    use crate::testing::{dirty_world_with_failing_writes, open_world, world};
     use mypass_platform::{LoginItemStatus, PlatformError, SystemEvent};
     use mypass_session::SessionState;
     use std::cell::RefCell;
@@ -645,6 +645,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn quit_anyway_keeps_the_unsaved_edits_as_a_recovery_copy_in_the_backup_folder() {
+        use crate::testing::pw;
         use std::os::unix::fs::PermissionsExt;
         let w = world();
         let vault_dir = w.dir.path().join("vault");
