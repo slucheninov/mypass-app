@@ -453,8 +453,14 @@
   "unknownOrigin": {
     "message": "Невідоме джерело"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Час на підтвердження минув. Спробуйте ще раз на сайті."
+  },
   "passkeyNewEntryNote": {
     "message": "Буде створено новий запис."
+  },
+  "passkeySaveAsNewEntry": {
+    "message": "Зберегти як новий запис"
   },
   "passkeyCompleting": {
     "message": "Завершення запиту ключа доступу"
@@ -464,6 +470,9 @@
   },
   "passkeyWaitingBrowser": {
     "message": "Очікуємо, поки браузер завершить. Не закривайте вебсайт."
+  },
+  "passkeyOpeningConfirmation": {
+    "message": "Відкриваємо підтвердження"
   },
   "passkeyWaitingMyPass": {
     "message": "Очікуємо MyPass. Перш ніж ключ доступу буде збережено або використано, вас попросять підтвердити дію."

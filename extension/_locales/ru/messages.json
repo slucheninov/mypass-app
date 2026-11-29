@@ -453,8 +453,14 @@
   "unknownOrigin": {
     "message": "Неизвестный источник"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Время на подтверждение истекло. Повторите попытку на сайте."
+  },
   "passkeyNewEntryNote": {
     "message": "Будет создана новая запись."
+  },
+  "passkeySaveAsNewEntry": {
+    "message": "Сохранить как новую запись"
   },
   "passkeyCompleting": {
     "message": "Завершение запроса ключа доступа"
@@ -464,6 +470,9 @@
   },
   "passkeyWaitingBrowser": {
     "message": "Ждём, пока браузер закончит. Не закрывайте веб-сайт."
+  },
+  "passkeyOpeningConfirmation": {
+    "message": "Открываем подтверждение"
   },
   "passkeyWaitingMyPass": {
     "message": "Ждём MyPass. Прежде чем ключ доступа будет сохранён или использован, вас попросят подтвердить действие."

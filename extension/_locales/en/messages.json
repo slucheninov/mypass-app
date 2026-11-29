@@ -457,8 +457,14 @@
   "unknownOrigin": {
     "message": "Unknown origin"
   },
+  "passkeySheetApprovalExpired": {
+    "message": "Approval timed out. Try again on the website."
+  },
   "passkeyNewEntryNote": {
     "message": "A new entry will be created."
+  },
+  "passkeySaveAsNewEntry": {
+    "message": "Save as new entry"
   },
   "passkeyCompleting": {
     "message": "Completing passkey request"
@@ -468,6 +474,9 @@
   },
   "passkeyWaitingBrowser": {
     "message": "Waiting for the browser to finish. Keep the website open."
+  },
+  "passkeyOpeningConfirmation": {
+    "message": "Opening confirmation"
   },
   "passkeyWaitingMyPass": {
     "message": "Waiting for MyPass. You will be asked to approve before a passkey is saved or used."

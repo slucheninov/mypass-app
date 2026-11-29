@@ -585,7 +585,8 @@ mod tests {
         assert!(RelayOptions::default().drain_timeout > Duration::from_secs(60));
         let js = include_str!("../../../extension/background.js");
         assert!(js.contains("PASSKEY_PRESENCE_BUDGET_MS = 75000"));
-        assert!(js.contains("now - pending.startedAt <= 100000"));
+        assert!(js.contains("PASSKEY_APPROVAL_WINDOW_MS = 100000"));
+        assert!(js.contains("now <= pending.startedAt + PASSKEY_APPROVAL_WINDOW_MS"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const { test } = require('node:test');
 
 // Minimal chrome stub — background.js registers chrome.runtime.onMessage.addListener at
 // module load time (top-level, not inside a conditional), so a global.chrome with at
@@ -37,7 +38,7 @@ global.chrome = {
   }
 };
 
-const { resolveSenderFillTarget, relayFillToActiveTab, hostnameMatches } = require('../background.js');
+const { resolveSenderFillTarget, relayFillToActiveTab, hostnameMatches, handleRuntimeMessage } = require('../background.js');
 
 // --- resolveSenderFillTarget: the pure branch-selection decision ---------------------
 
@@ -200,3 +201,35 @@ const { resolveSenderFillTarget, relayFillToActiveTab, hostnameMatches } = requi
 assert.strictEqual(hostnameMatches('https://example.com/', ''), false);
 
 console.log('background.js: relay target selection OK');
+
+test('inline fill correlation stays in the sending document and never goes to native', async () => {
+  const nativeMessages = [];
+  chrome.storage = { local: { get: (_keys, reply) => reply({}) } };
+  chrome.runtime.sendNativeMessage = (_host, message, reply) => {
+    nativeMessages.push(message);
+    reply({ type: 'credential', username: 'test-user', password: 'test-password', totp: '123456' });
+  };
+  const url = 'https://example.com/login';
+  const request = { type: 'fillCredential', id: 'entry-a', url, inlineRequestId: 37 };
+  const invoke = (sender) => new Promise((resolve) => {
+    assert.equal(handleRuntimeMessage(request, sender, resolve), true);
+  });
+  sentMessages.length = 0;
+  queriedTabs.length = 0;
+  activeTabQueryResult = [{ id: 5, url }];
+  const sender = { tab: { id: 42 }, url, frameId: 3, documentId: 'sending-document' };
+
+  const reply = await invoke(sender);
+  assert.equal(reply.inlineRequestId, undefined);
+  assert.equal(reply.password, undefined);
+  assert.deepEqual(sentMessages, [{
+    tabId: 42,
+    options: { frameId: 3, documentId: 'sending-document' },
+    message: { type: 'applyFill', url, username: 'test-user', password: 'test-password', totp: '123456', inlineRequestId: 37 }
+  }]);
+  await invoke({});
+  assert.equal(sentMessages.length, 1, 'an inline reply without a sender tab has no delivery target');
+  assert.deepEqual(queriedTabs, [], 'inline replies never fall back to the active tab');
+  const expectedNative = { type: 'fillCredential', id: 'entry-a', url };
+  assert.deepEqual(nativeMessages, [expectedNative, expectedNative]);
+});

@@ -53,23 +53,6 @@ pub struct ShortcutConflictEvent {
     pub shortcut: String,
 }
 
-/// The main window should open entry `id` (in the editor when `edit`).
-#[derive(Serialize, Deserialize, specta::Type, tauri_specta::Event, Clone, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenEntryEvent {
-    pub id: String,
-    pub edit: bool,
-}
-
-impl From<mypass_session::OpenEntryEvent> for OpenEntryEvent {
-    fn from(e: mypass_session::OpenEntryEvent) -> Self {
-        Self {
-            id: e.id,
-            edit: e.edit,
-        }
-    }
-}
-
 /// The pairing challenge changed (a code is waiting for the browser, or it was finished,
 /// cancelled, expired or dismissed by a lock). Payload-free: Tauri also hands a targeted event to
 /// `Any` listeners of other webviews, so the code never travels in it; the main window reads it

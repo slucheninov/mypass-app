@@ -23,6 +23,7 @@ import type {
   BrowserStatus_Serialize,
   BrowserProposal_Serialize,
   EntryEditModel_Serialize,
+  EntryMergeRequest,
   CsvPreview,
   commands,
   DraftVersionDto,
@@ -138,6 +139,8 @@ export interface FakeState {
   session: SessionStatus_Serialize;
   settings: Settings_Serialize;
   entries: FixtureEntry[];
+  /** Candidate buckets seeded by tests. The real account/domain matcher runs in Rust. */
+  duplicateGroups: { domain: string; memberIds: string[] }[];
   /** The group tree below the root (the recycle bin last); `group_*` commands edit it. */
   groups: GroupNode_Serialize[];
   masterPassword: string;
@@ -155,6 +158,8 @@ export interface FakeState {
   existingFiles: string[];
   /** The vault's `RecycleBinEnabled` flag, reported by `sidebar_get`; when false a delete purges. */
   recycleBinEnabled: boolean;
+  /** Refuse a merge when the vault cannot retain the pre-merge snapshot. */
+  historyCannotRetain: boolean;
   /** What `entry_totp` answers (and `entry_reveal`/`entry_copy` resolve a `totp` field to). */
   totp: TotpDto;
   /** Makes `attachment_export` answer `false`, like a cancelled save dialog. */
@@ -194,8 +199,6 @@ export interface FakeState {
   /** Like `AppCore::new_entry_requests` (without its TTL, which Rust tests pin): the one pending
    *  new-entry request, taken by `appTakeNewEntry`. */
   newEntryRequest: EntryTypeDto | null;
-  /** Ids `entry_touch` was called with, in order. */
-  touched: string[];
   /** What `sync_status` answers; `sync_now` and `sync_disconnect_secondary` edit it. */
   sync: SecondaryStatus_Serialize;
   /** What `sync_displaced_status` answers; `sync_displaced_delete` removes the copy whose id it names. */
@@ -241,6 +244,7 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     session: sessionStatus(opts.session ?? "locked"),
     settings: defaultSettings(),
     entries: fixtureEntries(),
+    duplicateGroups: [],
     groups: fixtureGroups(),
     masterPassword: FIXTURE_MASTER_PASSWORD,
     vaults: {},
@@ -250,6 +254,7 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     foundFiles: [],
     existingFiles: [],
     recycleBinEnabled: true,
+    historyCannotRetain: false,
     totp: { code: "123456", secondsRemaining: 12, period: 30 },
     exportCancelled: false,
     minimized: false,
@@ -267,7 +272,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     settingsFailure: null,
     csvPreview: null,
     csvFailure: null,
-    touched: [],
     shortcutConflicts: [],
     newEntryRequest: null,
     sync: { state: "off" },
@@ -449,8 +453,10 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
   /** Tokens `attachment_pick` handed out; `entry_save` swaps each for its file and spends it. */
   const pickedFiles = new Map<string, PickedFile>();
 
+  let sessionRef = 0;
   const setSession = (next: SessionStatus_Serialize) => {
     if (state.session.state !== next.state || state.session.vaultPath !== next.vaultPath) {
+      sessionRef++;
       Object.assign(state.device, { deviceFailures: 0, deviceBlocked: false });
     }
     state.session = next;
@@ -477,6 +483,23 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       save: { state: "idle", message: null },
     });
   };
+
+  const duplicateGate = () => {
+    if (state.session.state === "noVault") throw apiError("noVault");
+    requireUnlocked();
+  };
+  const liveDuplicateEntry = (id: string) =>
+    state.entries.find((e) => e.summary.id === id && !e.summary.inRecycleBin);
+  const duplicateRevisions = new WeakMap<FixtureEntry, { content: string; revision: string }>();
+  const duplicateRevision = (entry: FixtureEntry) => {
+    const content = JSON.stringify([entry.modified, entry.model]);
+    const current = duplicateRevisions.get(entry);
+    if (current?.content === content) return current.revision;
+    const revision = `duplicate-${++revisionSeq}`;
+    duplicateRevisions.set(entry, { content, revision });
+    return revision;
+  };
+  const staleDuplicate = () => apiError("invalidInput", "Duplicate entries changed. Refresh and try again");
 
   const handlers = {
     appHomeDir: () => os === "windows" ? "C:\\Users\\someone" : "/Users/someone",
@@ -604,6 +627,24 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       changed();
       return null;
     },
+    entryDuplicates: () => {
+      duplicateGate();
+      const groups = state.duplicateGroups.flatMap(({ domain, memberIds }) => {
+        const members = [...new Set(memberIds)].flatMap((id) => {
+          const entry = liveDuplicateEntry(id);
+          if (!entry || entry.model.entryType !== "login") return [];
+          return [{
+            id, title: entry.model.title, hasPassword: entry.model.password !== "",
+            modified: entry.modified, revision: duplicateRevision(entry),
+          }];
+        });
+        members.sort((a, b) =>
+          Number(b.hasPassword) - Number(a.hasPassword) || b.modified - a.modified
+          || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        return members.length > 1 ? [{ domain, members }] : [];
+      });
+      return { sessionRef: String(sessionRef), groups };
+    },
     entryEditModel: ({ id }) => {
       requireUnlocked();
       return structuredClone(findEntry(id).model);
@@ -655,8 +696,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       };
       found.summary.title = found.model.title;
       found.summary.subtitle = found.model.username;
-      found.summary.hasUsername = found.model.username !== "";
-      found.summary.hasPassword = found.model.password !== "";
       found.summary.hasTotp = found.model.totp !== "";
       found.summary.attachmentCount = found.model.attachments.length;
       found.modified += 1;
@@ -667,6 +706,28 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     entryList: ({ query }) => {
       requireUnlocked();
       return listEntries(state.entries, query, state.groups);
+    },
+    entryMerge: ({ request }) => {
+      duplicateGate();
+      const { sessionRef: expectedSession, keeperId, keeperRevision, donorId, donorRevision }: EntryMergeRequest = request;
+      if (expectedSession !== String(sessionRef) || keeperId === donorId) throw staleDuplicate();
+      const keeper = liveDuplicateEntry(keeperId);
+      const donor = liveDuplicateEntry(donorId);
+      if (!keeper || !donor) throw apiError("notFound");
+      if (duplicateRevision(keeper) !== keeperRevision || duplicateRevision(donor) !== donorRevision
+        || keeper.model.entryType !== "login" || donor.model.entryType !== "login"
+        || !state.duplicateGroups.some(({ memberIds }) => memberIds.includes(keeperId) && memberIds.includes(donorId))) {
+        throw staleDuplicate();
+      }
+      if (!state.recycleBinEnabled) throw apiError("invalidInput", "Enable Deleted before merging entries");
+      if (state.historyCannotRetain) throw apiError("invalidInput", "History settings cannot retain a pre-merge snapshot");
+      keeper.history.push({ model: structuredClone(keeper.model), modified: keeper.modified });
+      keeper.model.password ||= donor.model.password;
+      keeper.model.urls = [...new Set([...keeper.model.urls, ...donor.model.urls])];
+      keeper.modified = keeper.summary.modified = Math.max(keeper.modified, donor.modified) + 1000;
+      sendToBin(donor);
+      changed();
+      return null;
     },
     entryMove: ({ id, groupId }) => {
       requireUnlocked();
@@ -737,15 +798,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       state.entries.splice(state.entries.indexOf(findEntry(id)), 1);
       changed();
       return null;
-    },
-    // The fixture has no access times, so "recently used" is "recently modified".
-    entryRecent: ({ limit }) => {
-      requireUnlocked();
-      return state.entries
-        .filter((e) => !e.summary.inRecycleBin)
-        .sort((a, b) => b.modified - a.modified)
-        .slice(0, limit)
-        .map((e) => structuredClone(e.summary));
     },
     // Like `editing::restore_entry`: only a bin entry, into `groupId`, or (null) back into the group
     // it was deleted from while that group is still live, the root otherwise.
@@ -868,8 +920,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         found.summary.title = title;
         found.summary.favorite = model.favorite;
         found.summary.subtitle = model.username;
-        found.summary.hasUsername = model.username !== "";
-        found.summary.hasPassword = model.password !== "";
         found.summary.groupId = model.groupId;
         // Like `save_entry`: a save into another group moves the entry, out of the bin too.
         found.summary.inRecycleBin = locate(model.groupId)?.node.isRecycleBin ?? false;
@@ -915,12 +965,6 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       requireUnlocked();
       if (!findEntry(id).summary.hasTotp) throw apiError("invalidInput");
       return { ...state.totp };
-    },
-    entryTouch: ({ id }) => {
-      requireUnlocked();
-      findEntry(id);
-      state.touched.push(id);
-      return null;
     },
     // The value goes to the (fake) clipboard inside Rust; with a record URL the history is written first.
     generatorCopy: ({ value, recordUrl }) => {

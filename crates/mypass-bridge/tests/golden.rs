@@ -901,6 +901,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 rp_id: s("example.com"),
                 rp_name: s("Example"),
                 matches: vec![summary(vec![])],
+                preferred_entry_id: None,
             },
             json!({"type":"passkeyCreatePending","requestId":5,"rpId":"example.com","rpName":"Example","matches":[
                 {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false,"url":"https://example.com","entryType":"Login"}]}),
@@ -1046,6 +1047,20 @@ fn credential_list_never_contains_a_password_key() {
     })
     .unwrap();
     assert!(!v.to_string().contains("password"));
+}
+
+#[test]
+fn passkey_create_pending_round_trips_with_preferred_entry_id() {
+    let golden = json!({"type":"passkeyCreatePending","requestId":5,"rpId":"example.com",
+    "rpName":"Example","preferredEntryId":"e1","matches":[
+        {"id":"e1","title":"Example","username":"u","hasTotp":true,
+            "hasPasskey":false,"url":"https://example.com","entryType":"Login"}
+    ]});
+    let decoded: Response = serde_json::from_value(golden.clone()).unwrap();
+    assert!(
+        matches!(&decoded, Response::PasskeyCreatePending { preferred_entry_id: Some(id), .. } if id == "e1")
+    );
+    assert_eq!(serde_json::to_value(decoded).unwrap(), golden);
 }
 
 #[test]

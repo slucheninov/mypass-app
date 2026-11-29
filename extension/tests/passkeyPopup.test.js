@@ -16,6 +16,7 @@ function makeEl(id) {
     style: {},
     children: [],
     listeners: {},
+    focus() { document.activeElement = this; },
     appendChild(child) { this.children.push(child); },
     addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); },
     setAttribute(name, value) { this[name] = value; }
@@ -47,6 +48,7 @@ let sessionStore = {};
 let pendingStorageListener;
 const sentMessages = [];
 let settingsOpenResponse = null;
+let claimReply = true;
 let closed = 0;
 global.window = { close: () => { closed += 1; } };
 
@@ -76,6 +78,7 @@ global.chrome = {
   runtime: {
     sendMessage: (msg, cb) => {
       sentMessages.push(msg);
+      if (msg.type === 'claimPasskeyPopup') { cb(claimReply); return; }
       if (cb) cb(msg.type === 'openBrowserSettings' && settingsOpenResponse
         ? settingsOpenResponse
         : { type: msg.type === 'passkeyCreateConfirm' ? 'passkeyCreateComplete' : msg.type === 'passkeyGetApprove' ? 'passkeyGetComplete' : 'ok' });
@@ -176,9 +179,101 @@ console.log('passkeyPopup.test.js: passkeyTargetSummary headline/detail OK');
 // --- rendering --------------------------------------------------------------
 function resetPanels() {
   for (const el of Object.values(elements)) el.hidden = false;
+  document.activeElement = null;
   sentMessages.length = 0;
   closed = 0;
 }
+
+function passkeyPickerRows() {
+  return elements['passkey-picker-list'].children.map((item) => item.children[0]);
+}
+
+function preferred_create_target_and_explicit_new_entry() {
+  const existing = { ...withoutPasskey, id: 'existing', title: 'Preferred account' };
+  const pendingWithPreferred = {
+    ...basePending,
+    kind: 'create',
+    requestId: 42,
+    matches: [withPasskey, withoutPasskey, existing],
+    preferredEntryId: existing.id
+  };
+
+  assert.equal(choosePasskeyPanel(pendingWithPreferred), 'passkey-save');
+  assert.equal(choosePasskeyPanel({ ...pendingWithPreferred, preferredEntryId: 'absent' }), 'passkey-picker');
+  assert.equal(choosePasskeyPanel({ ...pendingWithPreferred, kind: 'get' }), 'passkey-picker');
+  assert.match(passkeyTargetSummary(pendingWithPreferred).headline, /Preferred account/);
+
+  resetPanels();
+  renderPasskeyCeremonyPanel(pendingWithPreferred);
+  assert.equal(elements['passkey-save-panel'].hidden, false);
+  assert.equal(elements['passkey-save-detail'].children[1].textContent, existing.title);
+  assert.equal(elements['passkey-save-choose-entry-btn'].hidden, false);
+  assert.equal(document.activeElement, elements['passkey-save-title']);
+  assert.equal(sentMessages.length, 0, 'rendering and initial focus require no approval');
+  elements['passkey-save-btn'].onclick();
+  const [preferredSubmission] = sentMessages;
+  assert.deepEqual(preferredSubmission, {type:'passkeyCreateConfirm', requestId:42, entryId:'existing', replace:false});
+
+  resetPanels();
+  renderPasskeyCeremonyPanel(pendingWithPreferred);
+  assert.equal(elements['passkey-save-as-new-btn'].hidden, false);
+  elements['passkey-save-as-new-btn'].onclick();
+  const [newSubmission] = sentMessages;
+  assert.deepEqual(newSubmission, {type:'passkeyCreateConfirm', requestId:42, entryId:null, replace:false});
+
+  for (const [rowIndex, target, action, replace] of [
+    [0, withPasskey, 'replace', true],
+    [1, withoutPasskey, 'save', false]
+  ]) {
+    resetPanels();
+    renderPasskeyCeremonyPanel(pendingWithPreferred);
+    elements['passkey-save-choose-entry-btn'].onclick();
+    assert.equal(elements['passkey-picker-panel'].hidden, false);
+    assert.equal(document.activeElement, elements['passkey-picker-title']);
+    const row = passkeyPickerRows()[rowIndex];
+    assert.equal(row.type, 'button');
+    row.listeners.click[0]();
+    assert.equal(sentMessages.length, 0, 'choosing an alternate entry opens its confirmation');
+    assert.equal(elements[`passkey-${action}-panel`].hidden, false);
+    assert.equal(elements[`passkey-${action}-detail`].children[3].textContent, target.username);
+    assert.equal(document.activeElement, elements[`passkey-${action}-title`]);
+    elements[`passkey-${action}-btn`].onclick();
+    assert.deepEqual(sentMessages, [{ type: 'passkeyCreateConfirm', requestId: 42, entryId: target.id, replace }]);
+  }
+
+  const replacePreferred = { ...pendingWithPreferred, preferredEntryId: withPasskey.id };
+  assert.equal(choosePasskeyPanel(replacePreferred), 'passkey-replace');
+  resetPanels();
+  renderPasskeyCeremonyPanel(replacePreferred);
+  assert.equal(elements['passkey-replace-panel'].hidden, false);
+  assert.equal(elements['passkey-replace-detail'].children[3].textContent, withPasskey.username);
+  assert.equal(elements['passkey-replace-as-new-btn'].hidden, false);
+  elements['passkey-replace-choose-entry-btn'].onclick();
+  assert.equal(elements['passkey-picker-back-btn'].hidden, false);
+  elements['passkey-picker-back-btn'].onclick();
+  assert.equal(elements['passkey-replace-panel'].hidden, false);
+  assert.equal(elements['passkey-replace-detail'].children[3].textContent, withPasskey.username);
+  assert.equal(sentMessages.length, 0);
+  elements['passkey-replace-as-new-btn'].onclick();
+  assert.deepEqual(sentMessages, [newSubmission]);
+
+  resetPanels();
+  renderPasskeyCeremonyPanel({ ...pendingWithPreferred, preferredEntryId: undefined });
+  assert.equal(elements['passkey-picker-as-new-btn'].hidden, false);
+  elements['passkey-picker-as-new-btn'].onclick();
+  assert.deepEqual(sentMessages, [newSubmission]);
+
+  resetPanels();
+  renderPasskeyCeremonyPanel({ ...pendingWithPreferred, kind: 'get' });
+  assert.equal(elements['passkey-picker-panel'].hidden, false);
+  assert.equal(elements['passkey-picker-as-new-btn'].hidden, true);
+  assert.equal(sentMessages.length, 0);
+  passkeyPickerRows()[0].listeners.click[0]();
+  assert.deepEqual(sentMessages, [{ type: 'passkeyGetApprove', requestId: 42, entryId: withPasskey.id }]);
+}
+
+preferred_create_target_and_explicit_new_entry();
+console.log('passkeyPopup.test.js: preferred_create_target_and_explicit_new_entry OK');
 
 resetPanels();
 assert.strictEqual(
@@ -187,6 +282,8 @@ assert.strictEqual(
 );
 assert.strictEqual(elements['passkey-save-panel'].hidden, false);
 assert.strictEqual(elements['passkey-replace-panel'].hidden, true);
+assert.strictEqual(elements['passkey-save-choose-entry-btn'].hidden, true);
+assert.strictEqual(elements['passkey-save-as-new-btn'].hidden, true);
 assert.strictEqual(elements['list-panel'].hidden, true, 'a ceremony hides the ordinary credential list');
 assert.strictEqual(elements['add-totp-section'].hidden, true, 'a ceremony hides the Add-2FA section');
 assert.strictEqual(elements['add-entry-menu'].hidden, true, 'a ceremony closes the extension menu');
@@ -198,6 +295,8 @@ console.log('passkeyPopup.test.js: create panel renders and owns the popup OK');
 resetPanels();
 renderPasskeyCeremonyPanel({ kind: 'create', requestId: 1.5, rpId: 'example.com', originUrl: 'https://example.com', matches: [withoutPasskey] });
 assert.strictEqual(elements['passkey-save-panel'].hidden, false);
+assert.strictEqual(elements['passkey-save-choose-entry-btn'].hidden, true);
+assert.strictEqual(elements['passkey-save-as-new-btn'].hidden, false);
 assert.deepStrictEqual(elements['passkey-save-detail'].children.slice(0, 4).map((el) => el.textContent), ['Entry', 'Example', 'Account', 'bob']);
 assert.deepStrictEqual(elements['passkey-save-detail'].children.slice(-4).map((el) => el.textContent), ['Website', 'example.com', 'Origin', 'https://example.com']);
 console.log('passkeyPopup.test.js: single-match save panel names the target entry OK');
@@ -239,7 +338,7 @@ const withPasskeyAlice = { id: 'e5', title: 'Alice Site', username: 'alice', has
 const withPasskeyCarol = { id: 'e6', title: 'Carol Site', username: 'carol', hasPasskey: true };
 resetPanels();
 renderPasskeyCeremonyPanel({ kind: 'get', requestId: 4.5, rpId: 'example.com', originUrl: 'https://example.com', matches: [withPasskeyAlice, withPasskeyCarol] });
-const [getRowWithBadge, getRowAlsoWithBadge] = elements['passkey-picker-list'].children;
+const [getRowWithBadge, getRowAlsoWithBadge] = passkeyPickerRows();
 assert.ok(
   getRowWithBadge.children.some((c) => c.className === 'passkey-badge'),
   'a get-flow picker row for a passkey-bearing entry must show the passkey badge'
@@ -254,7 +353,7 @@ console.log('passkeyPopup.test.js: get-flow picker rows show the passkey badge O
 // confirm, not silently overwrite it via a direct passkeyCreateConfirm call.
 resetPanels();
 renderPasskeyCeremonyPanel({ kind: 'create', requestId: 12, rpId: 'example.com', originUrl: 'https://example.com', matches: [withPasskey, withoutPasskey] });
-const [passkeyRow, plainRowNoBadge] = elements['passkey-picker-list'].children;
+const [passkeyRow, plainRowNoBadge] = passkeyPickerRows();
 assert.ok(
   passkeyRow.children.some((c) => c.className === 'passkey-badge'),
   'a create-flow row for an entry that already has a passkey must show the badge'
@@ -275,7 +374,7 @@ console.log('passkeyPopup.test.js: picker routes an existing-passkey row to Repl
 // that specific entry — not an immediate write either.
 resetPanels();
 renderPasskeyCeremonyPanel({ kind: 'create', requestId: 13, rpId: 'example.com', originUrl: 'https://example.com', matches: [withPasskey, withoutPasskey] });
-const [, plainRowAgain] = elements['passkey-picker-list'].children;
+const [, plainRowAgain] = passkeyPickerRows();
 plainRowAgain.listeners.click[0]();
 assert.strictEqual(sentMessages.length, 0, 'selecting a plain entry must not confirm directly either');
 assert.strictEqual(elements['passkey-save-panel'].hidden, false);
@@ -309,6 +408,52 @@ rehydratePendingPasskeyCeremony((tookOver) => {
   assert.strictEqual(tookOver, false, 'an unroutable record falls through to the ordinary flow');
 });
 console.log('passkeyPopup.test.js: rehydration takeover OK');
+
+resetPanels();
+const sheetBound = { kind: 'get', requestId: 29, rpId: 'example.com', matches: [withPasskey], sheet: { sheetId: 'sheet-a' } };
+sessionStore[PENDING_PASSKEY_KEY] = sheetBound;
+rehydratePendingPasskeyCeremony((tookOver) => assert.strictEqual(tookOver, true));
+assert.deepStrictEqual(sentMessages, [{ type: 'claimPasskeyPopup', requestId: 29 }]);
+assert.strictEqual(elements['passkey-use-panel'].hidden, true, 'wait for the worker to transfer ownership');
+assert.strictEqual(elements['passkey-checking-cancel-btn'].disabled, true);
+assert.strictEqual(elements['passkey-checking-title'].textContent, 'Opening confirmation');
+assert.strictEqual(elements['passkey-checking-message'].textContent, '');
+const { sheet, ...popupOwned } = sheetBound;
+sessionStore[PENDING_PASSKEY_KEY] = popupOwned;
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { oldValue: sheetBound, newValue: popupOwned } }, 'session');
+assert.strictEqual(elements['passkey-use-panel'].hidden, false);
+elements['passkey-use-cancel-btn'].onclick();
+assert.deepStrictEqual(sentMessages.at(-1), { type: 'passkeyCancelUI', requestId: 29 });
+
+resetPanels();
+claimReply = false;
+sessionStore[PENDING_PASSKEY_KEY] = sheetBound;
+const closedBeforeRefusal = closed;
+rehydratePendingPasskeyCeremony((tookOver) => assert.strictEqual(tookOver, true));
+assert.strictEqual(closed, closedBeforeRefusal + 1, 'a refused transfer closes the waiting popup');
+claimReply = true;
+
+{
+  let finishClaim;
+  const sendMessage = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg.type === 'claimPasskeyPopup') {
+      assert.equal(finishClaim, undefined, 'a sheet ACK update cannot send a duplicate claim');
+      finishClaim = cb;
+    } else sendMessage(msg, cb);
+  };
+  try {
+    const closedBeforeStaleClaim = closed;
+    renderPasskeyCeremonyPanel(sheetBound);
+    renderPasskeyCeremonyPanel({ ...sheetBound, sheet: { ...sheet, ackBy: 0 } });
+    renderPasskeyCeremonyPanel({ ...popupOwned, requestId: 30 });
+    finishClaim(false);
+    assert.strictEqual(closed, closedBeforeStaleClaim, 'a stale refusal cannot close the next approval');
+    assert.strictEqual(elements['passkey-use-panel'].hidden, false);
+  } finally {
+    chrome.runtime.sendMessage = sendMessage;
+  }
+}
 
 // --- refreshPasskeyProxy resync trigger --------------------------------------
 // Regression coverage for the bug where the only resync send lived inside
@@ -390,9 +535,14 @@ initPasskeyPopupUI();
 assert.strictEqual(elements['passkey-checking-panel'].hidden, false);
 assert.strictEqual(elements['passkey-save-panel'].hidden, true);
 const ready = { kind: 'create', requestId: 80, rpId: 'example.com', matches: [] };
-sessionStore[PENDING_PASSKEY_KEY] = ready;
-pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: ready } }, 'local');
+const readyInSheet = { ...ready, sheet: { sheetId: 'sheet-b' } };
+sessionStore[PENDING_PASSKEY_KEY] = readyInSheet;
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: readyInSheet } }, 'local');
 assert.strictEqual(elements['passkey-checking-panel'].hidden, false, 'local storage must not drive session ceremonies');
+pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: readyInSheet } }, 'session');
+assert.deepStrictEqual(sentMessages.at(-1), { type: 'claimPasskeyPopup', requestId: 80 });
+assert.strictEqual(elements['passkey-save-panel'].hidden, true, 'an already open popup waits for ownership too');
+sessionStore[PENDING_PASSKEY_KEY] = ready;
 pendingStorageListener({ [PENDING_PASSKEY_KEY]: { newValue: ready } }, 'session');
 assert.strictEqual(elements['passkey-checking-panel'].hidden, true);
 assert.strictEqual(elements['passkey-save-panel'].hidden, false, 'late native reply renders confirmation in the already-open popup');

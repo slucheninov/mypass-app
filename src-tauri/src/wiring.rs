@@ -12,10 +12,9 @@ use crate::events::{
 };
 use crate::files::{FileGrants, TauriFilePicker};
 use crate::hotkeys::ConflictGate;
-use crate::lifecycle::{ExitGate, QuitPort};
-use crate::lifecycle::{ShellEffects, TRAY_REFRESH_DELAY};
+use crate::lifecycle::{ExitGate, QuitPort, ShellEffects};
 use crate::shell::{TauriWindowOps, WindowOps};
-use crate::shell_runtime::{hide_panel, tray_refresher, TauriQuitPort, TauriTarget};
+use crate::shell_runtime::{hide_panel, TauriQuitPort, TauriTarget};
 use crate::state::{AppState, ShellState, SystemProcessLookup};
 use mypass_session::clipboard_service::ClearedSink;
 use mypass_session::session::SessionEvent;
@@ -43,25 +42,9 @@ pub fn outgoing(event: &SessionEvent) -> Outgoing {
     }
 }
 
-/// What a session event does to the tray.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayReaction {
-    /// The lock state changed away from unlocked: hide the panel and rebuild the menu now.
-    HideNow,
-    /// The menu may be stale (state change to unlocked, or vault edits): rebuild it, coalesced.
-    Refresh,
-    None,
-}
-
-/// The one mapping from session events to tray work.
-pub fn tray_reaction(event: &SessionEvent) -> TrayReaction {
-    match event {
-        SessionEvent::StateChanged(status) if status.state != SessionState::Unlocked => {
-            TrayReaction::HideNow
-        }
-        SessionEvent::StateChanged(_) | SessionEvent::VaultChanged => TrayReaction::Refresh,
-        SessionEvent::SaveChanged(_) | SessionEvent::DeviceUnlockChanged => TrayReaction::None,
-    }
+/// Locking or closing the vault hides the panel.
+fn should_hide_panel(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::StateChanged(status) if status.state != SessionState::Unlocked)
 }
 
 fn emit(handle: &AppHandle, out: Outgoing) {
@@ -149,12 +132,9 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let core = Arc::new(core);
     let grants = FileGrants::default();
     let reset = GrantsReset::new(grants.clone());
-    let refresher = tray_refresher(&handle, core.clone());
     let update_handle = handle.clone();
-    let update_refresher = refresher.clone();
     core.update.add_observer(Arc::new(move |status| {
         let _ = crate::events::UpdateChanged(status).emit(&update_handle);
-        update_refresher.request(TRAY_REFRESH_DELAY);
     }));
     if real_feed {
         core.update.start_scheduling();
@@ -162,19 +142,13 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let editor_dirty = crate::state::EditorDirty::default();
     let observer_dirty = editor_dirty.clone();
     let observer_handle = handle.clone();
-    let observer_refresher = refresher.clone();
     core.session
         .add_observer(Arc::new(move |event: &SessionEvent| {
             reset.on_event(event);
             observer_dirty.on_event(event);
             emit(&observer_handle, outgoing(event));
-            match tray_reaction(event) {
-                TrayReaction::HideNow => {
-                    hide_panel(&observer_handle);
-                    observer_refresher.request(std::time::Duration::ZERO);
-                }
-                TrayReaction::Refresh => observer_refresher.request(TRAY_REFRESH_DELAY),
-                TrayReaction::None => {}
+            if should_hide_panel(event) {
+                hide_panel(&observer_handle);
             }
         }));
     core.clipboard
@@ -198,7 +172,6 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let target = Arc::new(TauriTarget::new(
         handle.clone(),
         core.clone(),
-        refresher,
         conflicts.clone(),
     ));
     app.manage(conflicts);
@@ -337,27 +310,19 @@ mod tests {
     }
 
     #[test]
-    fn tray_reacts_to_lock_and_vault_changes_only() {
+    fn tray_hides_when_the_session_locks_or_has_no_vault() {
         let w = crate::testing::open_world();
         let unlocked = w.core.session.status();
         w.core.vault_lock().unwrap();
         let locked = w.core.session.status();
-        assert_eq!(
-            tray_reaction(&SessionEvent::StateChanged(locked)),
-            TrayReaction::HideNow
-        );
-        assert_eq!(
-            tray_reaction(&SessionEvent::StateChanged(unlocked)),
-            TrayReaction::Refresh
-        );
-        assert_eq!(
-            tray_reaction(&SessionEvent::VaultChanged),
-            TrayReaction::Refresh
-        );
-        assert_eq!(
-            tray_reaction(&SessionEvent::SaveChanged(SaveStatus::idle())),
-            TrayReaction::None
-        );
+        let no_vault = crate::testing::world().core.session.status();
+        assert!(should_hide_panel(&SessionEvent::StateChanged(locked)));
+        assert!(should_hide_panel(&SessionEvent::StateChanged(no_vault)));
+        assert!(!should_hide_panel(&SessionEvent::StateChanged(unlocked)));
+        assert!(!should_hide_panel(&SessionEvent::VaultChanged));
+        assert!(!should_hide_panel(&SessionEvent::SaveChanged(
+            SaveStatus::idle()
+        )));
     }
 
     #[test]

@@ -59,14 +59,16 @@ function resetActionIconStateForTests() {
 }
 
 const PASSKEY_WATCHDOG_MS = 120000;
+const PASSKEY_APPROVAL_WINDOW_MS = 100000;
 // A 60 s OS presence prompt plus relay/cleanup budget must fit before Chrome's 180 s
 // ceremony deadline. Late popup consent fails closed without starting an OS prompt.
 const PASSKEY_PRESENCE_BUDGET_MS = 75000;
 function passkeyPresenceDeadlineFits(pending, now = Date.now()) {
   return Number.isFinite(pending.startedAt) && now >= pending.startedAt
-    && now - pending.startedAt <= 100000;
+    && now <= pending.startedAt + PASSKEY_APPROVAL_WINDOW_MS;
 }
 const PASSKEY_WATCHDOG_ALARM = "passkeyCeremonyWatchdog";
+const PASSKEY_WATCHDOG_MAX_DEFERRALS = 3;
 const PASSKEY_REFRESH_ALARM = "passkeyProxyRefresh";
 let proxyRefresh = null;
 // Last boolean unlock reading in this worker. null means none yet, so the
@@ -88,6 +90,7 @@ function withProxyOperation(operation) {
 }
 const dispatchingPasskeys = new Set();
 const cancelledPasskeys = new Set();
+const settlingPasskeys = new Map();
 const PENDING_KEY = "pendingPasskeyCeremony";
 const PASSKEY_FAILURE_KEY = "lastPasskeyFailure";
 const PASSKEY_ENABLED_KEY = "passkeyProxyEnabled";
@@ -325,10 +328,12 @@ function sendApplyFill(tabId, credentialResponse, requestUrl) {
 // so no version guard is needed. Only used on the sender (content-script) branch — the
 // popup branch has no sender.frameId/documentId and scopes to frameId 0 instead, see
 // sendApplyFill above.
-function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl) {
+function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, inlineRequestId) {
+  const message = buildApplyFillMessage(credentialResponse, requestUrl);
+  if (inlineRequestId !== undefined) message.inlineRequestId = inlineRequestId;
   chrome.tabs.sendMessage(
     tabId,
-    buildApplyFillMessage(credentialResponse, requestUrl),
+    message,
     { frameId: sender.frameId, documentId: sender.documentId },
     () => {
       if (chrome.runtime.lastError) {
@@ -428,7 +433,7 @@ function deliverGeneratedOrFilled(message, sender, sendResponse, response, previ
       : Promise.resolve();
   recorded.then(() => {
     if (message.type === "fillCredential" && response && response.type === "credential") {
-      relayFillToActiveTab(response, message.url, sender);
+      relayFillToActiveTab(response, message.url, sender, message.inlineRequestId);
       sendResponse(stripCredentialSecrets(response));
       return;
     }
@@ -512,7 +517,7 @@ async function migrateLocalPasswordHistoryOnce() {
   await clearLocalPasswordHistory();
 }
 
-function relayFillToActiveTab(credentialResponse, requestUrl, sender) {
+function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequestId) {
   const senderTarget = resolveSenderFillTarget(sender, requestUrl);
 
   if (senderTarget) {
@@ -532,9 +537,11 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender) {
       console.warn("MyPass: applyFill aborted — no documentId on the sender; refusing an unscoped tab-wide delivery");
       return;
     }
-    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl);
+    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId);
     return;
   }
+
+  if (inlineRequestId !== undefined) return;
 
   // No sender.tab — the request came from the popup, which has no content-script
   // sender info at all. Fall back to the original active-tab lookup; this only works
@@ -601,7 +608,9 @@ function readPending() {
 }
 
 function writePending(record) {
-  return new Promise((resolve) => chrome.storage.session.set({ [PENDING_KEY]: record }, () => resolve()));
+  return new Promise((resolve) => chrome.storage.session.set(
+    { [PENDING_KEY]: record }, () => resolve(!chrome.runtime.lastError)
+  ));
 }
 
 function clearPending() {
@@ -626,7 +635,7 @@ function originFromRequestDetails(requestDetailsJson) {
   try {
     const details = JSON.parse(requestDetailsJson);
     const override = details && details.extensions && details.extensions.remoteDesktopClientOverride;
-    return (override && override.origin) || null;
+    return typeof override?.origin === "string" && override.origin ? override.origin : null;
   } catch (error) {
     return null;
   }
@@ -832,24 +841,156 @@ function tryOpenActionPopup(windowId) {
   }
 }
 
-function openPasskeyPopup() {
+function openPasskeyPopup(requestId) {
   const notify = () => {
-    readNotificationSettings().then((settings) => {
+    readNotificationSettings().then((settings) => withPasskeyState(async () => {
       if (!settings.passkeyConfirmation) return;
+      if (requestId !== undefined) {
+        const pending = await readPending();
+        if (pending?.requestId !== requestId || pending.sheet || !passkeyAwaitingApproval(pending)) return;
+      }
       showBasicNotification(
         "mypass-passkey",
         i18n.t("notifyPasskeyConfirm")
       );
-    }).catch(() => {});
+    })).catch(() => {});
   };
   return openMyPassPrompt({ badge: "KEY", windowFallback: false, onUnavailable: notify });
+}
+
+const PASSKEY_SHEET_ACK_MS = 1000;
+
+async function resolvePasskeySource(origin) {
+  try {
+    if (!chrome.webNavigation?.getFrame || !origin.startsWith("https://")) return null;
+    const tabs = await new Promise((resolve) => {
+      chrome.tabs.query({ active: true, lastFocusedWindow: true }, (result) => {
+        resolve(chrome.runtime.lastError ? [] : result);
+      });
+    });
+    if (tabs?.length !== 1) return null;
+    const [tab] = tabs;
+    if (tab.status !== "complete" || !Number.isInteger(tab.id) || !Number.isInteger(tab.windowId)) return null;
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (new URL(frame?.url ?? tab.url).origin !== origin) return null;
+    const source = { tabId: tab.id, frameId: 0, documentId: frame?.documentId, origin, windowId: tab.windowId };
+    return validPasskeySource(source, origin) ? source : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function validPasskeySource(source, origin) {
+  return source?.frameId === 0 && Number.isInteger(source.tabId) && Number.isInteger(source.windowId)
+    && typeof source.documentId === "string" && source.documentId.length > 0
+    && source.origin === origin && origin.startsWith("https://");
+}
+
+function sendPasskeySheetMessage(sheet, message) {
+  return chrome.tabs.sendMessage(sheet.tabId, message, { frameId: 0, documentId: sheet.documentId });
+}
+
+function dismissPasskeySheet(pending) {
+  if (!pending?.sheet) return;
+  const { requestId, sheet } = pending;
+  try {
+    void sendPasskeySheetMessage(sheet, { type: "passkeySheetDismiss", requestId, sheetId: sheet.sheetId }).catch(() => {});
+  } catch (_) {
+    // Closing or navigating the tab can remove the recipient.
+  }
+}
+
+function passkeyAwaitingApproval(pending) {
+  return pending && (pending.phase === undefined || pending.phase === "awaiting");
+}
+
+function samePasskeyRequest(pending, kind, requestId) {
+  return pending && pending.requestId === requestId && pending.kind === kind;
+}
+
+// Called with the state queue held. Revoke the token before opening the existing UI.
+async function fallbackFromPasskeySheet(pending) {
+  const { sheet, ...fallback } = pending;
+  await writePending(fallback);
+  dismissPasskeySheet(pending);
+  if (!cancelledPasskeys.has(pending.requestId) && Date.now() < pending.startedAt + PASSKEY_WATCHDOG_MS) {
+    void openPasskeyPopup(pending.requestId);
+  }
+}
+
+async function showPasskeySheet(record) {
+  const { sheet, requestId, kind, rpId, originUrl, preferredEntryId } = record;
+  const model = {
+    type: "passkeySheetShow", sheetId: sheet.sheetId, requestId, kind, rpId, originUrl, preferredEntryId,
+    approvalCutoffMs: record.startedAt + PASSKEY_APPROVAL_WINDOW_MS,
+    deadlineMs: record.startedAt + PASSKEY_WATCHDOG_MS,
+    matches: record.matches.map(({ id, title, username, hasPasskey }) => ({ id, title, username, hasPasskey }))
+  };
+  let timer;
+  let ack;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, sheet.ackBy - Date.now()));
+    });
+    ack = await Promise.race([sendPasskeySheetMessage(sheet, model), timeout]);
+  } catch (_) {
+    // Unreachable or replaced document. The queue below decides whether to fall back.
+  } finally {
+    clearTimeout(timer);
+  }
+  const acknowledged = Date.now() <= sheet.ackBy && ack?.type === "passkeySheetShown"
+    && ack.requestId === requestId && ack.sheetId === sheet.sheetId;
+  await withPasskeyState(async () => {
+    const current = await readPending();
+    if (!samePasskeyRequest(current, kind, requestId) || !passkeyAwaitingApproval(current)
+      || current.sheet?.sheetId !== sheet.sheetId || cancelledPasskeys.has(requestId)) return;
+    if (acknowledged) {
+      const { ackBy, ...binding } = sheet;
+      await writePending({ ...current, sheet: binding });
+    } else {
+      await fallbackFromPasskeySheet(current);
+    }
+  });
+}
+
+// An acknowledged binding can outlive a worker. An interrupted delivery can only
+// wait out the remainder of its original ack budget.
+async function recoverPasskeySheet() {
+  const pending = await readPending();
+  if (!passkeyAwaitingApproval(pending) || pending.sheet?.ackBy === undefined) return;
+  const sheetId = pending.sheet.sheetId;
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, pending.sheet.ackBy - Date.now())));
+  await withPasskeyState(async () => {
+    const current = await readPending();
+    if (passkeyAwaitingApproval(current) && current.sheet?.sheetId === sheetId
+      && current.sheet.ackBy !== undefined && !cancelledPasskeys.has(current.requestId)) {
+      await fallbackFromPasskeySheet(current);
+    }
+  });
 }
 
 // Chrome rejects malformed responseJson without settling the website's request.
 // Keep the watchdog and UI reservation until Chrome acknowledges completion; a
 // native save alone does not mean the browser accepted the credential. Never log
 // responseJson or raw API errors here: they can contain credential material.
-async function completePasskeyRequest(kind, details) {
+async function completePasskeyRequest(kind, details, expectedPhase) {
+  const { requestId } = details;
+  const reservation = await withPasskeyState(async () => {
+    const pending = await readPending();
+    if (!samePasskeyRequest(pending, kind, requestId)) return null;
+    if (expectedPhase !== undefined && (pending.terminal ?? pending.phase) !== expectedPhase) return null;
+    const { sheet, ...rest } = pending;
+    const completionAttempt = (pending.completionAttempt ?? 0) + 1;
+    await writePending({ ...rest, phase: "completing", terminal: "settling", completionAttempt });
+    const settlement = { watchdogDeferrals: 0 };
+    settlingPasskeys.set(requestId, settlement);
+    return { ...pending, completionAttempt, settlement };
+  });
+  if (expectedPhase !== undefined && !reservation) return { error: passkeyRequestEnded() };
+  dismissPasskeySheet(reservation);
+  const ownsCompletion = (pending) => samePasskeyRequest(pending, kind, requestId)
+    && pending.terminal === "settling" && pending.completionAttempt === reservation?.completionAttempt
+    && settlingPasskeys.get(requestId) === reservation.settlement;
   const complete = kind === "create"
     ? (value) => chrome.webAuthenticationProxy.completeCreateRequest(value)
     : (value) => chrome.webAuthenticationProxy.completeGetRequest(value);
@@ -863,45 +1004,64 @@ async function completePasskeyRequest(kind, details) {
     console.warn(`MyPass: passkey ${kind} completed with error — ${details.error.name}: ${details.error.message}`);
   }
   try {
-    await complete(details);
-    acknowledged = true;
-  } catch (_) {
-    completionError = {
-      name: "OperationError",
-      message: i18n.t(kind === "create" ? "passkeyFailureNoticeCreate" : "passkeyFailureNoticeGet")
-    };
-    await withPasskeyState(async () => {
-      const pending = await readPending();
-      // Chrome can reject an old completion after canceling its request and
-      // delivering the next ceremony. A stale failure must not cover that UI or
-      // reappear after a cancellation; publish only while we still own the slot.
-      if (!pending || pending.requestId !== details.requestId || pending.kind !== kind) return;
-      await new Promise((resolve) => chrome.storage.session.set({
-        [PASSKEY_FAILURE_KEY]: { requestId: details.requestId, kind, error: completionError }
-      }, resolve));
-    });
     try {
-      // A DOMException completion needs no credential JSON parsing and explicitly
-      // rejects navigator.credentials.create/get instead of leaving it spinning.
-      await complete({ requestId: details.requestId, error: completionError });
+      await complete(details);
       acknowledged = true;
     } catch (_) {
-      // Chrome may have canceled the request, or the proxy may be unavailable.
-      // Keep our watchdog if it is still pending; never claim browser success.
+      completionError = {
+        name: "OperationError",
+        message: i18n.t(kind === "create" ? "passkeyFailureNoticeCreate" : "passkeyFailureNoticeGet")
+      };
+      const canRetry = await withPasskeyState(async () => {
+        const pending = await readPending();
+        // A stale Chrome rejection must not publish a failure for the next ceremony.
+        if (!reservation) return true;
+        if (!ownsCompletion(pending)) return false;
+        await new Promise((resolve) => chrome.storage.session.set({
+          [PASSKEY_FAILURE_KEY]: { requestId, kind, error: completionError }
+        }, () => {
+          void chrome.runtime.lastError;
+          resolve();
+        })).catch(() => {}); // A failed UI notice must not prevent browser settlement.
+        return true;
+      });
+      try {
+        // A DOMException completion can settle the request without parsing credential JSON.
+        if (canRetry) {
+          await complete({ requestId, error: completionError });
+          acknowledged = true;
+        }
+      } catch (_) {
+        // Keep the watchdog if Chrome rejected the retry.
+      }
+    }
+    const stillOwned = await withPasskeyState(async () => {
+      if (!reservation) return true;
+      if (!ownsCompletion(await readPending())) return false;
+      if (acknowledged) await clearPasskeyReservation(requestId);
+      return true;
+    });
+    const error = completionError || (!stillOwned && passkeyRequestEnded());
+    return error ? { error } : {};
+  } finally {
+    if (reservation && settlingPasskeys.get(requestId) === reservation.settlement) {
+      settlingPasskeys.delete(requestId);
     }
   }
-  await withPasskeyState(async () => {
-    const pending = await readPending();
-    if (acknowledged && pending && pending.requestId === details.requestId) {
-      await clearPending();
-      chrome.alarms.clear(PASSKEY_WATCHDOG_ALARM);
-      showPasskeyBadge("");
-    }
-  });
-  return completionError ? { error: completionError } : {};
 }
 
-async function handlePasskeyRequest(kind, requestId, requestDetailsJson) {
+async function clearPasskeyReservation(requestId) {
+  await clearPending();
+  settlingPasskeys.delete(requestId);
+  chrome.alarms.clear(PASSKEY_WATCHDOG_ALARM);
+  showPasskeyBadge("");
+}
+
+function passkeyRequestEnded() {
+  return passkeyNotAllowedError("The website canceled this passkey request. Try again on the website.");
+}
+
+async function handlePasskeyRequest(kind, requestId, requestDetailsJson, source = null) {
   const originUrl = originFromRequestDetails(requestDetailsJson);
   if (!originUrl) {
     await completePasskeyRequest(kind, {
@@ -927,27 +1087,42 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson) {
       });
       return;
     }
+    if (cancelledPasskeys.has(requestId)) return;
     const messageType = kind === "create" ? "passkeyCreate" : "passkeyGet";
     const response = await sendNativeMessageWithPairing({ type: messageType, requestId, requestDetailsJson, originUrl });
-    const stillPending = await withPasskeyState(async () => {
+    const ready = !response?.error && response?.type === (kind === "create" ? "passkeyCreatePending" : "passkeyGetPending");
+    const target = ready ? await source : null;
+    const record = await withPasskeyState(async () => {
       const current = await readPending();
-      return !cancelledPasskeys.has(requestId) && current && current.requestId === requestId;
+      if (!samePasskeyRequest(current, kind, requestId) || current.phase !== "checking"
+        || cancelledPasskeys.has(requestId)) return null;
+      if (!ready) return current;
+      const next = {
+        kind, requestId, originUrl, startedAt: current.startedAt, phase: "awaiting",
+        rpId: response.rpId, rpName: response.rpName, matches: response.matches || []
+      };
+      if (kind === "create" && typeof response.preferredEntryId === "string") {
+        next.preferredEntryId = response.preferredEntryId;
+      }
+      if (validPasskeySource(target, originUrl)) {
+        next.sheet = { ...target, sheetId: crypto.randomUUID(), ackBy: Date.now() + PASSKEY_SHEET_ACK_MS };
+      }
+      await writePending(next);
+      if (!next.sheet && !cancelledPasskeys.has(requestId)) void openPasskeyPopup(requestId);
+      return next;
     });
-    if (!stillPending) {
-      await sendNativeMessageWithPairing({ type: "passkeyCancel", requestId });
+    if (!record) {
+      // A cancellation while phase one is in flight must follow the native reply,
+      // so it removes any candidate the app parked after the browser cancelled.
+      await cancelNativePasskey(requestId);
       return;
     }
-    if (response && response.error) {
-      await completePasskeyRequest(kind, { requestId, error: response.error });
+    if (response?.error) {
+      await completePasskeyRequest(kind, { requestId, error: response.error }, "checking");
       return;
     }
-    if (response && response.type === (kind === "create" ? "passkeyCreatePending" : "passkeyGetPending")) {
-      await withPasskeyState(async () => {
-        const current = await readPending();
-        if (cancelledPasskeys.has(requestId) || !current || current.requestId !== requestId) return;
-        await writePending({ kind, requestId, originUrl, startedAt: current.startedAt, rpId: response.rpId, rpName: response.rpName, matches: response.matches || [] });
-        if (!cancelledPasskeys.has(requestId)) openPasskeyPopup();
-      });
+    if (ready) {
+      if (record.sheet && !cancelledPasskeys.has(requestId)) await showPasskeySheet(record);
       return;
     }
     const reason = !response ? "MyPass did not respond"
@@ -955,11 +1130,113 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson) {
       : response.type === "pairingRequired" ? "MyPass is not paired with this browser"
       : response.type === "error" ? "MyPass is unavailable"
       : `Unexpected MyPass response: ${response.type}`;
-    await completePasskeyRequest(kind, { requestId, error: passkeyNotAllowedError(reason) });
+    await completePasskeyRequest(kind, { requestId, error: passkeyNotAllowedError(reason) }, "checking");
   } finally {
     dispatchingPasskeys.delete(requestId);
     cancelledPasskeys.delete(requestId);
   }
+}
+
+function cancelNativePasskey(requestId) {
+  return sendNativeMessageWithPairing({ type: "passkeyCancel", requestId }).catch(() => {});
+}
+
+function isSheetSender(pending, message, sender) {
+  const sheet = pending.sheet;
+  return sheet && message.sheetId === sheet.sheetId && sender?.id === chrome.runtime.id
+    && sender.tab?.id === sheet.tabId && sender.frameId === 0 && sender.documentId === sheet.documentId
+    && sender.origin === sheet.origin;
+}
+
+function validPasskeyAction(pending, message, kind) {
+  if (!kind) return message.entryId === undefined && message.replace === undefined;
+  if (pending.kind !== kind || !passkeyPresenceDeadlineFits(pending)) return false;
+  const { entryId, replace } = message;
+  const offered = typeof entryId === "string" && pending.matches?.find((match) => match.id === entryId);
+  if (kind === "get") return !!offered && replace === undefined;
+  return typeof replace === "boolean" && ((offered && replace === (offered.hasPasskey === true))
+    || (entryId === null && !replace));
+}
+
+function claimPasskeyAction(message, sender, kind, fromSheet) {
+  return withPasskeyState(async () => {
+    const pending = await readPending();
+    if (!pending || pending.terminal || cancelledPasskeys.has(pending.requestId)) return null;
+    const awaiting = passkeyAwaitingApproval(pending);
+    const authorized = fromSheet
+      ? awaiting && isSheetSender(pending, message, sender)
+      : (!pending.sheet && awaiting) || (!kind && ["checking", "completing"].includes(pending.phase));
+    if (!authorized || pending.requestId !== message.requestId || !validPasskeyAction(pending, message, kind)) {
+      // Only the authenticated sheet for this request can trigger fallback.
+      if (fromSheet && authorized && pending.requestId === message.requestId) {
+        await fallbackFromPasskeySheet(pending);
+      }
+      return null;
+    }
+    if (!kind) return reservePasskeyCancellation(pending);
+    await writePending({ ...pending, phase: "completing" });
+    chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: PASSKEY_PRESENCE_BUDGET_MS / 60000 });
+    return { pending };
+  });
+}
+
+// Called with the state queue held. Persist the cancellation claim across worker
+// restarts so the watchdog and a later Chrome cancellation cannot both send it.
+async function reservePasskeyCancellation(pending) {
+  const cancellation = passkeyCancellation(pending);
+  if (pending.terminal !== "cancelling") {
+    const { sheet, ...rest } = pending;
+    await writePending({ ...rest, phase: "completing", terminal: "cancelling", cancellationClaimed: true });
+  }
+  return cancellation;
+}
+
+function passkeyCancellation(pending) {
+  const native = !pending.cancellationClaimed
+    && !(pending.phase === "checking" && dispatchingPasskeys.has(pending.requestId));
+  return { pending, native };
+}
+
+async function finishPasskeyCancellation({ pending, native }, reason) {
+  dismissPasskeySheet(pending);
+  if (native) void cancelNativePasskey(pending.requestId);
+  if (reason) {
+    return completePasskeyRequest(pending.kind, {
+      requestId: pending.requestId, error: passkeyNotAllowedError(reason)
+    }, "cancelling");
+  }
+  return {};
+}
+
+async function handlePasskeyAction(message, sender) {
+  const { type, requestId } = message;
+  const kind = type === "passkeyCreateConfirm" ? "create" : type === "passkeyGetApprove" ? "get" : null;
+  const completeType = kind === "create" ? "passkeyCreateComplete" : kind === "get" ? "passkeyGetComplete" : "ok";
+  const fromSheet = Object.hasOwn(message, "sheetId");
+  const reply = (error) => ({ type: completeType, requestId, ...(error && { error }) });
+  const claim = await claimPasskeyAction(message, sender, kind, fromSheet);
+  if (!claim) return reply(passkeyNotAllowedError("This passkey request is no longer awaiting confirmation"));
+  if (!kind) {
+    const result = await finishPasskeyCancellation(claim, "User cancelled");
+    return reply(result.error);
+  }
+
+  let response;
+  let error;
+  try {
+    const { entryId, replace } = message;
+    const native = kind === "create" ? { type, requestId, entryId, replace } : { type, requestId, entryId };
+    response = await sendNativeMessageWithPairing(native);
+    if (response?.type !== completeType || response.requestId !== requestId) {
+      error = passkeyNotAllowedError("MyPass could not complete the passkey request. Unlock MyPass and try again on the website.");
+    }
+  } catch (_) {
+    error = passkeyNotAllowedError("MyPass could not complete the passkey request. Try again on the website.");
+  }
+  const result = await completePasskeyRequest(kind, error ? { requestId, error } : {
+    requestId, responseJson: response.responseJson, error: response.error
+  }, "completing");
+  return fromSheet || result.error || error ? reply(result.error || error || response.error) : response;
 }
 
 // Answers `true` only while enabled AND unlocked; attached-but-locked answers `false`
@@ -1965,9 +2242,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  // Tab senders are refused for these, except the passkey switch from our own options page.
-  if (sender && sender.tab && message && ["setPasskeyProxyEnabled", "passkeyCreateConfirm", "passkeyGetApprove", "passkeyCancelUI"].includes(message.type)
-    && !(message.type === "setPasskeyProxyEnabled" && isOptionsPage(sender))) return false;
+  if (message?.type === "setPasskeyProxyEnabled" && sender?.tab && !isOptionsPage(sender)) return false;
   if (message && message.type === "openBrowserSettings") {
     if (!isMyPassPage(sender)) return false;
     sendNativeMessageWithPairing({ type: "openBrowserSettings" }).then(sendResponse);
@@ -2067,26 +2342,41 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  // UI-only message — never forwarded to the app as-is, so it sits ahead of the
-  // knownTypes gate alongside the prompt messages.
-  if (message && message.type === "passkeyCancelUI") {
-    readPending().then((pending) => {
-      const kind = pending && pending.requestId === message.requestId ? pending.kind : "create";
-      return sendNativeMessageWithPairing({ type: "passkeyCancel", requestId: message.requestId })
-        .catch(() => null)
-        .then(() => completePasskeyRequest(kind, {
-          requestId: message.requestId,
-          error: passkeyNotAllowedError("User cancelled")
-        }))
-        .then(() => sendResponse({ type: "ok" }));
-    });
+  if (message?.type === "claimPasskeyPopup") {
+    if (sender?.tab || !isAddressPopup(sender)) return false;
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (!passkeyAwaitingApproval(pending) || pending.terminal || !pending.sheet
+        || pending.requestId !== message.requestId || cancelledPasskeys.has(pending.requestId)) return false;
+      const { sheet, ...popupPending } = pending;
+      if (!await writePending(popupPending)) return false;
+      dismissPasskeySheet(pending);
+      return true;
+    }).then(sendResponse, () => sendResponse(false));
     return true;
   }
 
-  // Fire-and-forget internal message the popup sends on every open — not a native-message
-  // type, so it sits ahead of the knownTypes gate alongside passkeyCancelUI. This is the
-  // re-check trigger that closes the gap between the app-side toggle and a service-worker
-  // restart: popup open is a much more frequent event than a restart.
+  if (message?.type === "passkeySheetUnavailable") {
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (!passkeyAwaitingApproval(pending) || pending.terminal || pending.requestId !== message.requestId
+        || cancelledPasskeys.has(pending.requestId) || !isSheetSender(pending, message, sender)) return false;
+      await fallbackFromPasskeySheet(pending);
+      return true;
+    }).then(sendResponse, () => sendResponse(false));
+    return true;
+  }
+
+  if (["passkeyCreateConfirm", "passkeyGetApprove", "passkeyCancelUI"].includes(message?.type)) {
+    if (!Object.hasOwn(message, "sheetId") && (sender?.tab || !isAddressPopup(sender))) return false;
+    handlePasskeyAction(message, sender).then(sendResponse, () => sendResponse({
+      error: passkeyNotAllowedError("MyPass could not complete the passkey request. Try again on the website.")
+    }));
+    return true;
+  }
+
+  // The popup requests an immediate status check even when the worker is awake.
+  // The periodic alarm also wakes the worker to refresh while the popup is closed.
   if (message && message.type === "refreshPasskeyProxy") {
     attachPasskeyProxyIfEligible();
     return false;
@@ -2217,51 +2507,6 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  if (message.type === "passkeyCreateConfirm" || message.type === "passkeyGetApprove") {
-    const kind = message.type === "passkeyCreateConfirm" ? "create" : "get";
-    const completeType = kind === "create" ? "passkeyCreateComplete" : "passkeyGetComplete";
-    (async () => {
-      const claimed = await withPasskeyState(async () => {
-        const pending = await readPending();
-        if (!pending || pending.requestId !== message.requestId || pending.kind !== kind
-          || pending.phase === "checking" || pending.phase === "completing"
-          || !passkeyPresenceDeadlineFits(pending)) return false;
-        await writePending({ ...pending, phase: "completing" });
-        chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: PASSKEY_PRESENCE_BUDGET_MS / 60000 });
-        return true;
-      });
-      if (!claimed) return { type: completeType, requestId: message.requestId,
-        error: passkeyNotAllowedError("This passkey request is no longer awaiting confirmation") };
-      const response = await sendNativeMessageWithPairing(message);
-      const pending = await readPending();
-      if (!pending || pending.requestId !== message.requestId || pending.kind !== kind) {
-        return { type: completeType, requestId: message.requestId,
-          error: passkeyNotAllowedError("The website canceled this passkey request. Try again on the website.") };
-      }
-      if (response && response.type === completeType && response.requestId === message.requestId) {
-        const result = await completePasskeyRequest(kind, {
-          requestId: message.requestId,
-          responseJson: response.responseJson,
-          error: response.error
-        });
-        return result.error ? { type: completeType, requestId: message.requestId, error: result.error } : response;
-      }
-      // The app refused (locked, pairing lost, no pending request). Complete the
-      // ceremony anyway so the page is not left hanging on a popup that has closed.
-      const error = passkeyNotAllowedError("MyPass could not complete the passkey request. Unlock MyPass and try again on the website.");
-      const result = await completePasskeyRequest(kind, {
-        requestId: message.requestId,
-        error
-      });
-      return { type: completeType, requestId: message.requestId, error: result.error || error };
-    })().catch(async () => {
-      const error = passkeyNotAllowedError("MyPass could not complete the passkey request. Try again on the website.");
-      const result = await completePasskeyRequest(kind, { requestId: message.requestId, error });
-      return { type: completeType, requestId: message.requestId, error: result.error || error };
-    }).then(sendResponse);
-    return true;
-  }
-
   if (message.type === "startPairing") {
     startBrowserPairing().then(sendResponse, () => sendResponse({ type: "error" }));
     return true;
@@ -2275,6 +2520,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
+  // Keep the inline correlation id inside the extension.
+  const { inlineRequestId, ...nativeMessage } = message;
   if (message.type === "generatePassword") {
     const preview = message.preview === true && !(sender && sender.tab);
     readGeneratorSettings().then((settings) => {
@@ -2288,14 +2535,14 @@ function handleRuntimeMessage(message, sender, sendResponse) {
         );
         return;
       }
-      sendNativeMessageWithPairing(message).then((response) => {
+      sendNativeMessageWithPairing(nativeMessage).then((response) => {
         deliverGeneratedOrFilled(message, sender, sendResponse, response, preview);
       });
     });
     return true;
   }
 
-  sendNativeMessageWithPairing(message).then((response) => {
+  sendNativeMessageWithPairing(nativeMessage).then((response) => {
     deliverGeneratedOrFilled(message, sender, sendResponse, response, false);
   });
 
@@ -2308,13 +2555,16 @@ chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 // event loop — never inside a callback — or Chrome will not deliver events to a worker
 // it had to wake up.
 if (typeof chrome !== "undefined" && chrome.webAuthenticationProxy) {
-  chrome.webAuthenticationProxy.onCreateRequest.addListener((requestInfo) => {
-    handlePasskeyRequest("create", requestInfo.requestId, requestInfo.requestDetailsJson);
-  });
+  function handleProxyRequest(kind, { requestId, requestDetailsJson }) {
+    // Start resolving the active document as the proxy event arrives, in parallel
+    // with phase one. Only a validated native pending response can use the source.
+    const origin = originFromRequestDetails(requestDetailsJson);
+    const source = origin ? resolvePasskeySource(origin) : null;
+    return handlePasskeyRequest(kind, requestId, requestDetailsJson, source);
+  }
 
-  chrome.webAuthenticationProxy.onGetRequest.addListener((requestInfo) => {
-    handlePasskeyRequest("get", requestInfo.requestId, requestInfo.requestDetailsJson);
-  });
+  chrome.webAuthenticationProxy.onCreateRequest.addListener((requestInfo) => handleProxyRequest("create", requestInfo));
+  chrome.webAuthenticationProxy.onGetRequest.addListener((requestInfo) => handleProxyRequest("get", requestInfo));
 
   chrome.webAuthenticationProxy.onIsUvpaaRequest.addListener((requestInfo) => {
     answerIsUvpaa(requestInfo.requestId);
@@ -2324,18 +2574,35 @@ if (typeof chrome !== "undefined" && chrome.webAuthenticationProxy) {
     if (dispatchingPasskeys.has(requestId)) cancelledPasskeys.add(requestId);
     withPasskeyState(async () => {
       const pending = await readPending();
-      if (pending && pending.requestId === requestId) {
-        await clearPending();
-        chrome.alarms.clear(PASSKEY_WATCHDOG_ALARM);
-        showPasskeyBadge("");
-      }
-    });
-    sendNativeMessageWithPairing({ type: "passkeyCancel", requestId }).catch(() => {});
+      if (pending?.requestId !== requestId) return null;
+      const cancellation = passkeyCancellation(pending);
+      await clearPasskeyReservation(requestId);
+      return cancellation;
+    }).then((claim) => claim && finishPasskeyCancellation(claim)).catch(() => {});
   });
+
+  function retirePasskeyDocument(tabId, documentId) {
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (passkeyAwaitingApproval(pending) && pending.sheet?.tabId === tabId
+        && pending.sheet.documentId !== documentId) await fallbackFromPasskeySheet(pending);
+    }).catch(() => {});
+  }
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId, documentId }) => {
+    if (frameId === 0) retirePasskeyDocument(tabId, documentId);
+  });
+  chrome.tabs?.onRemoved?.addListener((tabId) => retirePasskeyDocument(tabId));
+  chrome.tabs?.onReplaced?.addListener((_addedTabId, removedTabId) => retirePasskeyDocument(removedTabId));
+  void recoverPasskeySheet().catch(() => {});
 
   if (chrome.notifications && chrome.notifications.onClicked) {
     chrome.notifications.onClicked.addListener((id) => {
-      if (id === "mypass-passkey") openPasskeyPopup();
+      if (id === "mypass-passkey") {
+        withPasskeyState(async () => {
+          const pending = await readPending();
+          if (passkeyAwaitingApproval(pending) && !pending.sheet) void openPasskeyPopup(pending.requestId);
+        }).catch(() => {});
+      }
       // Opening the popup is enough. A failed open must not post the notification again,
       // and this click must not ask the app to come forward.
       else if (id === "mypass-unlocked" && chrome.action && typeof chrome.action.openPopup === "function") {
@@ -2359,14 +2626,27 @@ if (chrome.alarms?.get || chrome.webAuthenticationProxy) {
       return;
     }
     if (alarm.name !== PASSKEY_WATCHDOG_ALARM || !chrome.webAuthenticationProxy) return;
-    readPending().then((pending) => {
-      if (!pending) return;
-      sendNativeMessageWithPairing({ type: "passkeyCancel", requestId: pending.requestId });
-      completePasskeyRequest(pending.kind, {
-        requestId: pending.requestId,
-        error: passkeyNotAllowedError("Timed out waiting for confirmation")
-      });
-    });
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (!pending || cancelledPasskeys.has(pending.requestId)) return null;
+      const settlement = settlingPasskeys.get(pending.requestId);
+      if (settlement && settlement.watchdogDeferrals < PASSKEY_WATCHDOG_MAX_DEFERRALS) {
+        settlement.watchdogDeferrals += 1;
+        chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: 0.5 });
+        return null;
+      }
+      if (settlement || pending.cancellationClaimed) {
+        // Release the slot when Chrome hangs or the timeout completion has already
+        // been attempted. A late response no longer owns the reservation.
+        const claim = passkeyCancellation(pending);
+        await clearPasskeyReservation(pending.requestId);
+        return { claim };
+      }
+      const claim = await reservePasskeyCancellation(pending);
+      chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: 0.5 });
+      return { claim, reason: "Timed out waiting for confirmation" };
+    }).then((result) => result && finishPasskeyCancellation(result.claim, result.reason))
+      .catch(() => {});
   });
 
   // Alarms survive worker suspension but may be cleared by a browser restart.

@@ -458,6 +458,49 @@ fn run_md_has_extension_popup_unlock_section() {
 }
 
 #[test]
+fn run_md_pins_tray_extension_and_duplicate_regressions() {
+    let run = read("RUN.md");
+    assert_eq!(run.matches("**P14 ").count(), 1);
+    for marker in [
+        "**P15 ", "**P16 ", "### FX5 ", "### FX6 ", "### D1 ", "### D2 ", "### W8 ",
+    ] {
+        assert_eq!(
+            run.matches(marker).count(),
+            1,
+            "missing or duplicate {marker}"
+        );
+    }
+    for range in [", P1\u{2013}P16)", "(FX1\u{2013}FX6)", "(D1\u{2013}D2)"] {
+        assert_eq!(
+            run.matches(range).count(),
+            1,
+            "missing or duplicate {range}"
+        );
+    }
+    for (marker, end, evidence) in [
+        ("**P15 ", "\n- [ ]", "`documentId`"),
+        ("### FX5 ", "\n### ", "inline-six-credentials.html"),
+        (
+            "### FX6 ",
+            "\n## ",
+            "inline-icon-microsoft-password-step.html",
+        ),
+    ] {
+        let (_, rest) = run.split_once(marker).unwrap();
+        let item = rest.split(end).next().unwrap();
+        assert!(item.contains(evidence), "{marker} needs {evidence}");
+    }
+    for number in 14..=16 {
+        assert!(run.contains(&format!("- [ ] **P{number} ")));
+    }
+    for marker in ["### FX5 ", "### FX6 ", "### D1 ", "### D2 ", "### W8 "] {
+        let (_, rest) = run.split_once(marker).unwrap();
+        let item = rest.split("\n##").next().unwrap();
+        assert!(item.contains("\n- [ ] "), "{marker} needs an unchecked box");
+    }
+}
+
+#[test]
 fn agents_md_states_the_pairing_then_locked_gate_order() {
     let agents = squash(&read("AGENTS.md"));
     assert!(agents.contains("gate order is quitting, pairing, then locked"));

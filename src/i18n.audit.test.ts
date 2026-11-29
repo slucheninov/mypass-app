@@ -24,25 +24,19 @@ function usedKeys(): Set<string> {
   return keys;
 }
 
-// Keys that no `t("...")` call of the UI references because the native side (src-tauri/src: tray, quit
-// dialogs, startup errors, the passkey presence prompt) reads them straight from the shared catalog
+// Keys that no `t("...")` call of the UI references because the native side (quit dialogs, startup errors, native
+// authentication prompts) reads them straight from the shared catalog
 // through `i18n::t`, `i18n::t_resolved` or a `key` variable. Every entry is checked below to still
 // appear as a string literal in the Rust sources, so the list cannot outlive its use.
 const NATIVE_KEYS = [
   "Cancel",
   "Create a passkey for {0}",
-  "Lock",
-  "MyPass %@ available\u2026",
   "MyPass could not start",
-  "Open MyPass",
-  "Quit",
   "Quit Anyway",
   "Quit MyPass",
-  "Settings\u2026",
   "Sign in to {0} with a passkey",
   "The entry editor has unsaved changes. If you quit, they will be lost.",
   "The vault could not be saved (%@). If you quit anyway, MyPass tries to keep your unsaved changes as a recovery copy in the backups folder.",
-  "Unlock",
   "Unlock MyPass",
   "startup.failure.message",
   "startup.webview2.missing",

@@ -204,10 +204,12 @@ assert.ok(createdWindows[0].url.includes('create.html?'));
 assert.ok(createdWindows[0].url.includes('type=Login'));
 assert.strictEqual(elClosed, 2, 'the popup closes after the create window opens');
 
-elements['open-generator-btn'].listeners.click[0]();
+elements['more-menu-btn'].listeners.click[0]();
+elements['password-generator-menu-btn'].listeners.click[0]();
 assert.ok(createdWindows[1].url.includes('generator.html?'));
 assert.ok(createdWindows[1].url.includes('purpose=autofill'));
 assert.strictEqual(createdWindows[1].width, 420);
+assert.strictEqual(createdWindows[1].height, 640);
 assert.strictEqual(createdWindows[1].left, Math.round((1440 - 420) / 2));
 
 activeTab = { id: 1 };
@@ -240,7 +242,8 @@ assert.strictEqual(createdWindows[1].height, 680);
 elements['add-entry-menu'].children.find((child) => hasText(child, 'New note')).listeners.click[0]();
 assert.ok(createdWindows[2].url.includes('type=Notes'));
 assert.strictEqual(createdWindows[2].height, 640);
-elements['open-generator-btn'].listeners.click[0]();
+elements['more-menu-btn'].listeners.click[0]();
+elements['password-generator-menu-btn'].listeners.click[0]();
 assert.ok(decodeURIComponent(createdWindows[3].url).includes('https://example.com/login'));
 
 const background = require('node:fs').readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
@@ -257,9 +260,7 @@ assert.ok(html.includes('data-i18n="lockMyPass"'));
 assert.ok(!html.includes('>Settings</button>'), 'the gear menu has no Settings row; settings live on the options page');
 assert.ok(html.includes('data-i18n="help"'));
 assert.ok(html.includes('id="vault-search"'));
-assert.ok(html.includes('id="open-generator-btn"'));
 assert.ok(html.includes('id="add-entry-btn"'));
-assert.ok(html.includes('data-i18n-aria-label="passwordGenerator"'));
 assert.ok(!html.includes('id="popup-menu-btn"'));
 assert.ok(!html.includes('id="popup-menu"'));
 

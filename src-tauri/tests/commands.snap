@@ -29,6 +29,7 @@ draft_save
 draft_versions
 entry_copy
 entry_delete
+entry_duplicates
 entry_edit_model
 entry_empty_bin
 entry_get
@@ -36,17 +37,16 @@ entry_history
 entry_history_restore
 entry_history_reveal
 entry_list
+entry_merge
 entry_move
 entry_new_model
 entry_passkey_details
 entry_purge
-entry_recent
 entry_restore
 entry_reveal
 entry_save
 entry_set_favorite
 entry_totp
-entry_touch
 generator_copy
 generator_generate
 generator_history_copy

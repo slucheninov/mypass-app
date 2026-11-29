@@ -119,8 +119,7 @@
   //
   // Three cases, in priority order:
   //
-  //  1. A clicked field (pendingFillTarget) wins outright, so the fill lands in the group
-  //     the user actually clicked rather than the first password field in document order.
+  //  1. An inline reply can only fill the selected control or its scoped replacement.
   //  2. `fillTarget: 'newPassword'` — a popup-originated generated password. The popup
   //     has no clicked field, and falling back to findLoginForm() here wrote the new
   //     secret over the CURRENT-password box on a change-password form (current / new /
@@ -135,7 +134,7 @@
   //     still goes through findLoginForm. A phone- or email-only first step has no
   //     password, so the username field from findFillableFields is filled instead.
   function resolveApplyFillTargets(message, target, root) {
-    if (target) return resolveFillTargets(target);
+    if (target || message?.inlineRequestId !== undefined) return resolveFillTargets(target);
 
     const scope = root || document;
     if (message && message.fillTarget === 'newPassword') {
@@ -172,12 +171,88 @@
     };
   }
 
-  // Exported for tests: the wiring that consumes this lives in the browser-only block and is
-  // unreachable from node, which is exactly where the stale-target bug hid.
-  function isFillTargetUsable(target, now, ttlMs) {
-    if (!target || !target.input) return false;
-    if (target.input.isConnected !== true) return false;
-    return (now - target.at) <= ttlMs;
+  function isCurrentInlineControl(input, target, root) {
+    return input.isConnected && input.ownerDocument === root && input.form === target.form
+      && isFieldVisible(input) && !shared.formDetection.isEffectivelyDisabled(input);
+  }
+
+  function passwordAutocomplete(input) {
+    const tokens = (input.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+    return tokens.find((token) => token === 'current-password' || token === 'new-password') || '';
+  }
+
+  function matchingInlineControls(form, identity) {
+    return Array.from(form.elements).filter((control) => control[identity.key] === identity.value);
+  }
+
+  function snapshotInlineControl(input, kind) {
+    const { ownerDocument, form } = input;
+    const target = { input, kind, document: ownerDocument, form };
+    if (kind === 'password') {
+      target.autocomplete = passwordAutocomplete(input);
+      const identity = input.id ? { key: 'id', value: input.id } : { key: 'name', value: input.name };
+      if (form && identity.value && matchingInlineControls(form, identity).length === 1) {
+        target.identity = identity;
+        target.name = input.name;
+      }
+    }
+    return target;
+  }
+
+  function resolveReplacementPasswordTarget(target, root) {
+    const { form, identity } = target;
+    let input = target.input;
+    if (target.document !== root) return null;
+    if (!input.isConnected) {
+      // A form-less field, or a replacement of the whole form, has no stable scope.
+      if (!identity || !form?.isConnected || form.ownerDocument !== root) return null;
+      const matches = matchingInlineControls(form, identity);
+      if (matches.length !== 1 || matches[0].name !== target.name) return null;
+      input = matches[0];
+    }
+    return input.tagName === 'INPUT' && input.type === 'password'
+      && passwordAutocomplete(input) === target.autocomplete && isCurrentInlineControl(input, target, root)
+      && shared.formDetection.isControlOnPage(input)
+      ? input : null;
+  }
+
+  function sameInlinePage(firstUrl, secondUrl) {
+    try {
+      const first = new URL(firstUrl);
+      const second = new URL(secondUrl);
+      return first.origin === second.origin && first.pathname === second.pathname;
+    } catch {
+      return false;
+    }
+  }
+
+  function createInlineFillIntent() {
+    const ttlMs = 5000;
+    let nextId = 0;
+    let pending = null;
+    return {
+      select(event, entryId, url, target, now, sendMessage) {
+        return handleEntrySelect(event, entryId, url, (message) => {
+          // This callback only runs for trusted selection. The reply carries the id so
+          // late or repeated replies cannot claim another selection or become popup fills.
+          const requestId = ++nextId;
+          pending = { requestId, target, url, at: now };
+          sendMessage({ ...message, inlineRequestId: requestId });
+        });
+      },
+      take(message, pageUrl, root, now) {
+        if (!pending || pending.requestId !== message.inlineRequestId) return null;
+        const { target, url, at } = pending;
+        pending = null;
+        if (now - at > ttlMs || target.document !== root
+          || !sameInlinePage(url, pageUrl) || !sameInlinePage(url, message.url)) return null;
+        const input = target.kind === 'password'
+          ? resolveReplacementPasswordTarget(target, root)
+          : isCurrentInlineControl(target.input, target, root) ? target.input : null;
+        return input ? { input, kind: target.kind } : null;
+      },
+      clear() { pending = null; },
+    };
   }
 
   // Panel state is a function of the connection state and the field kind, never of which
@@ -310,8 +385,8 @@
     return true;
   }
 
-  // Sends the identical message popup.js:617 sends. The content script never learns the
-  // secret: background.js resolves it natively and delivers it straight back as applyFill.
+  // The request carries no secret. The background resolves it natively and delivers
+  // the values separately as applyFill.
   function handleEntrySelect(event, entryId, url, sendMessage) {
     if (!isTrustedActivation(event)) return false;
     sendMessage({ type: 'fillCredential', id: entryId, url });
@@ -822,6 +897,7 @@
     '.row-more:hover,.row-more:focus-visible{background:#f5f5f7;}' +
     '.section{padding:6px 10px 2px;color:#6e6e73;font-size:11px;font-weight:600;}' +
     '.ring svg{display:block;width:100%;height:100%;}' +
+    '.ring-track{stroke:#d2d2d7;}' +
     '.message{padding:7px 10px;color:#6e6e73;}' +
     '.settings-row{margin-top:2px;border-top:1px solid #e5e5ea;border-radius:0 0 6px 6px;' +
     'color:#6e6e73;font-size:12px;}' +
@@ -845,8 +921,9 @@
     '.entry-username{color:#98989d;}' +
     '.message{color:#98989d;}' +
     '.settings-row{border-top-color:#3a3a3c;color:#98989d;}' +
+    '.ring-track{stroke:#555558;}' +
     // Slightly brighter green so the 2FA ring stays legible against the dark panel surface.
-    '.ring circle{stroke:#30d158;}' +
+    '.ring-arc{stroke:#30d158;}' +
     '}';
 
   // The shared scaffolding behind both surfaces: a light-DOM host carrying our marker,
@@ -878,7 +955,13 @@
     return { host, shadow };
   }
 
-  function buildIconHost(documentRef) {
+  function preserveFieldFocus(event) {
+    if (isTrustedActivation(event) && event.isPrimary && event.button === 0) {
+      event.preventDefault();
+    }
+  }
+
+  function buildIconHost(documentRef, onActivate) {
     const doc = documentRef || document;
     const { host, shadow } = buildShadowHost(doc, 'data-mypass-inline-icon', ICON_HOST_STYLE);
     const button = doc.createElement('button');
@@ -889,6 +972,8 @@
     // currently is (togglePanel/closePanel keep aria-expanded in step).
     button.setAttribute('aria-haspopup', 'true');
     button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('pointerdown', preserveFieldFocus);
+    if (onActivate) button.addEventListener('click', (event) => handleIconActivate(event, onActivate));
     button.appendChild(buildKeyGlyph(doc));
     shadow.appendChild(button);
     return { host, shadow, button };
@@ -1208,22 +1293,30 @@
 
     const svg = doc.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('focusable', 'false');
 
+    const track = doc.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('class', 'ring-track');
     const circle = doc.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', '10');
-    circle.setAttribute('cy', '10');
-    circle.setAttribute('r', String(PANEL_RING_RADIUS));
-    circle.setAttribute('fill', 'none');
+    circle.setAttribute('class', 'ring-arc');
+    for (const outline of [track, circle]) {
+      outline.setAttribute('cx', '10');
+      outline.setAttribute('cy', '10');
+      outline.setAttribute('r', String(PANEL_RING_RADIUS));
+      outline.setAttribute('fill', 'none');
+      outline.setAttribute('stroke-width', '2');
+    }
     circle.setAttribute('stroke', '#34c759');
-    circle.setAttribute('stroke-width', '2');
     circle.setAttribute('stroke-linecap', 'round');
     circle.setAttribute('transform', 'rotate(-90 10 10)');
     circle.setAttribute('stroke-dasharray', String(PANEL_RING_CIRCUMFERENCE));
     const fraction = panelRingFraction(Date.now());
     circle.style.strokeDashoffset = String(PANEL_RING_CIRCUMFERENCE * (1 - fraction));
 
+    svg.appendChild(track);
     svg.appendChild(circle);
     wrapper.appendChild(svg);
     return { wrapper, circle };
@@ -1329,6 +1422,7 @@
     row.setAttribute('type', 'button');
     row.setAttribute('class', 'row generate-password-row');
     row.textContent = i18n.t('generatePassword');
+    row.addEventListener('pointerdown', preserveFieldFocus);
     row.addEventListener('click', onClick);
     return row;
   }
@@ -1418,6 +1512,12 @@
     // Reference comparison only — reading properties of a cross-origin window.top throws,
     // comparing the reference does not.
     const IS_TOP_FRAME = window.top === window;
+    const passkeySheet = IS_TOP_FRAME && location.protocol === 'https:' && typeof mypassPasskeySheet !== 'undefined'
+      ? mypassPasskeySheet.createController({
+        document,
+        send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; })
+      })
+      : null;
     const runsHere = (feature) => isFeatureEnabledInFrame(feature, IS_TOP_FRAME);
 
     const state = {
@@ -1450,34 +1550,8 @@
     // The MutationObserver returned by observeTotpCandidates() below, captured so
     // teardownExtensionContext can disconnect it once the extension context dies.
     let mutationObserver = null;
-    // The field whose panel row was just clicked, so applyFill knows which group to fill
-    // instead of guessing the first password field in document order (the bug this fixes).
-    // Set unconditionally in onSelect, before handleEntrySelect runs — a rejected untrusted
-    // activation simply never produces an applyFill message, so a stale value here is inert.
-    //
-    // A fill request that is never answered (locked vault, native error, origin mismatch)
-    // would otherwise leave the target set forever, and the next unrelated fill — including
-    // one started from the popup, which has no clicked field — would inherit it. The target
-    // is therefore consumed on first use and expires on its own. A native round trip is well
-    // under a second; 5s is generous.
-    //
-    // Nothing ties a target to its own response, so two fills issued back-to-back have their
-    // first response consume whatever target is current at that moment. That is deliberate,
-    // not overlooked: consume-once plus the TTL narrows the failure mode to "the most
-    // recently clicked field wins," which is the right behaviour for a user who just clicked
-    // something newer.
-    const FILL_TARGET_TTL_MS = 5000;
-    let pendingFillTarget = null;
-
-    function setPendingFillTarget(input, kind, now) {
-      pendingFillTarget = { input, kind, at: now };
-    }
-
-    function takePendingFillTarget(now) {
-      const target = pendingFillTarget;
-      pendingFillTarget = null;
-      return isFillTargetUsable(target, now, FILL_TARGET_TTL_MS) ? target : null;
-    }
+    const inlineFill = createInlineFillIntent();
+    window.addEventListener('pagehide', inlineFill.clear);
 
     function releaseIcon(input, record) {
       if (record.resizeObserver) record.resizeObserver.disconnect();
@@ -1567,10 +1641,7 @@
       // so this should be unreachable — but "should be" is not a guarantee worth an
       // uncaught TypeError in a stranger's ad frame.
       if (!document.body || !document.documentElement) return;
-      const { host, button } = buildIconHost(document);
-      button.addEventListener('click', (event) => {
-        handleIconActivate(event, () => togglePanel(input, kind, isNewPassword));
-      });
+      const { host, button } = buildIconHost(document, () => togglePanel(input, kind, isNewPassword));
       const record = { host, button, verified: false, offset: null };
       attachedIcons.set(input, record);
       // Position synchronously before the first paint so the icon never flashes at the
@@ -1717,6 +1788,8 @@
     // pruneDetachedIcons uses per-icon. Idempotent — closePanel/releaseIcon/disconnect are
     // all safe to call again, and a second pass here simply finds nothing left to do.
     function teardownExtensionContext() {
+      passkeySheet?.dispose();
+      inlineFill.clear();
       closePanel();
       Array.from(attachedIcons.entries()).forEach(([input, record]) => releaseIcon(input, record));
       if (mutationObserver) mutationObserver.disconnect();
@@ -1854,14 +1927,16 @@
         return;
       }
 
+      const pageUrl = location.href;
+      const target = snapshotInlineControl(input, kind);
       panelRequestId += 1;
       const requestId = panelRequestId;
       // Always re-ask rather than trusting state.lastCredentialList: the vault may have
       // been unlocked since page load, and a stale locked panel is the exact failure
       // Stage 3 shipped and had to fix.
-      sendRuntimeMessage({ type: 'getCredentials', url: location.href }, (response) => {
-        // Superseded by a later open, or cancelled by a close, while we were waiting.
-        if (requestId !== panelRequestId) return;
+      sendRuntimeMessage({ type: 'getCredentials', url: pageUrl }, (response) => {
+        // Superseded by a later open, a close or a navigation while we were waiting.
+        if (requestId !== panelRequestId || location.href !== pageUrl) return;
         const routed = chooseInlinePanel(response, kind, pageAutofillSettings);
         // Handle for manual verification only (RUN.md) — never used as logic. Identity
         // against `host` is what closePanel/isOwnHost actually rely on. The panel is a
@@ -1869,8 +1944,11 @@
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
           onSelect: (event, entryId) => {
-            setPendingFillTarget(input, kind, Date.now());
-            if (handleEntrySelect(event, entryId, location.href, (m) => sendRuntimeMessage(m))) {
+            if (location.href !== pageUrl) {
+              closePanel();
+              return;
+            }
+            if (inlineFill.select(event, entryId, pageUrl, target, Date.now(), sendRuntimeMessage)) {
               closePanel();
             }
           },
@@ -1881,6 +1959,8 @@
             }
           },
         });
+        // Clicking the picker row must preserve the field just like clicking its key.
+        for (const row of content.rows) row.addEventListener('pointerdown', preserveFieldFocus);
         if (kind === 'password' && isNewPassword) {
           const generateRow = buildGeneratePasswordRow(document, trustedClickHandler(() => {
             sendRuntimeMessage({ type: 'generatePassword', domain: location.hostname, url: location.href }, (genResponse) => {
@@ -1986,6 +2066,18 @@
 
     let addressSnapshot = null;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'passkeySheetShow' || message?.type === 'passkeySheetDismiss') {
+        if (!passkeySheet || _sender?.id !== chrome.runtime.id || _sender.tab
+          || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
+        const { requestId, sheetId } = message;
+        if (message.type === 'passkeySheetDismiss') {
+          passkeySheet.dismiss({ requestId, sheetId });
+        } else if (message.originUrl === location.origin) {
+          const type = passkeySheet.show(message) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
+          sendResponse({ type, requestId, sheetId });
+        }
+        return;
+      }
       // The background asks the exact document that raised a prompt (tab, frame, documentId)
       // whether it is still the one on screen before it shows or saves anything. A navigated
       // document has a new documentId, so this never even arrives; the url lets the background
@@ -2069,12 +2161,8 @@
         return;
       }
       if (message.type === 'applyFill') {
-        // Consumed before the origin guard, not after: a rejected message must still clear
-        // the target, or a hostname-mismatched applyFill would leave the clicked field armed
-        // for whatever fill arrives next — including one started from the popup, which has
-        // no clicked field of its own. Every path through this branch consumes it, so no
-        // applyFill — accepted or rejected — can ever leave a target behind.
-        const target = takePendingFillTarget(Date.now());
+        if (_sender?.id !== chrome.runtime.id) return;
+        const target = inlineFill.take(message, location.href, document, Date.now());
 
         if (!fillTargetMatches(message.url, location.href)) {
           console.warn('MyPass: applyFill rejected — message URL does not match the current page hostname');
@@ -2309,7 +2397,7 @@
       scoreUsernameLikeness, findBestUsernameInput, hostnameMatches, fillTargetMatches, scoreOtpLikeness, findOtpField,
       isFieldVisible, findFillableFields, findLoginForm, resolveFillTargets, resolveApplyFillTargets,
       isNewPasswordCandidate, fillGeneratedPassword, snapshotRegistration, createRegistrationSubmitWatcher, showSaveHintToast,
-      isFillTargetUsable,
+      createInlineFillIntent, snapshotInlineControl, setNativeValue,
       detectOtpauthLink, detectOtpauthText, isBase32Secret, detectManualSetupKey,
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,

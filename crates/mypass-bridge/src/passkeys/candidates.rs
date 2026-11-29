@@ -2,17 +2,23 @@
 //! touches the session, so phase one calls them inside its `with_db` read and confirm calls them
 //! again inside its one `mutate`, against the vault as it is at that moment.
 //!
-//! Domain matching is `matcher::credential_candidates` (https only, PSL-aware, never-mode, bin,
-//! generator history, Address and Files excluded); the relying-party lookup applies the same
-//! exclusions itself, because it goes by the stored rpId and not through the URL matcher.
+//! Create uses `matcher::credential_candidates` for origin matches, then adds same-RP passkeys
+//! and logins for the same account on a shared registrable domain. Create excludes entries with
+//! a foreign stored rpId. Get looks up the stored rpId. Each lookup excludes never-mode
+//! entries, the bin and generator history.
 //! Relying party ids are compared as `psl::canonical_host` on both sides (R13): KeePassXC and
 //! other tools may have stored `Example.COM`.
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::net::IpAddr;
+
 use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode, GENERATOR_HISTORY_GROUP_UUID};
-use mypass_core::matcher::credential_candidates;
+use mypass_core::matcher::{credential_candidates, host_of};
 use mypass_core::passkey::{has_passkey, PasskeyRecord};
-use mypass_core::psl::canonical_host;
+use mypass_core::psl::{canonical_host, registrable_domain};
 use mypass_kdbx::{Database, Entry};
+use uuid::Uuid;
 
 /// Whether the rpId stored on `entry` is `rp_id`, both compared in canonical form. An entry
 /// without a stored rpId, or with one that does not canonicalise, never matches.
@@ -23,6 +29,12 @@ pub(crate) fn stored_rp_is(entry: &Entry, rp_id: &str) -> bool {
     PasskeyRecord::relying_party(entry)
         .and_then(canonical_host)
         .is_some_and(|stored| stored == wanted)
+}
+
+/// A nonempty stored rpId must match before a registration can target the entry.
+pub(crate) fn has_foreign_rp(entry: &Entry, rp_id: &str) -> bool {
+    PasskeyRecord::relying_party(entry).is_some_and(|rp| !rp.is_empty())
+        && !stored_rp_is(entry, rp_id)
 }
 
 /// Entries carrying a passkey (the R1 predicate) for `rp_id`. Never offered: Address and Files
@@ -41,18 +53,87 @@ pub fn passkey_entries<'a>(db: &'a Database, rp_id: &str) -> Vec<&'a Entry> {
         .collect()
 }
 
-/// The entries a `passkeyCreate` may save into: the domain matches for `origin` first (the
-/// logins the user knows for the site), then the entries already holding a passkey for `rp_id`
-/// that the domain match missed, each entry once. Ports `passkeyCreateCandidates`.
+pub struct CreateCandidates<'a> {
+    pub matches: Vec<&'a Entry>,
+    /// A save target suggested for the same account. Confirm still requires an explicit choice.
+    pub preferred_entry_id: Option<Uuid>,
+}
+
+/// The save targets for a validated create request, in order: origin matches, same-RP passkeys,
+/// then same-account logins on a shared registrable domain. Each entry appears once.
 #[must_use]
-pub fn create_candidates<'a>(db: &'a Database, origin: &str, rp_id: &str) -> Vec<&'a Entry> {
-    let mut out = credential_candidates(db, origin);
-    for entry in passkey_entries(db, rp_id) {
-        if !out.iter().any(|seen| seen.uuid == entry.uuid) {
-            out.push(entry);
-        }
+pub fn create_candidates<'a>(
+    db: &'a Database,
+    origin: &str,
+    rp_id: &str,
+    user_name: &str,
+) -> CreateCandidates<'a> {
+    let account_matches = account_matches(db, origin, rp_id, user_name);
+    let preferred_entry_id = account_matches
+        .iter()
+        .min_by_key(|entry| {
+            (
+                PasskeyRecord::has_private_key(entry),
+                Reverse(entry.field("Password").is_some_and(|p| !p.is_empty())),
+                Reverse(entry.modified),
+                entry.uuid,
+            )
+        })
+        .map(|entry| entry.uuid);
+    let mut seen = HashSet::new();
+    let matches = credential_candidates(db, origin)
+        .into_iter()
+        .filter(|entry| !has_foreign_rp(entry, rp_id))
+        .chain(passkey_entries(db, rp_id))
+        .chain(account_matches)
+        .filter(|entry| seen.insert(entry.uuid))
+        .collect();
+    CreateCandidates {
+        matches,
+        preferred_entry_id,
     }
-    out
+}
+
+fn account_matches<'a>(
+    db: &'a Database,
+    origin: &str,
+    rp_id: &str,
+    user_name: &str,
+) -> Vec<&'a Entry> {
+    let user_name = user_name.trim();
+    if user_name.is_empty() {
+        return Vec::new();
+    }
+    let domains = [account_domain(origin), account_domain(rp_id)];
+    let user_name = user_name.to_lowercase();
+    let mut excluded = vec![GENERATOR_HISTORY_GROUP_UUID];
+    excluded.extend(db.meta.recycle_bin_uuid);
+    db.entries_excluding(&excluded)
+        .into_iter()
+        .filter(|entry| entry.entry_type() == EntryType::Login)
+        .filter(|entry| entry.uri_match_mode() != UriMatchMode::Never)
+        .filter(|entry| {
+            entry
+                .field("UserName")
+                .is_some_and(|stored| stored.trim().to_lowercase() == user_name)
+        })
+        .filter(|entry| !has_foreign_rp(entry, rp_id))
+        .filter(|entry| {
+            entry
+                .urls()
+                .iter()
+                .filter_map(|url| account_domain(url))
+                .any(|domain| domains.contains(&Some(domain)))
+        })
+        .collect()
+}
+
+fn account_domain(url_or_host: &str) -> Option<String> {
+    let host = host_of(url_or_host)?;
+    if host.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    registrable_domain(&host)
 }
 
 /// Whether a live entry already holds one of the credentials the page listed in

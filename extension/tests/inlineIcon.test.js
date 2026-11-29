@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const { test } = require('node:test');
 
 function fakeInput(attrs = {}, extra = {}) {
   return {
@@ -788,6 +789,58 @@ console.log('inlineIcon.test.js: shadow host separation OK');
 const { buildPanelContent } = require('../content.js');
 const { letterFromTitle, colorForTitle } = require('../shared/entry-visuals.js');
 
+test('six_inline_matches_render_in_order_inside_a_scrollable_panel', () => {
+  const expectedIds = ['hikvision', 'login-2', 'login-3', 'login-4', 'login-5', 'login-6'];
+  const entries = expectedIds.map((id, index) => ({
+    id,
+    title: index === 0 ? 'Cams.Hikvision google' : `Login ${index + 1}`,
+    username: index < 2 ? 'cams.hikvision@gmail.com' : `user-${index + 1}`,
+    entryType: 'Login',
+    hasTotp: index % 2 === 1,
+  }));
+  const response = { type: 'credentialList', credentials: entries };
+  const renderedEntryIds = (kind, settings) => {
+    const routed = chooseInlinePanel(response, kind, settings);
+    const content = buildPanelContent(fakeDocument, routed, {});
+    return content.root.children.map((row) => row.getAttribute('data-entry-id')).filter(Boolean);
+  };
+  for (const kind of ['username', 'password']) {
+    const renderedIds = renderedEntryIds(kind, { showLogins: true });
+    assert.deepEqual(renderedIds, expectedIds);
+  }
+  assert.deepEqual(renderedEntryIds('otp', { showLogins: true }), ['login-2', 'login-4', 'login-6']);
+  assert.deepEqual(renderedEntryIds('password', { showLogins: false }), []);
+  // RUN.md FX5 exercises physical scroll reachability with the fixture in Chromium.
+  assert.match(PANEL_HOST_STYLE, /\.panel\{[^}]*overflow-y:auto/);
+});
+
+test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
+  t.mock.method(Date, 'now', () => 29_999);
+  const content = buildPanelContent(fakeDocument, { panel: 'entries', entries: [withTotp] }, {});
+  const ring = content.rows[0].children.find((element) => element.getAttribute('class') === 'ring');
+  const [svg] = ring.children;
+  assert.equal(svg.getAttribute('viewBox'), '0 0 20 20');
+  assert.equal(svg.children.length, 2, 'the nearly empty arc needs a full track behind it');
+  const [track, arc] = svg.children;
+  assert.equal(svg.getAttribute('width'), '18');
+  assert.equal(svg.getAttribute('height'), '18');
+  assert.equal(track.getAttribute('r'), '8');
+  assert.equal(track.getAttribute('fill'), 'none');
+  assert.match(PANEL_HOST_STYLE.split('@media (prefers-color-scheme: dark)')[0], /\.ring-track\{stroke:#d2d2d7;\}/);
+  assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\{[\s\S]*\.ring-track\{stroke:#555558;\}/);
+  assert.equal(track.getAttribute('stroke-width'), '2');
+  assert.equal(track.getAttribute('stroke-dasharray'), null);
+  assert.equal(track.style.strokeDashoffset, undefined);
+  assert.equal(arc.getAttribute('stroke-width'), '2');
+  assert.equal(arc.getAttribute('r'), '8');
+  assert.equal(arc.getAttribute('transform'), 'rotate(-90 10 10)');
+  const numberOfAnimatedCircles = content.ringCircles.length;
+  assert.equal(numberOfAnimatedCircles, 1);
+  assert.equal(content.ringCircles[0], arc);
+  assert.ok(Number(arc.style.strokeDashoffset) > Number(arc.getAttribute('stroke-dasharray')) * 0.999);
+  assert.match(PANEL_HOST_STYLE, /\.ring\{[^}]*width:18px;height:18px/);
+});
+
 const selectCalls = [];
 const entriesPanel = buildPanelContent(
   fakeDocument,
@@ -1018,43 +1071,191 @@ assert.deepStrictEqual(
 
 console.log('inlineIcon.test.js: fill targeting OK');
 
-// isFillTargetUsable — the consume-once/TTL lifecycle. This wiring (setPendingFillTarget/
-// takePendingFillTarget) lives inside the browser-only message listener and is otherwise
-// untestable from node, which is exactly where the stale-target bug hid: a fillCredential
-// request that never gets an applyFill response (locked vault, native error, hostname
-// mismatch) used to leave the target set forever for a later, unrelated fill — including a
-// popup-initiated one with no clicked field — to inherit.
-const { isFillTargetUsable } = require('../content.js');
+const { createInlineFillIntent, snapshotInlineControl, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
 
-const TTL_MS = 5000;
-const connectedInput = { isConnected: true };
-const disconnectedInput = { isConnected: false };
+// Event-listener contract for the icon builder. The fake DOM does not simulate native focus.
+test('icon_hover_does_not_request_a_panel', () => {
+  const clickedPassword = fakeInput({ type: 'password' });
+  const doc = { ...fakeDocument, activeElement: clickedPassword };
+  const requests = [];
+  const { host, button } = buildIconHost(doc, () => requests.push('open-picker'));
+  for (const control of [host, button]) {
+    control.dispatch('pointerover', { isTrusted: true });
+    control.dispatch('mouseenter', { isTrusted: true });
+  }
+  assert.deepEqual(requests, []);
+  button.dispatch('click', { isTrusted: true });
+  assert.deepStrictEqual(requests, ['open-picker']);
+});
 
-assert.strictEqual(isFillTargetUsable(null, 1000, TTL_MS), false, 'no target at all is unusable');
-assert.strictEqual(
-  isFillTargetUsable({ input: disconnectedInput, kind: 'password', at: 1000 }, 1000, TTL_MS),
-  false,
-  'a target whose input left the document is unusable, even with no time elapsed'
-);
-// These two pin the boundary exactly: (now - at) === ttlMs must be usable and
-// (now - at) === ttlMs + 1 must not, which distinguishes a `<=` comparison from a `<` one —
-// swapping the operator flips the first assertion below without touching the second.
-assert.strictEqual(
-  isFillTargetUsable({ input: connectedInput, kind: 'password', at: 1000 }, 1000 + TTL_MS, TTL_MS),
-  true,
-  'a target at exactly the TTL boundary (now - at === ttlMs) is still usable'
-);
-assert.strictEqual(
-  isFillTargetUsable({ input: connectedInput, kind: 'password', at: 1000 }, 1000 + TTL_MS + 1, TTL_MS),
-  false,
-  'a target one millisecond past the TTL boundary is unusable — an unanswered fillCredential must not linger forever'
-);
-assert.strictEqual(
-  isFillTargetUsable({ input: connectedInput, kind: 'password', at: 1000 }, 1200, TTL_MS),
-  true,
-  'a fresh, connected target within the TTL is usable'
-);
-console.log('inlineIcon.test.js: fill target lifecycle OK');
+function passwordStep() {
+  const writes = [];
+  const signIn = { isConnected: true, elements: [] };
+  const decoyInputs = [];
+  const decoyForm = fakeScope(decoyInputs);
+  const inputs = [];
+  const documentRef = fakeScope(inputs);
+  const input = (attrs, form) => {
+    const node = Object.assign(fakeInput(attrs, { form }), {
+      ownerDocument: documentRef, form, isConnected: true, tagName: 'INPUT',
+      type: attrs.type, id: attrs.id, name: attrs.name, value: '',
+      closest: (selector) => selector === 'form' ? form : null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 40 }),
+      dispatchEvent: (event) => {
+        if (event.type === 'input') writes.push(node.id);
+      },
+    });
+    inputs.push(node);
+    if (form === signIn) form.elements.push(node);
+    if (form === decoyForm) decoyInputs.push(node);
+    return node;
+  };
+  documentRef.defaultView = {
+    innerWidth: 800, innerHeight: 600, getComputedStyle: () => ({ visibility: 'visible', opacity: '1' }),
+  };
+  signIn.ownerDocument = documentRef;
+  const attrs = { type: 'password', id: 'password', name: 'passwd', autocomplete: 'current-password' };
+  const decoy = input({ ...attrs, id: 'decoy' }, decoyForm);
+  const username = input({ type: 'text', id: 'username', name: 'login', autocomplete: 'username' }, signIn);
+  const clickedPassword = input(attrs, signIn);
+  function replace(variant) {
+    clickedPassword.isConnected = false;
+    inputs.splice(inputs.indexOf(clickedPassword), 1);
+    signIn.elements.splice(signIn.elements.indexOf(clickedPassword), 1);
+    const replacement = input(attrs, variant === 'wrong-form' ? decoyForm : signIn);
+    if (variant === 'ambiguous') input(attrs, signIn);
+    if (variant === 'hidden') replacement.getBoundingClientRect = () => ({ width: 0, height: 0 });
+    if (variant === 'retyped') replacement.type = 'text';
+    if (variant === 'new-password') replacement.getAttribute = (name) =>
+      name === 'autocomplete' ? 'new-password' : attrs[name] ?? null;
+    return replacement;
+  }
+  return { documentRef, signIn, clickedPassword, replace, decoy, username, writes };
+}
+
+const sentinelPassword = 'test-password';
+const passwordPage = 'https://example.test/login';
+
+function attemptInlineFill(scene) {
+  const { clickedPassword } = scene;
+  const target = snapshotInlineControl(clickedPassword, 'password');
+  const intent = createInlineFillIntent();
+  const requested = [];
+  const select = (isTrusted) => intent.select(
+    { isTrusted }, 'entry-1', passwordPage, target, 1000, (request) => requested.push(request)
+  );
+  const reply = (requestId, page = passwordPage, now = 1000, root = scene.documentRef) => {
+    const message = {
+      type: 'applyFill', url: passwordPage, password: sentinelPassword, username: 'test-user',
+    };
+    if (requestId !== undefined) message.inlineRequestId = requestId;
+    const target = intent.take(message, page, root, now);
+    const { passwordInput, usernameInput } = resolveApplyFillTargets(message, target, root);
+    if (passwordInput) setNativeValue(passwordInput, message.password);
+    if (usernameInput) setNativeValue(usernameInput, message.username);
+  };
+  return { select, reply, requested };
+}
+
+test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replacement', () => {
+  for (const detach of [false, true]) {
+    const scene = passwordStep();
+    const { clickedPassword, replace, decoy, username, writes } = scene;
+    const { select, reply, requested } = attemptInlineFill(scene);
+    assert.equal(select(true), true);
+    const [{ inlineRequestId }] = requested;
+    const replacement = detach ? replace() : clickedPassword;
+    reply(inlineRequestId, passwordPage, 6000);
+    assert.equal(replacement.value, sentinelPassword);
+    if (detach) assert.equal(clickedPassword.value, '');
+    assert.equal(decoy.value, '');
+    assert.equal(username.value, '');
+    assert.deepStrictEqual(writes, ['password']);
+    writes.length = 0;
+    reply(inlineRequestId);
+    assert.equal(writes.length, 0, 'the reply consumes the selection once');
+  }
+});
+
+test('inline_reply_accepts_query_and_fragment_changes_in_the_same_document', () => {
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  select(true);
+  reply(requested[0].inlineRequestId, passwordPage + '?step=2#password');
+  assert.deepEqual(scene.writes, ['password']);
+});
+
+test('inline_reply_does_not_fill_the_original_password_after_it_becomes_css_hidden', () => {
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  assert.equal(select(true), true);
+  scene.documentRef.defaultView.getComputedStyle = (node) => ({
+    visibility: node === scene.clickedPassword ? 'hidden' : 'visible', opacity: '1',
+  });
+  assert.equal(isFieldVisible(scene.clickedPassword), true, 'the original field still takes the offsetParent fast path');
+  reply(requested[0].inlineRequestId);
+  assert.deepEqual(scene.writes, []);
+  assert.equal(scene.clickedPassword.value, '');
+});
+
+test('inline_reply_rejects_ambiguous_unsafe_or_navigated_targets', () => {
+  for (const variant of ['ambiguous', 'wrong-form', 'hidden', 'retyped', 'new-password']) {
+    const scene = passwordStep();
+    const { select, reply, requested } = attemptInlineFill(scene);
+    select(true);
+    scene.replace(variant);
+    reply(requested[0].inlineRequestId);
+    const { writes } = scene;
+    assert.equal(writes.length, 0, variant);
+  }
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  select(true);
+  reply(requested.at(-1).inlineRequestId, passwordPage + '/next');
+  select(true);
+  const otherDocument = passwordStep();
+  reply(requested.at(-1).inlineRequestId, passwordPage, 1000, otherDocument.documentRef);
+  select(true);
+  reply(requested.at(-1).inlineRequestId, passwordPage, 6001);
+  assert.equal(otherDocument.writes.length, 0);
+  assert.equal(scene.writes.length, 0);
+});
+
+test('inline_selection_requires_trust_and_popup_fill_remains_independent', () => {
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  assert.equal(select(false), false);
+  assert.deepStrictEqual(requested, []);
+  reply(1);
+  assert.equal(scene.writes.length, 0, 'a synthetic selection cannot arm an intent');
+  select(true);
+  select(true);
+  reply(requested[0].inlineRequestId);
+  assert.equal(scene.writes.length, 0, 'an earlier reply cannot claim a newer selection');
+  reply();
+  assert.deepStrictEqual(scene.writes, ['decoy'], 'the popup still fills through normal form discovery');
+  reply(requested[1].inlineRequestId);
+  assert.deepStrictEqual(scene.writes, ['decoy', 'password'], 'the popup did not consume the inline selection');
+});
+
+test('inline_icon_and_generate_only_suppress_primary_trusted_pointer_focus', () => {
+  const { button } = buildIconHost(fakeDocument);
+  const generate = buildGeneratePasswordRow(fakeDocument, () => {});
+  for (const [isTrusted, isPrimary, mouseButton, expected] of [
+    [true, true, 0, true],
+    [false, true, 0, false],
+    [true, false, 0, false],
+    [true, true, 1, false],
+  ]) {
+    for (const control of [button, generate]) {
+      let prevented = false;
+      control.dispatch('pointerdown', {
+        isTrusted, isPrimary, button: mouseButton, preventDefault() { prevented = true; },
+      });
+      assert.equal(prevented, expected, control.getAttribute('class'));
+    }
+  }
+});
 
 const { isFeatureEnabledInFrame, FRAME_FEATURE_POLICY } = require('../content.js');
 

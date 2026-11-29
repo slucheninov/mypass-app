@@ -80,16 +80,13 @@ describe("axe on the real windows", () => {
     }
   });
 
-  it("the_tray_panel_passes_axe_locked_unlocked_and_in_actions", async () => {
+  it("the_tray_panel_passes_axe_locked_and_unlocked", async () => {
     const locked = await renderTrayPanel({ session: "locked" });
     await screen.findByLabelText("Master password");
     await expectNoAxeViolations(locked.container);
     locked.unmount();
     const app = await renderTrayPanel({ session: "unlocked" });
-    const user = userEvent.setup();
-    await expectNoAxeViolations(app.container);
-    await user.click(await screen.findByRole("menuitem", { name: "GitHub" }));
-    await screen.findByRole("menu", { name: "GitHub" });
+    await screen.findByRole("menuitem", { name: "Lock" });
     await expectNoAxeViolations(app.container);
   });
 });
@@ -256,6 +253,15 @@ const SCENARIOS: Record<string, Scenario> = {
     const opener = await screen.findByRole("button", { name: "Drafts" });
     await click(user, opener);
     return { dialog: "Drafts", opener };
+  },
+  "src/screens/PossibleDuplicates.svelte#Merge duplicate logins": async (user) => {
+    await unlocked((fake) => {
+      fake.state.duplicateGroups = [{ domain: "example.com", memberIds: ["e-github", "e-gitlab"] }];
+    });
+    await click(user, screen.getByRole("treeitem", { name: /^Security\b/ }));
+    const opener = await screen.findByRole("button", { name: "Merge duplicate logins" });
+    await click(user, opener);
+    return { dialog: "Merge duplicate logins", opener };
   },
   "src/screens/History.svelte#History": async (user) => {
     await unlocked((f) =>

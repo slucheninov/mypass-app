@@ -167,8 +167,6 @@ pub struct EntrySummary {
     pub subtitle: String,
     pub entry_type: EntryTypeDto,
     pub favorite: bool,
-    pub has_username: bool,
-    pub has_password: bool,
     pub has_totp: bool,
     pub has_passkey: bool,
     pub attachment_count: u32,
@@ -180,6 +178,42 @@ pub struct EntrySummary {
     /// The social sign-in method remembered on the entry (a list badge), absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_provider: Option<SignInProvider>,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateListDto {
+    pub session_ref: String,
+    pub groups: Vec<DuplicateGroupDto>,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroupDto {
+    pub domain: String,
+    /// The first member is the recommended keeper.
+    pub members: Vec<DuplicateMemberDto>,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMemberDto {
+    pub id: String,
+    pub title: String,
+    pub has_password: bool,
+    /// Unix milliseconds.
+    pub modified: f64,
+    pub revision: String,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryMergeRequest {
+    pub session_ref: String,
+    pub keeper_id: String,
+    pub keeper_revision: String,
+    pub donor_id: String,
+    pub donor_revision: String,
 }
 
 /// `count` is `None` for `Security`: the sidebar shows an em dash instead of a number.
@@ -903,14 +937,6 @@ impl From<mypass_platform::LoginItemStatus> for LoginItemStatus {
             P::Unsupported => Self::Unsupported,
         }
     }
-}
-
-/// Asks the main window to open entry `id` (in the editor when `edit`); the Tauri event wraps it.
-#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenEntryEvent {
-    pub id: String,
-    pub edit: bool,
 }
 
 #[cfg(test)]

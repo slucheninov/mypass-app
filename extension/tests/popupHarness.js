@@ -8,7 +8,7 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function openPopup({ reply, startedAt, now = 200_000 } = {}) {
+function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.com/' } = {}) {
   const elements = new Map();
   const listeners = {};
   const storageListeners = [];
@@ -68,7 +68,7 @@ function openPopup({ reply, startedAt, now = 200_000 } = {}) {
         if (result !== undefined) cb?.(result);
       },
     },
-    tabs: { query: (_, cb) => cb([{ url: 'https://example.com/' }]) },
+    tabs: { query: (_, cb) => cb([{ url: tabUrl }]) },
     windows: { create: (options, cb) => { windowsCreated.push(options.url); cb?.(); } },
   });
   function schedule(fn, delay, repeat) {

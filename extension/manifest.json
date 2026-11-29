@@ -12,7 +12,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["nativeMessaging", "activeTab", "storage", "webAuthenticationProxy", "alarms", "notifications"],
+  "permissions": ["nativeMessaging", "activeTab", "storage", "webAuthenticationProxy", "webNavigation", "alarms", "notifications"],
   "options_ui": { "page": "app/app.html", "open_in_tab": true },
   "optional_permissions": ["privacy", "management"],
   "minimum_chrome_version": "127",
@@ -68,6 +68,8 @@
         "shared/totp-detection.js",
         "shared/placement.js",
         "shared/social-sign-in.js",
+        "shared/passkey-approval.js",
+        "shared/passkey-sheet.js",
         "content.js"
       ],
       "run_at": "document_idle"

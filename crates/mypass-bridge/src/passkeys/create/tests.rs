@@ -18,7 +18,7 @@ use crate::testing::*;
 use crate::views::wire_id;
 use base64::Engine;
 use mypass_core::entry_ext::{EntryExt, UriMatchMode, GENERATOR_HISTORY_GROUP_UUID};
-use mypass_core::passkey::{b64url, parse_create, PasskeyRecord, PasskeySigningKey};
+use mypass_core::passkey::{b64url, has_passkey, parse_create, PasskeyRecord, PasskeySigningKey};
 use mypass_kdbx::test_util::FailingFileIo;
 use mypass_kdbx::{Database, Entry, FileIo, FileMeta, Group, PlainFileIo, Timestamp};
 use mypass_session::saving::AUTOSAVE_DEBOUNCE;
@@ -225,6 +225,16 @@ fn offered(r: &Response) -> Vec<Uuid> {
         .collect()
 }
 
+fn preferred(r: &Response) -> &Option<String> {
+    let Response::PasskeyCreatePending {
+        preferred_entry_id, ..
+    } = r
+    else {
+        panic!("expected PasskeyCreatePending, got {r:?}");
+    };
+    preferred_entry_id
+}
+
 /// `(name, message)` of a failed create completion.
 fn failure(r: &Response) -> (String, String) {
     match r {
@@ -309,6 +319,7 @@ fn create_phase_one_parses_routes_and_writes_nothing() {
         rp_id,
         rp_name,
         matches,
+        preferred_entry_id,
     } = &r
     else {
         panic!("{r:?}");
@@ -318,6 +329,7 @@ fn create_phase_one_parses_routes_and_writes_nothing() {
         (1, RP, "Example")
     );
     assert!(matches.is_empty());
+    assert!(preferred_entry_id.is_none());
     assert_eq!(svc.pending_len(), (1, 0));
     let after = snapshot(&f);
     assert_eq!(after, before);
@@ -379,6 +391,285 @@ fn create_unions_rp_id_passkey_entries_with_domain_matches_without_duplicates() 
     );
 }
 
+const MICROSOFT_LOGIN_URL: &str = "https://login.microsoft.com";
+const MICROSOFT_ORIGIN: &str = "https://account.microsoft.com";
+const MICROSOFT_RP: &str = "microsoft.com";
+const MICROSOFT_PASSWORD: &str = "fixture-password";
+
+fn microsoft_login() -> Entry {
+    let mut login = entry("login.live.com", MICROSOFT_LOGIN_URL);
+    login.set_field("UserName", "l.slava@hotmail.com", false);
+    login.set_field("Password", MICROSOFT_PASSWORD, true);
+    login
+}
+
+fn microsoft_create(f: &Fx, id: i64, origin: &str) -> Response {
+    let mut request = request_json(origin, Some(MICROSOFT_RP), &[]);
+    request["rp"]["name"] = json!("Microsoft");
+    request["user"]["name"] = json!("L.SLAVA@HOTMAIL.COM");
+    create_with(f, id, &request.to_string(), origin)
+}
+
+fn active_count(db: &Database) -> usize {
+    let excluded: Vec<_> = db.meta.recycle_bin_uuid.into_iter().collect();
+    db.entries_excluding(&excluded).len()
+}
+
+#[test]
+fn create_prefers_microsoft_login_by_account_and_registrable_domain() {
+    let mut db = fast_database("Microsoft login");
+    let now = Timestamp::now();
+    let login = microsoft_login();
+    let login_id = login.uuid;
+    let login_wire_id = wire_id(login_id);
+    let other = entry("Other Microsoft login", MICROSOFT_ORIGIN);
+    let other_id = other.uuid;
+    for entry in [login, other] {
+        db.add_entry(db.root_id(), entry, now).unwrap();
+    }
+    let (f, _svc) = passkey_fx_with_db(db);
+
+    let control = microsoft_create(&f, 1, MICROSOFT_LOGIN_URL);
+    assert_eq!(preferred(&control).as_deref(), Some(login_wire_id.as_str()));
+    assert_eq!(
+        offered(&control)
+            .iter()
+            .filter(|id| **id == login_id)
+            .count(),
+        1
+    );
+
+    let live_origin = "https://login.live.com";
+    let mut live_request = request_json(live_origin, Some("live.com"), &[]);
+    live_request["user"]["name"] = json!("L.SLAVA@HOTMAIL.COM");
+    let pending = create_with(&f, 3, &live_request.to_string(), live_origin);
+    assert!(offered(&pending).is_empty());
+    assert!(preferred(&pending).is_none());
+
+    f.session
+        .mutate(|db, now| {
+            db.update_entry(login_id, now, |e| e.set_uri_match_mode(UriMatchMode::Host))?;
+            Ok(())
+        })
+        .unwrap();
+    let before = snapshot(&f);
+    let active_count_before = active_count(&before);
+    let original_password = before.find_entry(login_id).unwrap().field("Password");
+    let pending = microsoft_create(&f, 2, MICROSOFT_ORIGIN);
+    let offered_ids = offered(&pending);
+    assert_eq!(offered_ids.first(), Some(&other_id));
+    let preferred_entry_id = preferred(&pending);
+    assert_eq!(preferred_entry_id.as_deref(), Some(login_wire_id.as_str()));
+    assert_eq!(offered_ids.iter().filter(|id| **id == login_id).count(), 1);
+    assert_eq!(snapshot(&f), before);
+
+    success(&confirm_into(&f, 2, login_id, false));
+    let after = on_disk(&f);
+    let saved_login = after.find_entry(login_id).unwrap();
+    let active_count_after = active_count(&after);
+    assert!(has_passkey(saved_login));
+    assert_eq!(saved_login.field("Password"), original_password);
+    assert_eq!(active_count_after, active_count_before);
+}
+
+#[test]
+fn create_refuses_account_candidate_after_eligibility_changes() {
+    for change in ["username", "domain", "never", "deleted"] {
+        let mut db = fast_database("Microsoft login");
+        let mut login = microsoft_login();
+        login.set_uri_match_mode(UriMatchMode::Host);
+        let id = login.uuid;
+        db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+        let (f, _svc) = passkey_fx_with_db(db);
+        assert_eq!(offered(&microsoft_create(&f, 1, MICROSOFT_ORIGIN)), [id]);
+
+        f.session
+            .mutate(|db, now| {
+                match change {
+                    "deleted" => db.delete_entry(id, now)?,
+                    _ => {
+                        db.update_entry(id, now, |e| match change {
+                            "username" => e.set_field("UserName", "another@example.com", false),
+                            "domain" => e.set_field("URL", "https://login.live.com", false),
+                            "never" => e.set_uri_match_mode(UriMatchMode::Never),
+                            _ => unreachable!(),
+                        })?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let before = snapshot(&f);
+        let Response::PasskeyCreateComplete { error, .. } = confirm_into(&f, 1, id, false) else {
+            panic!("expected create completion after {change}");
+        };
+        assert!(error.is_some(), "{change}");
+        assert_eq!(snapshot(&f), before, "{change}");
+    }
+}
+
+#[test]
+fn create_with_offered_candidates_can_still_save_new() {
+    let mut db = fast_database("Microsoft login");
+    let mut login = microsoft_login();
+    login.set_uri_match_mode(UriMatchMode::Host);
+    let id = login.uuid;
+    db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+    let (f, _svc) = passkey_fx_with_db(db);
+    assert_eq!(offered(&microsoft_create(&f, 1, MICROSOFT_ORIGIN)), [id]);
+    let before = snapshot(&f);
+    let active_count_before = active_count(&before);
+
+    let response = send(&f, |token, pairing| {
+        serde_json::from_value(json!({
+            "type": "passkeyCreateConfirm", "token": token, "requestId": 1,
+            "entryId": null, "replace": false, "pairing": pairing,
+        }))
+        .unwrap()
+    });
+    let credential = b64_field(&success(&response), &["rawId"]);
+    let after = snapshot(&f);
+    let active_count_after = active_count(&after);
+    assert_eq!(active_count_after, active_count_before + 1);
+    assert_eq!(after.find_entry(id), before.find_entry(id));
+    assert!(after.root.entries.iter().any(|e| {
+        e.field("Title") == Some("Microsoft")
+            && PasskeyRecord::credential_id(e).as_deref() == Some(credential.as_slice())
+    }));
+}
+
+#[test]
+fn create_account_match_uses_additional_urls_and_respects_psl_and_entry_exclusions() {
+    const ORIGIN: &str = "https://login.tenant.github.io";
+    const RP: &str = "tenant.github.io";
+    let mut db = fast_database("Private suffix logins");
+    let now = Timestamp::now();
+    let mut login = entry("Matching login", "https://elsewhere.org");
+    login.set_urls(&[
+        "https://elsewhere.org".into(),
+        "https://ACCOUNTS.TENANT.GITHUB.IO.:443/path".into(),
+    ]);
+    login.set_field("UserName", "\u{c9}lise", false);
+    login.set_uri_match_mode(UriMatchMode::Host);
+    let login_id = login.uuid;
+    let variant = |n| {
+        let mut other = login.clone();
+        other.uuid = Uuid::from_u128(n);
+        other
+    };
+    let foreign_rp = with_passkey(variant(1), "elsewhere.org", b"foreign");
+    let foreign_rp_id = foreign_rp.uuid;
+    let mut foreign_tenant = variant(2);
+    foreign_tenant.set_urls(&["https://other.github.io".into()]);
+    let mut public_suffix = variant(3);
+    public_suffix.set_urls(&["https://github.io".into()]);
+    let mut notes = variant(4);
+    notes.set_field("MyPass.EntryType", "Notes", false);
+    let mut never = variant(5);
+    never.set_uri_match_mode(UriMatchMode::Never);
+    let binned = variant(6);
+    let binned_id = binned.uuid;
+    let mut generator = Group::new("Generator history", now);
+    generator.uuid = GENERATOR_HISTORY_GROUP_UUID;
+    db.add_group(db.root_id(), generator, now).unwrap();
+    db.add_entry(GENERATOR_HISTORY_GROUP_UUID, variant(7), now)
+        .unwrap();
+    for entry in [
+        login,
+        foreign_rp,
+        foreign_tenant,
+        public_suffix,
+        notes,
+        never,
+        binned,
+    ] {
+        db.add_entry(db.root_id(), entry, now).unwrap();
+    }
+    db.delete_entry(binned_id, now).unwrap();
+    let (f, _svc) = passkey_fx_with_db(db);
+    let mut request = request_json(ORIGIN, Some(RP), &[]);
+    request["user"]["name"] = json!("\u{c9}LISE");
+
+    let pending = create_with(&f, 1, &request.to_string(), ORIGIN);
+    assert_eq!(offered(&pending), [login_id]);
+    let preferred_entry_id = preferred(&pending)
+        .as_deref()
+        .map(|id| Uuid::parse_str(id).unwrap());
+    assert_ne!(preferred_entry_id, Some(foreign_rp_id));
+    assert_eq!(preferred_entry_id, Some(login_id));
+}
+
+#[test]
+fn create_matches_an_account_with_whitespace_on_both_sides() {
+    let mut db = fast_database("Imported account");
+    let mut login = microsoft_login();
+    login.set_field("UserName", "  l.slava@hotmail.com\t", false);
+    login.set_uri_match_mode(UriMatchMode::Host);
+    let id = login.uuid;
+    db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+    let (f, _svc) = passkey_fx_with_db(db);
+
+    let mut request = request_json(MICROSOFT_ORIGIN, Some(MICROSOFT_RP), &[]);
+    request["user"]["name"] = json!(" L.SLAVA@HOTMAIL.COM  ");
+    let pending = create_with(&f, 1, &request.to_string(), MICROSOFT_ORIGIN);
+    assert_eq!(offered(&pending), [id]);
+    assert_eq!(preferred(&pending).as_deref(), Some(wire_id(id).as_str()));
+}
+
+#[test]
+fn create_skips_account_preference_for_blank_usernames() {
+    let mut db = fast_database("Blank login");
+    for name in ["", " "] {
+        let mut login = microsoft_login();
+        login.set_field("UserName", name, false);
+        login.set_uri_match_mode(UriMatchMode::Host);
+        db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+    }
+    let (f, _svc) = passkey_fx_with_db(db);
+    for name in ["", " "] {
+        let mut request = request_json(MICROSOFT_ORIGIN, Some(MICROSOFT_RP), &[]);
+        request["user"]["name"] = json!(name);
+        let pending = create_with(&f, 1, &request.to_string(), MICROSOFT_ORIGIN);
+        assert!(offered(&pending).is_empty());
+        assert!(preferred(&pending).is_none());
+    }
+}
+
+#[test]
+fn create_ranks_same_account_logins_by_key_password_modification_and_uuid() {
+    let mut db = fast_database("Ranked Microsoft logins");
+    // Deliberately make document order the reverse of preference order.
+    for (ordinal, modified, password, private_key) in [
+        (5, 300, MICROSOFT_PASSWORD, true),
+        (4, 250, "", false),
+        (3, 100, MICROSOFT_PASSWORD, false),
+        (2, 200, MICROSOFT_PASSWORD, false),
+        (1, 200, MICROSOFT_PASSWORD, false),
+    ] {
+        let mut login = microsoft_login();
+        login.uuid = Uuid::from_u128(ordinal);
+        login.modified = Timestamp(modified);
+        login.set_field("Password", password, true);
+        if private_key {
+            // A malformed credential record still needs explicit replacement consent.
+            login.set_field("KPEX_PASSKEY_PRIVATE_KEY_PEM", OLD_PEM, true);
+        }
+        db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+    }
+    let (f, _svc) = passkey_fx_with_db(db);
+    for ordinal in 1..=5 {
+        let id = Uuid::from_u128(ordinal);
+        let pending = microsoft_create(&f, 1, MICROSOFT_ORIGIN);
+        assert_eq!(preferred(&pending).as_deref(), Some(wire_id(id).as_str()));
+        f.session
+            .mutate(|db, now| {
+                db.update_entry(id, now, |e| e.set_uri_match_mode(UriMatchMode::Never))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 #[test]
 fn never_bin_files_entries_are_not_candidates() {
     let (f, _svc, ids) = sample_fx();
@@ -424,7 +715,7 @@ fn rp_id_is_compared_canonically_with_stored_rp() {
                 &[b"sub".to_vec()]
             ));
             // The union helper on its own: no duplicates.
-            let all = create_candidates(db, ORIGIN, RP);
+            let all = create_candidates(db, ORIGIN, RP, "alice").matches;
             let mut uniq: Vec<Uuid> = all.iter().map(|e| e.uuid).collect();
             uniq.dedup();
             assert_eq!(uniq.len(), all.len());
@@ -1247,7 +1538,8 @@ fn undo_leaves_an_entry_changed_after_the_write() {
     let json = request_json(ORIGIN, Some(RP), &[]).to_string();
     for target in [Some(ids.both), None] {
         let request = parse_create(ORIGIN, &json).unwrap();
-        let candidates = create_candidates(&db, ORIGIN, RP)
+        let candidates = create_candidates(&db, ORIGIN, RP, &request.request().user_name)
+            .matches
             .iter()
             .map(|e| e.uuid)
             .collect();
@@ -1298,7 +1590,7 @@ fn undo_leaves_an_entry_changed_after_the_write() {
 }
 
 #[test]
-fn replace_refuses_a_passkey_stored_for_another_rp() {
+fn create_omits_and_refuses_an_origin_match_with_a_foreign_passkey() {
     let (f, _svc, ids) = sample_fx();
     // The login's URL matches the page, but its passkey belongs to a sibling relying party.
     f.session
@@ -1311,7 +1603,7 @@ fn replace_refuses_a_passkey_stored_for_another_rp() {
         })
         .unwrap();
     let before = snapshot(&f);
-    assert!(offered(&create(&f, 56, &[])).contains(&ids.login));
+    assert!(!offered(&create(&f, 56, &[])).contains(&ids.login));
     assert_failure(
         &confirm_into(&f, 56, ids.login, true),
         "NotAllowedError",
@@ -1503,19 +1795,23 @@ fn private_key_not_in_any_response_or_ui_call() {
 #[test]
 fn confirm_target_not_offered_by_phase_one_is_rejected() {
     let (f, _svc, ids) = sample_fx();
-    create(&f, 66, &[]);
-    // After phase one `other` becomes an example.com login: a current candidate the popup was
-    // never shown, so a confirm naming it is forged or stale.
+    assert!(!offered(&create(&f, 66, &[])).contains(&ids.other));
+    // It becomes a valid account match only after phase one, so its ID was never offered.
     f.session
         .mutate(|db, now| {
-            db.update_entry(ids.other, now, |e| e.set_field("URL", ORIGIN, false))
-                .unwrap();
+            db.update_entry(ids.other, now, |e| {
+                PasskeyRecord::clear(e);
+                e.set_field("URL", "https://accounts.example.com", false);
+                e.set_field("UserName", "ALICE", false);
+                e.set_uri_match_mode(UriMatchMode::Host);
+            })?;
             Ok(())
         })
         .unwrap();
     assert!(f
         .session
-        .with_db(|db| create_candidates(db, ORIGIN, RP)
+        .with_db(|db| create_candidates(db, ORIGIN, RP, "alice")
+            .matches
             .iter()
             .any(|e| e.uuid == ids.other))
         .unwrap());

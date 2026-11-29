@@ -51,12 +51,12 @@ use mypass_kdbx::{Database, Entry, Timestamp};
 use mypass_session::session::SessionError;
 use uuid::Uuid;
 
-use super::candidates::{create_candidates, excluded_credential_exists, stored_rp_is};
+use super::candidates::{create_candidates, excluded_credential_exists};
 use super::errors::{create_error, page_error, INVALID_STATE, NOT_ALLOWED};
 use super::pending::PendingCreate;
 use super::{PasskeyContext, PasskeyService};
 use crate::protocol::Response;
-use crate::views::{parse_wire_id, summary};
+use crate::views::{parse_wire_id, summary, wire_id};
 
 /// The answer when there is no ceremony to confirm (never started, expired, consumed, dropped by
 /// a lock, a vault switch or the toggle).
@@ -85,20 +85,30 @@ pub(crate) fn handle_create(
     // Read the epoch before the vault read: a lock or a switch that lands in between makes the
     // put below fail instead of leaving a ceremony for a vault that is gone (R7).
     let epoch = svc.epoch();
+    let ceremony = request.request();
     let read = ctx.session.with_db(|db| {
-        let found = create_candidates(db, request.origin().as_str(), request.rp_id());
-        let matches = found.iter().map(|e| summary(e)).collect::<Vec<_>>();
-        let ids = found.iter().map(|e| e.uuid).collect();
-        (matches, PendingCreate::new(db, request.clone(), ids))
+        let found = create_candidates(
+            db,
+            request.origin().as_str(),
+            request.rp_id(),
+            &ceremony.user_name,
+        );
+        let matches = found.matches.iter().map(|e| summary(e)).collect();
+        let ids = found.matches.iter().map(|e| e.uuid).collect();
+        let preferred_entry_id = found.preferred_entry_id.map(wire_id);
+        (
+            matches,
+            preferred_entry_id,
+            PendingCreate::new(db, request.clone(), ids),
+        )
     });
-    let Ok((matches, pending)) = read else {
+    let Ok((matches, preferred_entry_id, pending)) = read else {
         return Response::Locked;
     };
     // A repeated request id replaces the earlier ceremony (the Swift dictionary semantics).
     if !svc.put_create(epoch, request_id, pending) {
         return Response::Locked;
     }
-    let ceremony = request.request();
     Response::PasskeyCreatePending {
         request_id,
         rp_id: request.rp_id().to_owned(),
@@ -110,6 +120,7 @@ pub(crate) fn handle_create(
             ceremony.rp_name.clone()
         },
         matches,
+        preferred_entry_id,
     }
 }
 
@@ -352,16 +363,17 @@ fn confirm_in_vault_verified(
 
     // Re-read now: another registration, a sync or the editor may have added the key while the
     // popup was open.
-    if excluded_credential_exists(db, rp_id, &request.request().exclude_credential_ids) {
+    let ceremony = request.request();
+    if excluded_credential_exists(db, rp_id, &ceremony.exclude_credential_ids) {
         return Err(Refusal::Excluded);
     }
 
-    // The target must be one the popup was offered AND one that is still a candidate now (not
-    // binned, not moved off the site, not switched to never-mode since). Without this a forged
-    // or stale id would attach a passkey to an unrelated entry.
+    // Require the offered ID and recompute live eligibility here. The target's account, URLs,
+    // match mode or group can change while the popup is open.
     if let Some(id) = target {
         let still_offered = pending.candidates.contains(&id)
-            && create_candidates(db, request.origin().as_str(), rp_id)
+            && create_candidates(db, request.origin().as_str(), rp_id, &ceremony.user_name)
+                .matches
                 .iter()
                 .any(|e| e.uuid == id);
         let entry = db.find_entry(id).filter(|_| still_offered);
@@ -374,16 +386,9 @@ fn confirm_in_vault_verified(
         if PasskeyRecord::has_private_key(entry) && !replace {
             return Err(Refusal::HasKey);
         }
-        // A passkey stored for another relying party (a sibling subdomain whose entry URL still
-        // matches the page) is never overwritten from this one, with or without consent.
-        let stored_rp = PasskeyRecord::relying_party(entry).is_some_and(|rp| !rp.is_empty());
-        if stored_rp && !stored_rp_is(entry, rp_id) {
-            return Err(Refusal::NotCandidate);
-        }
     }
 
     let outcome = perform_create(request, verified).map_err(|_| Refusal::Failed)?;
-    let ceremony = request.request();
     let record = PasskeyRecord {
         rp_id: rp_id.to_owned(),
         credential_id: outcome.credential_id.clone(),

@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 59 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 60 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P13), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG6) and the form fill fixes (FX1 to FX4) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG6) the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -319,14 +319,15 @@ change is done.
   (pinned by `capabilities_grant_no_fs_shell_or_clipboard_read`).
   A build manifest and per-window command ACLs grant each window only its UI commands.
 - **Shell.** Decisions are plain functions, the Tauri glue is thin: `shell.rs` (settings effects, close
-  and quit rules, login-item reconcile, `WindowOps`), `tray.rs` (menu model and ids), `hotkeys.rs`
+  and quit rules, login-item reconcile, `WindowOps`), `tray.rs` (icons and panel materials), `hotkeys.rs`
   (plan, `HotkeyRegistry` seam), `lifecycle.rs` (platform events into auto-lock, the quit flow,
-  the external-change watcher, `ShellEffects`, tray refresh) and `bridge.rs` (the browser bridge: pairing window and unlock-focus rules, start and quit, over the `BridgeEvents` seam; `commands/browser.rs` holds the `browser_*` commands) and `i18n.rs` (the shared catalogs, `{0}`
+  the external-change watcher, `ShellEffects`) and `bridge.rs` (the browser bridge: pairing window and unlock-focus rules, start and quit, over the `BridgeEvents` seam; `commands/browser.rs` holds the `browser_*` commands) and `i18n.rs` (the shared catalogs, `{0}`
   substitution, English fallback) and `navigation.rs` (a webview may navigate only to the app's own origin) and `app_icon.rs` (the light or dark app icon selected by `appIcon`, with System following the OS appearance: the Dock tile through `Platform::app_icon` on macOS, the window icons on Windows (the small one through Tauri, the big taskbar and Alt+Tab one through `mypass_platform::windows::TaskbarIcon`); Finder, Explorer and pinned shortcuts keep the light bundle icon); only `shell_runtime.rs` touches the runtime. Webviews hold
   `core:event:default`, so no Rust listener acts on a webview-emittable event: every trigger is
-  a Rust call (session observer, platform sink, menu, tray, window or run-event callback). Tray
-  icon and its native menu are built in Rust (no `core:tray`/`core:menu` permission). The left-click
-  tray panel follows the OS appearance and uses tray-only commands to resize and hide. Work for the main
+  a Rust call (session observer, platform sink, tray, window or run-event callback). The tray
+  icon is built in Rust. Left and right button releases on macOS and Windows toggle the same
+  panel for application actions. It follows the OS appearance and uses tray-only commands to
+  resize and hide. Work for the main
   thread is posted with `run_on_main_thread` and never awaited; callbacks that would lock hand the
   lock to the scheduler (`lock_via_scheduler`). The quit flow (first, when the main window reported a dirty
   editor through `app_set_editor_dirty`, the Quit / Cancel prompt `confirm_discard_edits`, where
@@ -466,6 +467,26 @@ change is done.
   proxy stays as it was, and the bridge gate answers passkey ceremonies with `locked`, so the page gets
   `NotAllowedError` "MyPass is locked". The paired status poll still reports whether the proxy is enabled,
   and the extension's app-managed passkey switch is unavailable until MyPass is unlocked.
+  - The extension worker owns passkey approval. Under the Task 6 targeting rule, it can show
+    the in-page sheet on the sole active, fully loaded tab in the last-focused window when
+    its top-frame HTTPS origin exactly matches the validated request origin. The proxy event
+    has no message sender. The `webNavigation` permission supplies the top-frame
+    `documentId` through `getFrame` and retires the binding on a new top-frame commit through
+    `onCommitted`. A content-script action supplies its own sender metadata only after delivery.
+    The isolated content script mounts the sheet in a closed shadow root under `<html>`.
+    It checks `isTrusted`, and the worker verifies the tab, frame, document, origin, request
+    and `sheetId` before accepting an action. The `sheetId` stays in the extension.
+    IntersectionObserver v2 tracks occlusion. Approve, save, replace and select require the
+    activated button to have reported continuous visibility without detected movement or resizing
+    of the button or sheet host for at least 500 ms, including for keyboard-generated clicks.
+    While any approval clock is running, each animation frame samples the host and every button
+    with a running clock. A geometry change beyond the one-CSS-pixel tolerance restarts that clock.
+    A sampling gap over 100 ms restarts all running clocks. Approval requires a recent sample,
+    and a click during a stall is refused and re-arms sampling. Entering and leaving a hidden tab
+    restart the clocks. Approval is unavailable while hidden.
+    Cancel, close and Escape remain available. Unsupported visibility tracking or a sheet that
+    never reports visible within 1.5 seconds returns approval to the toolbar popup while the
+    ceremony is still pending.
   - Stage 5 closed the missing per-ceremony UV/presence check and broad webview command access:
     per-window ACLs now restrict every command to its intended windows. Every macOS phase two
     verifies device-owner presence before taking the session lock. The
@@ -489,6 +510,16 @@ change is done.
     5. While the proxy is attached, hardware keys and other providers are unavailable to Chrome, also while MyPass
        is locked (the proxy stays attached and every request fails with "MyPass is locked"; only the toggle
        detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Passkeys work only on `https` sites.
+    6. The page owns the DOM and can hide or remove the sheet or otherwise deny service.
+       Occlusion depends on the browser's visibility heuristics. With the IntersectionObserver v2
+       delay of 100 ms, a click within about 100 ms plus one frame after the page covers the
+       sheet can still pass before the browser reports occlusion.
+       Movement between sampled frames can escape geometry sampling. Browser pinch zoom
+       scales the visual viewport without changing the layout rectangles from `getBoundingClientRect()`.
+       The macOS device presence prompt names only the validated rpId.
+       The sheet renders the candidate titles and user names inside the page's renderer process.
+       The closed shadow root keeps them from page scripts, but a compromised renderer can read them.
+       The page can also infer the number of candidates from the size of the sheet host.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release
   workflow signs but does not notarize (owner policy Q1); INSTALL.txt documents quarantine removal.

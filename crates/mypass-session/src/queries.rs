@@ -9,10 +9,11 @@
 
 use crate::dto::{
     timestamp_ms, AddressDto, AttachmentMeta, CardDto, Category, CategoryCount, CustomFieldDto,
-    EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto,
-    PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey,
-    SortOrder, TotpDto,
+    DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto,
+    GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag,
+    Sidebar, SignInDto, SortKey, SortOrder, TotpDto,
 };
+use crate::editing::revision_of;
 use crate::fields::{
     bin_id, is_history_group, parse_address_ids, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
     ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY,
@@ -21,6 +22,7 @@ use crate::fields::{
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
+use mypass_core::duplicates::{duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
 use mypass_core::passkey::{b64url, parse_created, PasskeyRecord};
@@ -89,6 +91,35 @@ fn walk_group<'a>(bin: Option<Uuid>, group: &'a Group, parent_in_bin: bool, out:
     for child in group.groups.iter().filter(|g| !is_history_group(g)) {
         walk_group(bin, child, in_bin, out);
     }
+}
+
+/// The entries duplicate queries and merges can consider, excluding Deleted and generator history.
+pub(crate) fn live_entries(db: &Database) -> impl Iterator<Item = &Entry> {
+    walk(db)
+        .items
+        .into_iter()
+        .filter(|item| !item.in_bin)
+        .map(|item| item.entry)
+}
+
+pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
+    duplicate_groups(live_entries(db))
+        .into_iter()
+        .map(|group| DuplicateGroupDto {
+            domain: group.domain,
+            members: group
+                .members
+                .into_iter()
+                .map(|entry| DuplicateMemberDto {
+                    id: entry.uuid.simple().to_string(),
+                    title: entry.title().to_owned(),
+                    has_password: has_password(entry),
+                    modified: timestamp_ms(entry.modified),
+                    revision: revision_of(entry),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Passwords that occur on at least two visible entries, as SHA-256 digests.
@@ -405,8 +436,6 @@ fn summary(item: &Item<'_>, audit: &Audit) -> EntrySummary {
         subtitle: subtitle(e),
         entry_type: e.entry_type().into(),
         favorite: e.is_favorite(),
-        has_username: e.field("UserName").is_some_and(|value| !value.is_empty()),
-        has_password: e.field("Password").is_some_and(|value| !value.is_empty()),
         has_totp: e.otp_source().is_some(),
         has_passkey: e.has_passkey(),
         attachment_count: count_u32(e.attachments.len()),
@@ -730,19 +759,6 @@ pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
         seconds_remaining: config.seconds_remaining(unix_secs),
         period: config.period,
     })
-}
-
-/// The most recently accessed visible entries, newest first, at most `limit`.
-pub fn recent_entries(db: &Database, limit: usize) -> Vec<EntrySummary> {
-    let walked = walk(db);
-    let audit = Audit::new(&walked.items);
-    let mut items: Vec<&Item<'_>> = walked.items.iter().filter(|i| !i.in_bin).collect();
-    items.sort_by_key(|i| std::cmp::Reverse(i.entry.accessed));
-    items
-        .into_iter()
-        .take(limit)
-        .map(|i| summary(i, &audit))
-        .collect()
 }
 
 // ---- tests ----
@@ -1081,7 +1097,6 @@ mod tests {
             order: SortOrder::Ascending,
         };
         assert!(list_entries(&s.db, &q, SearchScope::App).is_empty());
-        assert!(!ids(&recent_entries(&s.db, 50)).contains(&h));
         // Recognised by the marker as well, whatever the UUID.
         let mut db = fast_database("m");
         let root = db.root_id();
@@ -1880,56 +1895,6 @@ mod tests {
             .unwrap()
             .set_custom(crate::fields::GROUP_EMOJI, "\u{1F3E0}");
         assert_eq!(sidebar(&db).groups[0].emoji.as_deref(), Some("\u{1F3E0}"));
-    }
-
-    #[test]
-    fn recent_entries_report_copyable_credentials_independently_of_the_subtitle() {
-        let mut db = fast_database("r");
-        let root = db.root_id();
-        db.add_entry(
-            root,
-            login("password only", "", "synthetic", "https://example.com"),
-            NOW,
-        )
-        .unwrap();
-        db.add_entry(root, login("user only", "octo", "", ""), NOW)
-            .unwrap();
-        db.add_entry(root, entry("neither"), NOW).unwrap();
-        let recent = recent_entries(&db, 5);
-        let by_title = |title| recent.iter().find(|entry| entry.title == title).unwrap();
-
-        assert_eq!(by_title("password only").subtitle, "example.com");
-        assert!(!by_title("password only").has_username);
-        assert!(by_title("password only").has_password);
-        assert!(by_title("user only").has_username);
-        assert!(!by_title("user only").has_password);
-        assert!(!by_title("neither").has_username);
-        assert!(!by_title("neither").has_password);
-    }
-
-    #[test]
-    fn recent_entries_orders_by_access_and_limits_to_five() {
-        let mut db = fast_database("r");
-        let root = db.root_id();
-        let mut made = Vec::new();
-        for i in 0..7 {
-            let e = entry(&format!("e{i}"));
-            made.push(e.uuid);
-            db.add_entry(root, e, NOW).unwrap();
-        }
-        for (i, id) in made.iter().enumerate() {
-            db.find_entry_mut(*id).unwrap().accessed = Timestamp(1000 + i as i64);
-        }
-        let mut bin_entry = entry("binned");
-        bin_entry.accessed = Timestamp(99_999);
-        let bin_id = bin_entry.uuid;
-        db.add_entry(root, bin_entry, NOW).unwrap();
-        db.delete_entry(bin_id, NOW).unwrap();
-        db.find_entry_mut(bin_id).unwrap().accessed = Timestamp(99_999);
-        let recent = recent_entries(&db, 5);
-        assert_eq!(titles(&recent), ["e6", "e5", "e4", "e3", "e2"]);
-        assert_eq!(recent_entries(&db, 2).len(), 2);
-        assert!(recent_entries(&db, 0).is_empty());
     }
 
     #[test]

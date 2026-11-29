@@ -19,7 +19,7 @@ async function unlock(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("listbox");
 }
 
-/** What Rust does for the tray's "+" or the extension's request: records it, then nudges. */
+/** What Rust does for the extension's new-entry request: records it, then nudges. */
 async function requestNewEntry(fake: FakeBackend, entryType: EntryTypeDto): Promise<void> {
   fake.state.newEntryRequest = entryType;
   await fake.emit("newEntryEvent", null);
@@ -55,33 +55,6 @@ describe("main window event bridge", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("main_app_opens_editor_on_open_entry_event", async () => {
-    const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: true });
-    await waitFor(() => expect(navigation.presentation).toBe("edit"));
-    expect(navigation.editModel?.id).toBe("e-gitlab");
-    expect(navigation.selectedId).toBe("e-gitlab");
-    expect(calls(fake, "entryEditModel")[0]?.args).toEqual({ id: "e-gitlab" });
-  });
-
-  it("open_entry_event_without_edit_only_selects", async () => {
-    const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: false });
-    await waitFor(() => expect(navigation.selectedId).toBe("e-gitlab"));
-    expect(navigation.presentation).toBe("browse");
-    expect(calls(fake, "entryEditModel")).toHaveLength(0);
-  });
-
-  it("open_entry_event_without_edit_leaves_the_selection_alone_while_an_editor_is_open", async () => {
-    const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-github", edit: true });
-    await waitFor(() => expect(navigation.presentation).toBe("edit"));
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: false });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(navigation.selectedId).toBe("e-github");
-    expect(navigation.editModel?.id).toBe("e-github");
-  });
-
   it("new_entry_event_opens_the_editor_for_a_new_login", async () => {
     const { fake } = await mainApp();
     await requestNewEntry(fake, "login");
@@ -97,44 +70,6 @@ describe("main window event bridge", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(navigation.presentation).toBe("browse");
     expect(calls(fake, "entryNewModel")).toHaveLength(0);
-  });
-
-  it("open_entry_event_while_locked_opens_nothing", async () => {
-    const { fake } = await mainApp("locked");
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: true });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(navigation.presentation).toBe("browse");
-    expect(navigation.selectedId).toBeNull();
-    expect(calls(fake, "entryEditModel")).toHaveLength(0);
-    expect(screen.getByTestId("unlock-screen")).toBeTruthy();
-  });
-
-  it("open_entry_event_over_a_dirty_editor_asks_before_replacing_it", async () => {
-    const user = userEvent.setup();
-    const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-github", edit: true });
-    await waitFor(() => expect(navigation.editModel?.id).toBe("e-github"));
-    const title = await screen.findByRole("textbox", { name: "Title" });
-    await user.type(title, " changed");
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: true });
-    const dialog = await screen.findByRole("dialog", { name: "Discard changes?" });
-    expect(navigation.editModel?.id).toBe("e-github");
-    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
-    expect(navigation.editModel?.id).toBe("e-github");
-    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toContain("changed");
-  });
-
-  it("discarding_for_an_open_entry_event_opens_that_entry_and_selects_it", async () => {
-    const user = userEvent.setup();
-    const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-github", edit: true });
-    await waitFor(() => expect(navigation.editModel?.id).toBe("e-github"));
-    await user.type(await screen.findByRole("textbox", { name: "Title" }), " changed");
-    await fake.emit("openEntryEvent", { id: "e-gitlab", edit: true });
-    const dialog = await screen.findByRole("dialog", { name: "Discard changes?" });
-    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
-    await waitFor(() => expect(navigation.editModel?.id).toBe("e-gitlab"));
-    expect(navigation.selectedId).toBe("e-gitlab");
   });
 
   it.each(["address", "files"] as const)("new_entry_event_opens_a_new_%s_editor_like_the_toolbar", async (entryType) => {
@@ -157,7 +92,8 @@ describe("main window event bridge", () => {
   it("new_entry_event_over_a_dirty_editor_asks_before_replacing_it", async () => {
     const user = userEvent.setup();
     const { fake } = await mainApp();
-    await fake.emit("openEntryEvent", { id: "e-github", edit: true });
+    await user.click(await screen.findByRole("option", { name: /GitHub/ }));
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
     await waitFor(() => expect(navigation.editModel?.id).toBe("e-github"));
     await user.type(await screen.findByRole("textbox", { name: "Title" }), " changed");
     await requestNewEntry(fake, "address");

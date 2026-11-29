@@ -20,7 +20,7 @@
   import Shell from "../screens/Shell.svelte";
   import Unlock from "../screens/Unlock.svelte";
 
-  // The backend's events (clipboard cleared, open entry, hotkey conflicts) as UI.
+  // The backend's events (clipboard cleared, new entry, hotkey conflicts) as UI.
   onMount(() => startEventBridge());
 
   // The CSV import dialog belongs to one unlocked stretch; it closes itself on a lock.

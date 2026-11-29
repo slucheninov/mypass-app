@@ -11,6 +11,7 @@
   import { lockGuard } from "../lib/lock-guard";
   import { entries } from "../lib/stores/entries.svelte";
   import { navigation } from "../lib/stores/navigation.svelte";
+  import { session } from "../lib/stores/session.svelte";
   import { webUrl } from "../lib/web-url";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Avatar from "../lib/ui/Avatar.svelte";
@@ -23,6 +24,7 @@
   import Menu from "../lib/ui/Menu.svelte";
   import Modal from "../lib/ui/Modal.svelte";
   import GroupPicker from "./GroupPicker.svelte";
+  import PossibleDuplicates from "./PossibleDuplicates.svelte";
 
   const uid = $props.id();
   const countId = `entry-count-${uid}`;
@@ -32,6 +34,7 @@
   const query = $derived(entries.query);
   const searching = $derived(query.search !== "");
   const inDeletedScope = $derived(query.scope.kind === "category" && query.scope.category === "deleted");
+  const inSecurityScope = $derived(navigation.scope.kind === "category" && navigation.scope.category === "security");
   const selectedId = $derived(navigation.selectedId);
 
   let listbox: HTMLElement | undefined = $state();
@@ -397,6 +400,12 @@
       {#snippet trigger()}<Icon name="sort" />{/snippet}
     </Menu>
   </header>
+
+  {#if inSecurityScope}
+    {#key session.lockEpoch}
+      <PossibleDuplicates />
+    {/key}
+  {/if}
 
   {#if items.length === 0}
     {#if entries.loaded}

@@ -9,8 +9,8 @@ use super::{blocking, ensure_unlocked};
 use crate::files::FileGrants;
 use crate::state::{AppState, ShellState};
 use mypass_session::dto::{
-    EntryDetailDto, EntryEditModel, EntryQuery, EntrySummary, EntryTypeDto, FieldRef, HistoryItem,
-    PasskeyDetails, SecretText, TotpDto,
+    DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary,
+    EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText, TotpDto,
 };
 use mypass_session::ApiError;
 use tauri::State;
@@ -26,23 +26,20 @@ pub fn entry_list(
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_recent(state: State<'_, AppState>, limit: u32) -> Result<Vec<EntrySummary>, ApiError> {
-    state.0.entry_recent(limit)
+pub fn entry_duplicates(state: State<'_, AppState>) -> Result<DuplicateListDto, ApiError> {
+    state.0.entry_duplicates()
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_get(
-    state: State<'_, AppState>,
-    webview: tauri::Webview,
-    id: String,
-) -> Result<EntryDetailDto, ApiError> {
-    let detail = state.0.entry_get(&id)?;
-    // The tray panel never sees the recycle bin (`tray::tray_access`), here from the same read.
-    if detail.in_recycle_bin && webview.label() == crate::tray::PANEL_WINDOW {
-        return Err(super::tray::not_found());
-    }
-    Ok(detail)
+pub fn entry_merge(state: State<'_, AppState>, request: EntryMergeRequest) -> Result<(), ApiError> {
+    state.0.entry_merge(request)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn entry_get(state: State<'_, AppState>, id: String) -> Result<EntryDetailDto, ApiError> {
+    state.0.entry_get(&id)
 }
 
 /// The passkey with its credential id, after the user's explicit click on the Passkey row;
@@ -58,12 +55,7 @@ pub fn entry_passkey_details(
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_totp(
-    state: State<'_, AppState>,
-    webview: tauri::Webview,
-    id: String,
-) -> Result<TotpDto, ApiError> {
-    super::tray::tray_access(&state.0, webview.label(), &id, Some(&FieldRef::Totp))?;
+pub fn entry_totp(state: State<'_, AppState>, id: String) -> Result<TotpDto, ApiError> {
     state.0.entry_totp(&id)
 }
 
@@ -72,23 +64,15 @@ pub fn entry_totp(
 #[specta::specta]
 pub fn entry_reveal(
     state: State<'_, AppState>,
-    webview: tauri::Webview,
     id: String,
     field: FieldRef,
 ) -> Result<SecretText, ApiError> {
-    super::tray::tray_access(&state.0, webview.label(), &id, Some(&field))?;
     state.0.entry_reveal(&id, field)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_copy(
-    state: State<'_, AppState>,
-    webview: tauri::Webview,
-    id: String,
-    field: FieldRef,
-) -> Result<(), ApiError> {
-    super::tray::tray_access(&state.0, webview.label(), &id, Some(&field))?;
+pub fn entry_copy(state: State<'_, AppState>, id: String, field: FieldRef) -> Result<(), ApiError> {
     state.0.entry_copy(&id, field)
 }
 
@@ -201,12 +185,6 @@ pub fn entry_move(
     group_id: String,
 ) -> Result<(), ApiError> {
     state.0.entry_move(&id, &group_id)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub fn entry_touch(state: State<'_, AppState>, id: String) -> Result<(), ApiError> {
-    state.0.entry_touch(&id)
 }
 
 /// Reveal command: one plain value of an earlier version of the entry, after the user's explicit

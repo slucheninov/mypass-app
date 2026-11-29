@@ -1267,9 +1267,17 @@ impl VaultSession {
 
     /// Read access to the unlocked database. Works while quitting.
     pub fn with_db<R>(&self, f: impl FnOnce(&Database) -> R) -> Result<R, SessionError> {
+        self.with_db_and_incarnation(|db, _| f(db))
+    }
+
+    /// Read the vault and its session incarnation under one acquisition of the lock.
+    pub(crate) fn with_db_and_incarnation<R>(
+        &self,
+        f: impl FnOnce(&Database, u64) -> R,
+    ) -> Result<R, SessionError> {
         let inner = lock(&self.0.inner);
         match &inner.db {
-            Some(db) => Ok(f(db)),
+            Some(db) => Ok(f(db, inner.incarnation)),
             None => Err(inner.not_unlocked()),
         }
     }
@@ -1309,12 +1317,12 @@ impl VaultSession {
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
-            if incarnation.is_some_and(|i| i != inner.incarnation) {
-                return Ok(None);
-            }
             let Some(db) = &inner.db else {
                 return Err(inner.not_unlocked());
             };
+            if incarnation.is_some_and(|i| i != inner.incarnation) {
+                return Ok(None);
+            }
             let mut draft = db.clone();
             let (r, changed) = f(&mut draft, now)?;
             if !changed {
@@ -1442,8 +1450,8 @@ impl VaultSession {
     }
 
     /// [`VaultSession::mutate_tracked`] that runs only while the session still holds the vault
-    /// of `incarnation`; `Ok(None)` (nothing changed) otherwise. The check and the edit happen
-    /// under one acquisition of the session lock.
+    /// of `incarnation`; `Ok(None)` for a different unlocked vault. The state and incarnation
+    /// checks and the edit happen under one acquisition of the session lock.
     pub(crate) fn mutate_if_incarnation<R>(
         &self,
         incarnation: u64,

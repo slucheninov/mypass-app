@@ -151,8 +151,6 @@ export function makeEntry(spec: EntrySpec): FixtureEntry {
       subtitle: spec.subtitle ?? "",
       entryType,
       favorite,
-      hasUsername: username !== "",
-      hasPassword: password !== "",
       hasTotp: spec.hasTotp ?? false,
       // Like the one predicate: a damaged passkey (`usable: false`) carries no badge.
       hasPasskey: (spec.hasPasskey ?? false) || spec.passkey?.usable === true,
