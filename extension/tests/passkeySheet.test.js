@@ -13,7 +13,7 @@ const ceremony = {
   originUrl: 'https://login.example.com',
   rpId: 'example.com',
   matches: [preferred],
-  deadlineMs: 1000
+  deadlineMs: 3000
 };
 
 function event(type, fields = {}) {
@@ -27,7 +27,7 @@ function event(type, fields = {}) {
   };
 }
 
-function harness() {
+function harness({ visibility = true, supported = true, tracksVisibility = true } = {}) {
   const document = parseHtml('<html><body><button id="prior">Prior</button><button id="outside">Outside</button></body></html>');
   const createElement = document.createElement.bind(document);
   const prior = document.getElementById('prior');
@@ -63,7 +63,28 @@ function harness() {
   const timers = new Map();
   let nextTimer = 0;
   let time = 0;
+  const observers = [];
+  class FakeObserver {
+    constructor(callback, options) {
+      this.callback = callback;
+      this.options = options;
+      this.trackVisibility = tracksVisibility && options.trackVisibility;
+      this.targets = new Set();
+      this.queued = [];
+      observers.push(this);
+    }
+    observe(target) {
+      this.targets.add(target);
+      this.queued.push({ target, isVisible: visibility });
+    }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+    takeRecords() { return this.queued.splice(0); }
+  }
+  if (supported) document.defaultView.IntersectionObserverEntry = class { get isVisible() { return true; } };
   Object.assign(document.defaultView, {
+    IntersectionObserver: FakeObserver,
+    performance: { now: () => time },
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
     CSSStyleSheet: class { replaceSync() {} },
@@ -94,6 +115,7 @@ function harness() {
     get shadow() { return shadow; },
     get close() { return shadow.querySelector(`button[aria-label="${t('cancel')}"]`); },
     elapsed(ms, runTimers = true) {
+      for (const observer of observers) observer.callback(observer.takeRecords());
       time += ms;
       if (!runTimers) return;
       for (const [id, timer] of timers) {
@@ -101,6 +123,14 @@ function harness() {
         timers.delete(id);
         timer.fn();
       }
+    },
+    observers,
+    visibility(target, isVisible, queued = false) {
+      const observer = observers.find((item) => item.targets.has(target));
+      assert.ok(observer, 'the element is observed');
+      const entry = { target, isVisible };
+      if (queued) observer.queued.push(entry);
+      else observer.callback([entry]);
     },
     blurWindow() { focused = false; },
     get pendingTimers() { return timers.size; },
@@ -144,7 +174,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
 
   const approve = single.button('approve');
   click(approve);
-  single.elapsed(399);
+  single.elapsed(499);
   click(approve);
   assert.deepEqual(single.sent, [], 'trusted clicks during the guard cannot approve');
   single.elapsed(1);
@@ -174,7 +204,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.ok(!picker.shadow.querySelectorAll('button').some((node) => node.textContent === t('passkeySaveAsNewEntry')));
   click(picker.button(other.title, true));
   assert.deepEqual(picker.sent, [], 'a get picker row also approves and needs the guard');
-  picker.elapsed(400);
+  picker.elapsed(500);
   click(picker.button(other.title, true));
   expectAction(picker, 'passkeyGetApprove', { entryId: other.id });
 
@@ -184,7 +214,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.ok(save.shadow.textContent.includes(preferred.username));
   click(save.button('save'));
   assert.deepEqual(save.sent, []);
-  save.elapsed(400);
+  save.elapsed(500);
   click(save.button('save'));
   expectAction(save, 'passkeyCreateConfirm', { entryId: preferred.id, replace: false });
 
@@ -193,11 +223,14 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   const staleSave = replace.button('save');
   click(replace.button('chooseEntry'), false);
   assert.equal(replace.button('save'), staleSave);
+  replace.elapsed(500);
   click(replace.button('chooseEntry'));
   click(staleSave);
   click(replace.button('back'));
   assert.ok(replace.button('save'));
+  replace.elapsed(500);
   click(replace.button('chooseEntry'));
+  replace.elapsed(500);
   click(replace.button(other.title, true));
   assert.deepEqual(replace.sent, [], 'choosing a replacement target does not submit consent');
   assert.ok(replace.shadow.textContent.includes(t('passkeyReplaceHelper')));
@@ -205,17 +238,18 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.deepEqual(replace.sent, []);
   click(replace.button('replace'));
   assert.deepEqual(replace.sent, []);
-  replace.elapsed(400);
+  replace.elapsed(500);
   click(replace.button('replace'));
   expectAction(replace, 'passkeyCreateConfirm', { entryId: other.id, replace: true });
 
   const explicitNew = harness();
   assert.equal(explicitNew.controller.show({ ...create, preferredEntryId: other.id }), true);
   assert.ok(explicitNew.button('replace'));
+  explicitNew.elapsed(500);
   click(explicitNew.button('chooseEntry'));
   click(explicitNew.button('back'));
   assert.ok(explicitNew.button('replace'));
-  explicitNew.elapsed(400);
+  explicitNew.elapsed(500);
   click(explicitNew.button('passkeySaveAsNewEntry'));
   expectAction(explicitNew, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
@@ -223,13 +257,13 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.equal(createPicker.controller.show({ ...create, preferredEntryId: undefined }), true);
   assert.equal(createPicker.shadow.querySelector('h2').textContent, t('chooseEntry'));
   assert.ok(!createPicker.shadow.querySelectorAll('button').some((node) => node.textContent === t('back')));
-  createPicker.elapsed(400);
+  createPicker.elapsed(500);
   click(createPicker.button('passkeySaveAsNewEntry'));
   expectAction(createPicker, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
   const noMatches = harness();
   assert.equal(noMatches.controller.show({ ...create, matches: [] }), true);
-  noMatches.elapsed(400);
+  noMatches.elapsed(500);
   click(noMatches.button('save'));
   expectAction(noMatches, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
@@ -264,7 +298,7 @@ test('sheet_teardown_is_ceremony_scoped', () => {
   h.elapsed(500);
   assert.equal(h.controller.show(second), true);
   assert.equal(firstHost.isConnected, false);
-  assert.equal(h.pendingTimers, 1);
+  assert.equal(h.pendingTimers, 2);
   h.controller.dismiss(ceremony);
   h.controller.dismiss({ requestId: second.requestId, sheetId: ceremony.sheetId });
   h.controller.dismiss({ requestId: ceremony.requestId, sheetId: second.sheetId });
@@ -319,4 +353,75 @@ test('sheet_teardown_is_ceremony_scoped', () => {
   blurred.blurWindow();
   blurred.controller.dismiss(ceremony);
   assert.notEqual(blurred.document.activeElement, blurred.prior);
+});
+
+test('visibility must be continuous on the activated button and queued occlusion wins', () => {
+  const h = harness({ visibility: false });
+  assert.equal(h.controller.show(ceremony), true);
+  assert.deepEqual(h.observers[0].options, { trackVisibility: true, delay: 100 });
+  const approve = h.button('approve');
+  const panel = h.shadow.querySelector('section');
+  h.elapsed(600);
+  h.visibility(panel, true);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'a covered button cannot approve even after the initial guard');
+
+  h.visibility(approve, true);
+  h.elapsed(499);
+  approve.focus();
+  approve.dispatchEvent(event('click', { detail: 0 }));
+  assert.deepEqual(h.sent, [], 'keyboard-generated clicks have the same guard');
+  h.visibility(approve, false, true);
+  h.elapsed(1);
+  h.visibility(approve, true);
+  h.elapsed(499);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'occlusion restarted the 500 ms clock');
+  h.elapsed(1);
+  h.visibility(approve, false, true);
+  click(approve);
+  assert.deepEqual(h.sent, [], 'a queued occlusion invalidates a trusted click');
+
+  h.visibility(approve, true);
+  h.elapsed(500);
+  approve.dispatchEvent(event('click', { detail: 0 }));
+  expectAction(h, 'passkeyGetApprove', { entryId: preferred.id });
+  assert.equal(h.observers[0].targets.size, 0, 'closing disarms visibility tracking');
+});
+
+test('unsupported visibility declines show and a covered sheet requests fallback on deadline', () => {
+  for (const options of [{ supported: false }, { tracksVisibility: false }]) {
+    const h = harness(options);
+    assert.equal(h.controller.show(ceremony), false, 'a negative show ACK requests worker fallback');
+    assert.equal(h.host?.isConnected ?? false, false);
+    assert.deepEqual(h.sent, []);
+  }
+
+  const h = harness({ visibility: false });
+  assert.equal(h.controller.show(ceremony), true);
+  h.elapsed(1499);
+  assert.deepEqual(h.sent, []);
+  h.elapsed(1);
+  expectAction(h, 'passkeySheetUnavailable');
+
+  const removed = harness({ visibility: false });
+  assert.equal(removed.controller.show(ceremony), true);
+  removed.host.remove();
+  removed.elapsed(1500);
+  expectAction(removed, 'passkeySheetUnavailable');
+
+  const cancel = harness({ visibility: false });
+  assert.equal(cancel.controller.show(ceremony), true);
+  click(cancel.button('cancel'));
+  cancel.elapsed(1500);
+  expectAction(cancel, 'passkeyCancelUI');
+});
+
+test('a covered create picker row cannot select a replacement target', () => {
+  const h = harness({ visibility: false });
+  assert.equal(h.controller.show({ ...ceremony, kind: 'create', matches: [preferred, other] }), true);
+  h.elapsed(600);
+  click(h.button(other.title, true));
+  assert.equal(h.shadow.querySelector('h2').textContent, t('chooseEntry'));
+  assert.deepEqual(h.sent, []);
 });

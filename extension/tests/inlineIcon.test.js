@@ -789,7 +789,7 @@ console.log('inlineIcon.test.js: shadow host separation OK');
 const { buildPanelContent } = require('../content.js');
 const { letterFromTitle, colorForTitle } = require('../shared/entry-visuals.js');
 
-test('six_inline_matches_keep_the_first_and_scroll_to_the_last', () => {
+test('six_inline_matches_render_in_order_inside_a_scrollable_panel', () => {
   const expectedIds = ['hikvision', 'login-2', 'login-3', 'login-4', 'login-5', 'login-6'];
   const entries = expectedIds.map((id, index) => ({
     id,
@@ -810,7 +810,7 @@ test('six_inline_matches_keep_the_first_and_scroll_to_the_last', () => {
   }
   assert.deepEqual(renderedEntryIds('otp', { showLogins: true }), ['login-2', 'login-4', 'login-6']);
   assert.deepEqual(renderedEntryIds('password', { showLogins: false }), []);
-  // The fixture checks actual scroll position in Chromium. Node pins the scrollable surface.
+  // RUN.md FX5 exercises physical scroll reachability with the fixture in Chromium.
   assert.match(PANEL_HOST_STYLE, /\.panel\{[^}]*overflow-y:auto/);
 });
 
@@ -826,6 +826,8 @@ test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
   assert.equal(svg.getAttribute('height'), '18');
   assert.equal(track.getAttribute('r'), '8');
   assert.equal(track.getAttribute('fill'), 'none');
+  assert.match(PANEL_HOST_STYLE.split('@media (prefers-color-scheme: dark)')[0], /\.ring-track\{stroke:#d2d2d7;\}/);
+  assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\{[\s\S]*\.ring-track\{stroke:#555558;\}/);
   assert.equal(track.getAttribute('stroke-width'), '2');
   assert.equal(track.getAttribute('stroke-dasharray'), null);
   assert.equal(track.style.strokeDashoffset, undefined);
@@ -1069,9 +1071,10 @@ assert.deepStrictEqual(
 
 console.log('inlineIcon.test.js: fill targeting OK');
 
-const { createInlineFillIntent, snapshotInlineControl, setNativeValue } = require('../content.js');
+const { createInlineFillIntent, snapshotInlineControl, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
 
-test('hover_does_not_move_focus_or_request_autofill', () => {
+// Event-listener contract for the icon builder. The fake DOM does not simulate native focus.
+test('icon_hover_does_not_request_a_panel', () => {
   const clickedPassword = fakeInput({ type: 'password' });
   const doc = { ...fakeDocument, activeElement: clickedPassword };
   const requests = [];
@@ -1080,10 +1083,7 @@ test('hover_does_not_move_focus_or_request_autofill', () => {
     control.dispatch('pointerover', { isTrusted: true });
     control.dispatch('mouseenter', { isTrusted: true });
   }
-  const activeAfterHover = doc.activeElement;
-  const fillRequestsAfterHover = requests.length;
-  assert.equal(activeAfterHover, clickedPassword);
-  assert.equal(fillRequestsAfterHover, 0);
+  assert.deepEqual(requests, []);
   button.dispatch('click', { isTrusted: true });
   assert.deepStrictEqual(requests, ['open-picker']);
 });
@@ -1177,6 +1177,14 @@ test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replace
   }
 });
 
+test('inline_reply_accepts_query_and_fragment_changes_in_the_same_document', () => {
+  const scene = passwordStep();
+  const { select, reply, requested } = attemptInlineFill(scene);
+  select(true);
+  reply(requested[0].inlineRequestId, passwordPage + '?step=2#password');
+  assert.deepEqual(scene.writes, ['password']);
+});
+
 test('inline_reply_rejects_ambiguous_unsafe_or_navigated_targets', () => {
   for (const variant of ['ambiguous', 'wrong-form', 'hidden', 'retyped', 'new-password']) {
     const scene = passwordStep();
@@ -1217,19 +1225,22 @@ test('inline_selection_requires_trust_and_popup_fill_remains_independent', () =>
   assert.deepStrictEqual(scene.writes, ['decoy', 'password'], 'the popup did not consume the inline selection');
 });
 
-test('inline_icon_only_suppresses_primary_trusted_pointer_focus', () => {
+test('inline_icon_and_generate_only_suppress_primary_trusted_pointer_focus', () => {
   const { button } = buildIconHost(fakeDocument);
+  const generate = buildGeneratePasswordRow(fakeDocument, () => {});
   for (const [isTrusted, isPrimary, mouseButton, expected] of [
     [true, true, 0, true],
     [false, true, 0, false],
     [true, false, 0, false],
     [true, true, 1, false],
   ]) {
-    let prevented = false;
-    button.dispatch('pointerdown', {
-      isTrusted, isPrimary, button: mouseButton, preventDefault() { prevented = true; },
-    });
-    assert.equal(prevented, expected);
+    for (const control of [button, generate]) {
+      let prevented = false;
+      control.dispatch('pointerdown', {
+        isTrusted, isPrimary, button: mouseButton, preventDefault() { prevented = true; },
+      });
+      assert.equal(prevented, expected, control.getAttribute('class'));
+    }
   }
 });
 

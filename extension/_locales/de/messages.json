@@ -468,6 +468,9 @@
   "passkeyWaitingBrowser": {
     "message": "Warte, bis der Browser fertig ist. Lass die Website geöffnet."
   },
+  "passkeyOpeningConfirmation": {
+    "message": "Bestätigung wird geöffnet"
+  },
   "passkeyWaitingMyPass": {
     "message": "Warte auf MyPass. Du wirst um Bestätigung gebeten, bevor ein Passkey gesichert oder verwendet wird."
   },

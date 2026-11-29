@@ -216,6 +216,16 @@
       ? input : null;
   }
 
+  function sameInlinePage(firstUrl, secondUrl) {
+    try {
+      const first = new URL(firstUrl);
+      const second = new URL(secondUrl);
+      return first.origin === second.origin && first.pathname === second.pathname;
+    } catch {
+      return false;
+    }
+  }
+
   function createInlineFillIntent() {
     const ttlMs = 5000;
     let nextId = 0;
@@ -234,7 +244,8 @@
         if (!pending || pending.requestId !== message.inlineRequestId) return null;
         const { target, url, at } = pending;
         pending = null;
-        if (url !== pageUrl || url !== message.url || now - at > ttlMs || target.document !== root) return null;
+        if (now - at > ttlMs || target.document !== root
+          || !sameInlinePage(url, pageUrl) || !sameInlinePage(url, message.url)) return null;
         const input = target.kind === 'password'
           ? resolveReplacementPasswordTarget(target, root)
           : isCurrentInlineControl(target.input, target, root) ? target.input : null;
@@ -1411,6 +1422,7 @@
     row.setAttribute('type', 'button');
     row.setAttribute('class', 'row generate-password-row');
     row.textContent = i18n.t('generatePassword');
+    row.addEventListener('pointerdown', preserveFieldFocus);
     row.addEventListener('click', onClick);
     return row;
   }
@@ -2060,8 +2072,9 @@
         const { requestId, sheetId } = message;
         if (message.type === 'passkeySheetDismiss') {
           passkeySheet.dismiss({ requestId, sheetId });
-        } else if (message.originUrl === location.origin && passkeySheet.show(message)) {
-          sendResponse({ type: 'passkeySheetShown', requestId, sheetId });
+        } else if (message.originUrl === location.origin) {
+          const type = passkeySheet.show(message) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
+          sendResponse({ type, requestId, sheetId });
         }
         return;
       }

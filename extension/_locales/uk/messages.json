@@ -468,6 +468,9 @@
   "passkeyWaitingBrowser": {
     "message": "Очікуємо, поки браузер завершить. Не закривайте вебсайт."
   },
+  "passkeyOpeningConfirmation": {
+    "message": "Відкриваємо підтвердження"
+  },
   "passkeyWaitingMyPass": {
     "message": "Очікуємо MyPass. Перш ніж ключ доступу буде збережено або використано, вас попросять підтвердити дію."
   },

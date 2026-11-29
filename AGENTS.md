@@ -467,6 +467,20 @@ change is done.
   proxy stays as it was, and the bridge gate answers passkey ceremonies with `locked`, so the page gets
   `NotAllowedError` "MyPass is locked". The paired status poll still reports whether the proxy is enabled,
   and the extension's app-managed passkey switch is unavailable until MyPass is unlocked.
+  - The extension worker owns passkey approval. Under the Task 6 targeting rule, it can show
+    the in-page sheet on the sole active, fully loaded tab in the last-focused window when
+    its top-frame HTTPS origin exactly matches the validated request origin. The proxy event
+    has no message sender. The `webNavigation` permission supplies the top-frame
+    `documentId` through `getFrame` and retires the binding on a new top-frame commit through
+    `onCommitted`. A content-script action supplies its own sender metadata only after delivery.
+    The isolated content script mounts the sheet in a closed shadow root under `<html>`.
+    It checks `isTrusted`, and the worker verifies the tab, frame, document, origin, request
+    and `sheetId` before accepting an action. The `sheetId` stays in the extension.
+    IntersectionObserver v2 tracks occlusion. Approve, save, replace and select require the
+    activated button to have reported continuous visibility for at least 500 ms, including
+    for keyboard-generated clicks. Cancel, close and Escape remain available. Unsupported
+    visibility tracking or a sheet that never reports visible within 1.5 seconds returns
+    approval to the toolbar popup while the ceremony is still pending.
   - Stage 5 closed the missing per-ceremony UV/presence check and broad webview command access:
     per-window ACLs now restrict every command to its intended windows. Every macOS phase two
     verifies device-owner presence before taking the session lock. The
@@ -490,6 +504,9 @@ change is done.
     5. While the proxy is attached, hardware keys and other providers are unavailable to Chrome, also while MyPass
        is locked (the proxy stays attached and every request fails with "MyPass is locked"; only the toggle
        detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Passkeys work only on `https` sites.
+    6. The page owns the DOM and can hide or remove the sheet or otherwise deny service.
+       Occlusion depends on the browser's visibility heuristics and asynchronous sampling.
+       The macOS device presence prompt names only the validated rpId.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release
   workflow signs but does not notarize (owner policy Q1); INSTALL.txt documents quarantine removal.

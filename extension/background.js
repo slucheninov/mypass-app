@@ -67,6 +67,7 @@ function passkeyPresenceDeadlineFits(pending, now = Date.now()) {
     && now - pending.startedAt <= 100000;
 }
 const PASSKEY_WATCHDOG_ALARM = "passkeyCeremonyWatchdog";
+const PASSKEY_WATCHDOG_MAX_DEFERRALS = 3;
 const PASSKEY_REFRESH_ALARM = "passkeyProxyRefresh";
 let proxyRefresh = null;
 // Last boolean unlock reading in this worker. null means none yet, so the
@@ -88,7 +89,7 @@ function withProxyOperation(operation) {
 }
 const dispatchingPasskeys = new Set();
 const cancelledPasskeys = new Set();
-const settlingPasskeys = new Set();
+const settlingPasskeys = new Map();
 const PENDING_KEY = "pendingPasskeyCeremony";
 const PASSKEY_FAILURE_KEY = "lastPasskeyFailure";
 const PASSKEY_ENABLED_KEY = "passkeyProxyEnabled";
@@ -977,13 +978,15 @@ async function completePasskeyRequest(kind, details, expectedPhase) {
     const { sheet, ...rest } = pending;
     const completionAttempt = (pending.completionAttempt ?? 0) + 1;
     await writePending({ ...rest, phase: "completing", terminal: "settling", completionAttempt });
-    settlingPasskeys.add(requestId);
-    return { ...pending, completionAttempt };
+    const settlement = { watchdogDeferrals: 0 };
+    settlingPasskeys.set(requestId, settlement);
+    return { ...pending, completionAttempt, settlement };
   });
   if (expectedPhase !== undefined && !reservation) return { error: passkeyRequestEnded() };
   dismissPasskeySheet(reservation);
   const ownsCompletion = (pending) => samePasskeyRequest(pending, kind, requestId)
-    && pending.terminal === "settling" && pending.completionAttempt === reservation?.completionAttempt;
+    && pending.terminal === "settling" && pending.completionAttempt === reservation?.completionAttempt
+    && settlingPasskeys.get(requestId) === reservation.settlement;
   const complete = kind === "create"
     ? (value) => chrome.webAuthenticationProxy.completeCreateRequest(value)
     : (value) => chrome.webAuthenticationProxy.completeGetRequest(value);
@@ -997,50 +1000,55 @@ async function completePasskeyRequest(kind, details, expectedPhase) {
     console.warn(`MyPass: passkey ${kind} completed with error — ${details.error.name}: ${details.error.message}`);
   }
   try {
-    await complete(details);
-    acknowledged = true;
-  } catch (_) {
-    completionError = {
-      name: "OperationError",
-      message: i18n.t(kind === "create" ? "passkeyFailureNoticeCreate" : "passkeyFailureNoticeGet")
-    };
-    const canRetry = await withPasskeyState(async () => {
-      const pending = await readPending();
-      // Chrome can reject an old completion after canceling its request and
-      // delivering the next ceremony. A stale failure must not cover that UI or
-      // reappear after a cancellation; publish only while we still own the slot.
+    try {
+      await complete(details);
+      acknowledged = true;
+    } catch (_) {
+      completionError = {
+        name: "OperationError",
+        message: i18n.t(kind === "create" ? "passkeyFailureNoticeCreate" : "passkeyFailureNoticeGet")
+      };
+      const canRetry = await withPasskeyState(async () => {
+        const pending = await readPending();
+        // A stale Chrome rejection must not publish a failure for the next ceremony.
+        if (!reservation) return true;
+        if (!ownsCompletion(pending)) return false;
+        await new Promise((resolve) => chrome.storage.session.set({
+          [PASSKEY_FAILURE_KEY]: { requestId, kind, error: completionError }
+        }, () => {
+          void chrome.runtime.lastError;
+          resolve();
+        })).catch(() => {}); // A failed UI notice must not prevent browser settlement.
+        return true;
+      });
+      try {
+        // A DOMException completion can settle the request without parsing credential JSON.
+        if (canRetry) {
+          await complete({ requestId, error: completionError });
+          acknowledged = true;
+        }
+      } catch (_) {
+        // Keep the watchdog if Chrome rejected the retry.
+      }
+    }
+    const stillOwned = await withPasskeyState(async () => {
       if (!reservation) return true;
-      if (!ownsCompletion(pending)) return false;
-      await new Promise((resolve) => chrome.storage.session.set({
-        [PASSKEY_FAILURE_KEY]: { requestId: details.requestId, kind, error: completionError }
-      }, resolve));
+      if (!ownsCompletion(await readPending())) return false;
+      if (acknowledged) await clearPasskeyReservation(requestId);
       return true;
     });
-    try {
-      // A DOMException completion needs no credential JSON parsing and explicitly
-      // rejects navigator.credentials.create/get instead of leaving it spinning.
-      if (canRetry) {
-        await complete({ requestId, error: completionError });
-        acknowledged = true;
-      }
-    } catch (_) {
-      // Chrome may have canceled the request, or the proxy may be unavailable.
-      // Keep our watchdog if it is still pending; never claim browser success.
+    const error = completionError || (!stillOwned && passkeyRequestEnded());
+    return error ? { error } : {};
+  } finally {
+    if (reservation && settlingPasskeys.get(requestId) === reservation.settlement) {
+      settlingPasskeys.delete(requestId);
     }
   }
-  const stillOwned = await withPasskeyState(async () => {
-    if (!reservation) return true;
-    settlingPasskeys.delete(requestId);
-    if (!ownsCompletion(await readPending())) return false;
-    if (acknowledged) await clearPasskeyReservation();
-    return true;
-  });
-  const error = completionError || (!stillOwned && passkeyRequestEnded());
-  return error ? { error } : {};
 }
 
-async function clearPasskeyReservation() {
+async function clearPasskeyReservation(requestId) {
   await clearPending();
+  settlingPasskeys.delete(requestId);
   chrome.alarms.clear(PASSKEY_WATCHDOG_ALARM);
   showPasskeyBadge("");
 }
@@ -2344,6 +2352,17 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
+  if (message?.type === "passkeySheetUnavailable") {
+    withPasskeyState(async () => {
+      const pending = await readPending();
+      if (!passkeyAwaitingApproval(pending) || pending.terminal || pending.requestId !== message.requestId
+        || cancelledPasskeys.has(pending.requestId) || !isSheetSender(pending, message, sender)) return false;
+      await fallbackFromPasskeySheet(pending);
+      return true;
+    }).then(sendResponse, () => sendResponse(false));
+    return true;
+  }
+
   if (["passkeyCreateConfirm", "passkeyGetApprove", "passkeyCancelUI"].includes(message?.type)) {
     if (!Object.hasOwn(message, "sheetId") && (sender?.tab || !isAddressPopup(sender))) return false;
     handlePasskeyAction(message, sender).then(sendResponse, () => sendResponse({
@@ -2352,10 +2371,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  // Fire-and-forget internal message the popup sends on every open — not a native-message
-  // type, so it sits ahead of the knownTypes gate alongside passkeyCancelUI. This is the
-  // re-check trigger that closes the gap between the app-side toggle and a service-worker
-  // restart: popup open is a much more frequent event than a restart.
+  // The popup requests an immediate status check even when the worker is awake.
+  // The periodic alarm also wakes the worker to refresh while the popup is closed.
   if (message && message.type === "refreshPasskeyProxy") {
     attachPasskeyProxyIfEligible();
     return false;
@@ -2499,6 +2516,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
+  // Keep the inline correlation id inside the extension.
+  const { inlineRequestId, ...nativeMessage } = message;
   if (message.type === "generatePassword") {
     const preview = message.preview === true && !(sender && sender.tab);
     readGeneratorSettings().then((settings) => {
@@ -2512,15 +2531,13 @@ function handleRuntimeMessage(message, sender, sendResponse) {
         );
         return;
       }
-      sendNativeMessageWithPairing(message).then((response) => {
+      sendNativeMessageWithPairing(nativeMessage).then((response) => {
         deliverGeneratedOrFilled(message, sender, sendResponse, response, preview);
       });
     });
     return true;
   }
 
-  // Keep the inline correlation id inside the extension.
-  const { inlineRequestId, ...nativeMessage } = message;
   sendNativeMessageWithPairing(nativeMessage).then((response) => {
     deliverGeneratedOrFilled(message, sender, sendResponse, response, false);
   });
@@ -2555,7 +2572,7 @@ if (typeof chrome !== "undefined" && chrome.webAuthenticationProxy) {
       const pending = await readPending();
       if (pending?.requestId !== requestId) return null;
       const cancellation = passkeyCancellation(pending);
-      await clearPasskeyReservation();
+      await clearPasskeyReservation(requestId);
       return cancellation;
     }).then((claim) => claim && finishPasskeyCancellation(claim)).catch(() => {});
   });
@@ -2608,14 +2625,23 @@ if (chrome.alarms?.get || chrome.webAuthenticationProxy) {
     withPasskeyState(async () => {
       const pending = await readPending();
       if (!pending || cancelledPasskeys.has(pending.requestId)) return null;
-      // A live Chrome completion owns settlement, including its error retry.
-      // After a worker restart or a rejected retry, the watchdog can take over.
-      if (settlingPasskeys.has(pending.requestId)) {
+      const settlement = settlingPasskeys.get(pending.requestId);
+      if (settlement && settlement.watchdogDeferrals < PASSKEY_WATCHDOG_MAX_DEFERRALS) {
+        settlement.watchdogDeferrals += 1;
         chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: 0.5 });
         return null;
       }
-      return reservePasskeyCancellation(pending);
-    }).then((claim) => claim && finishPasskeyCancellation(claim, "Timed out waiting for confirmation"))
+      if (settlement || pending.cancellationClaimed) {
+        // Release the slot when Chrome hangs or the timeout completion has already
+        // been attempted. A late response no longer owns the reservation.
+        const claim = passkeyCancellation(pending);
+        await clearPasskeyReservation(pending.requestId);
+        return { claim };
+      }
+      const claim = await reservePasskeyCancellation(pending);
+      chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: 0.5 });
+      return { claim, reason: "Timed out waiting for confirmation" };
+    }).then((result) => result && finishPasskeyCancellation(result.claim, result.reason))
       .catch(() => {});
   });
 

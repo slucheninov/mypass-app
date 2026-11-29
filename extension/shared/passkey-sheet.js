@@ -3,6 +3,8 @@ var mypassPasskeySheet = (function () {
   const { t } = typeof require === 'function' ? require('./i18n.js') : mypassI18n;
   const { choosePasskeyPanel, preferredMatch, createConfirmMessage } =
     typeof require === 'function' ? require('./passkey-approval.js') : mypassPasskeyApproval;
+  const APPROVAL_VISIBLE_MS = 500;
+  const SHEET_VISIBILITY_TIMEOUT_MS = 1500;
 
   const SHEET_CSS = `
     section {
@@ -95,6 +97,8 @@ var mypassPasskeySheet = (function () {
       const restore = restoreFocus && ownsFocus(state) && state.priorFocus?.isConnected;
       active = null;
       view.clearTimeout(state.timer);
+      view.clearTimeout(state.visibilityTimer);
+      state.observer.disconnect();
       view.removeEventListener('pagehide', state.onExit);
       state.host.remove();
       if (restore) state.priorFocus.focus({ preventScroll: true });
@@ -109,21 +113,49 @@ var mypassPasskeySheet = (function () {
       return true;
     }
 
-    function button(state, parent, label, action, className) {
+    function recordVisibility(state, entries) {
+      if (active !== state) return;
+      for (const { target, isVisible } of entries) {
+        if (target === state.dialog && isVisible === true) {
+          state.sawVisiblePanel = true;
+          view.clearTimeout(state.visibilityTimer);
+          state.observer.unobserve(target);
+        }
+        if (state.visibleSince.has(target)) {
+          state.visibleSince.set(target, isVisible === true
+            ? state.visibleSince.get(target) ?? view.performance.now()
+            : null);
+        }
+      }
+    }
+
+    function approvalVisible(state, node) {
+      // Apply any occlusion already recorded by the browser before it runs the
+      // observer callback. Native keyboard activation generates this same click.
+      recordVisibility(state, state.observer.takeRecords());
+      const since = state.visibleSince.get(node);
+      return since != null && view.performance.now() - since >= APPROVAL_VISIBLE_MS;
+    }
+
+    function button(state, parent, label, action, { className, needsVisibility } = {}) {
       const node = element('button', label);
       node.type = 'button';
       if (className) node.setAttribute('class', className);
       node.addEventListener('click', (event) => {
         if (event.isTrusted !== true || !isLive(state) || !state.dialog.contains(node)) return;
         event.stopPropagation();
+        if (needsVisibility && !approvalVisible(state, node)) return;
         action();
       });
       parent.appendChild(node);
+      if (needsVisibility) {
+        state.visibleSince.set(node, null);
+        state.observer.observe(node);
+      }
       return node;
     }
 
     function submit(state, message) {
-      if (message.type !== 'passkeyCancelUI' && now() - state.shownAt < 400) return;
       // Retire the surface before sending. The worker handles the outcome, including rejection,
       // and a late reply has no UI to update.
       close(state);
@@ -167,6 +199,8 @@ var mypassPasskeySheet = (function () {
         'passkey-replace': 'passkeyReplaceTitle'
       }[panel];
       heading.textContent = t(titleKey);
+      for (const node of state.visibleSince.keys()) state.observer.unobserve(node);
+      state.visibleSince.clear();
       body.textContent = '';
       if (!picker && !match) body.appendChild(element('p', t('passkeyNewEntryNote')));
       details(body, model, match, picker);
@@ -187,7 +221,7 @@ var mypassPasskeySheet = (function () {
               const targetPanel = choosePasskeyPanel({ ...model, preferredEntryId: candidate.id });
               render(state, targetPanel, candidate);
             }
-          }, 'candidate');
+          }, { className: 'candidate', needsVisibility: true });
           select.appendChild(element('bdi', candidate.title));
           if (candidate.username) {
             const account = element('bdi', candidate.username);
@@ -206,13 +240,16 @@ var mypassPasskeySheet = (function () {
           button(state, actions, t('back'), () => render(state, state.initialPanel, state.preferred));
         }
       } else if (kind === 'get') {
-        button(state, actions, t('approve'), () => approve(match.id), 'primary');
+        button(state, actions, t('approve'), () => approve(match.id), { className: 'primary', needsVisibility: true });
       } else {
-        button(state, actions, t(replace ? 'replace' : 'save'), () => save(match?.id, replace), replace ? 'danger' : 'primary');
-        if (matches.length > 1) button(state, actions, t('chooseEntry'), () => render(state, 'passkey-picker'));
+        button(state, actions, t(replace ? 'replace' : 'save'), () => save(match?.id, replace),
+          { className: replace ? 'danger' : 'primary', needsVisibility: true });
+        if (matches.length > 1) {
+          button(state, actions, t('chooseEntry'), () => render(state, 'passkey-picker'), { needsVisibility: true });
+        }
       }
       if (kind === 'create' && (picker || match)) {
-        button(state, actions, t('passkeySaveAsNewEntry'), () => save(null));
+        button(state, actions, t('passkeySaveAsNewEntry'), () => save(null), { needsVisibility: true });
       }
       button(state, actions, t('cancel'), () => cancel(state));
       body.appendChild(actions);
@@ -252,6 +289,8 @@ var mypassPasskeySheet = (function () {
         return isLive(active);
       }
       close(active);
+      if (typeof view.IntersectionObserver !== 'function'
+        || !('isVisible' in (view.IntersectionObserverEntry?.prototype ?? {}))) return false;
 
       const host = element('div');
       host.style.setProperty('all', 'initial', 'important');
@@ -279,7 +318,7 @@ var mypassPasskeySheet = (function () {
       root.appendChild(dialog);
 
       const state = {
-        model, host, root, dialog, heading, body, shownAt: now(),
+        model, host, root, dialog, heading, body, visibleSince: new Map(), sawVisiblePanel: false,
         priorFocus: document.activeElement,
         initialPanel: panel,
         preferred: preferredMatch(model),
@@ -287,7 +326,15 @@ var mypassPasskeySheet = (function () {
           if (event.isTrusted === true) close(state, false);
         }
       };
-      state.closeButton = button(state, header, '×', () => cancel(state), 'close');
+      try {
+        state.observer = new view.IntersectionObserver(
+          (entries) => recordVisibility(state, entries), { trackVisibility: true, delay: 100 }
+        );
+        if (state.observer.trackVisibility !== true) return false;
+      } catch {
+        return false;
+      }
+      state.closeButton = button(state, header, '×', () => cancel(state), { className: 'close' });
       state.closeButton.setAttribute('aria-label', t('cancel'));
       dialog.addEventListener('pointerdown', (event) => {
         if (event.isTrusted === true && isLive(state)) dialog.focus({ preventScroll: true });
@@ -298,6 +345,13 @@ var mypassPasskeySheet = (function () {
       active = state;
       view.addEventListener('pagehide', state.onExit);
       state.timer = view.setTimeout(() => close(state), Math.max(0, model.deadlineMs - now()));
+      state.visibilityTimer = view.setTimeout(() => {
+        recordVisibility(state, state.observer.takeRecords());
+        if (active === state && now() < model.deadlineMs && !state.sawVisiblePanel) {
+          submit(state, { type: 'passkeySheetUnavailable', requestId: model.requestId });
+        }
+      }, SHEET_VISIBILITY_TIMEOUT_MS);
+      state.observer.observe(dialog);
       document.documentElement.appendChild(host);
       if (!isLive(state)) return false;
       state.closeButton.focus({ preventScroll: true });

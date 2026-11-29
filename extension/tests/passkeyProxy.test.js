@@ -277,6 +277,87 @@ async function watchdogDuringBrowserCompletion(kind) {
   }
 }
 
+async function hiddenSheetFallsBackOnlyForTheBoundRequest() {
+  const h = sheetHarness();
+  await h.request();
+  const { requestId, sheetId } = await h.showing;
+  const unavailable = (sender = senderA) => new Promise((resolve) => {
+    const keepChannel = handleRuntimeMessage({ type: 'passkeySheetUnavailable', requestId, sheetId }, sender, resolve);
+    if (!keepChannel) resolve(null);
+  });
+  await unavailable({ ...senderA, documentId: 'other-doc' });
+  assert.equal((await readPending()).sheet.sheetId, sheetId);
+  assert.equal(h.fallbackCalls, 0);
+  assert.equal(await unavailable(), true);
+  assert.equal((await readPending()).sheet, undefined);
+  assert.equal(h.fallbackCalls, 1);
+  assert.deepEqual(h.dismissed, [{ requestId, sheetId }]);
+  assert.equal(sentNativeMessages.some(({ type }) => type === 'passkeySheetUnavailable'), false);
+  canceledListener(requestId);
+  await tick();
+  await unavailable();
+  assert.equal(await readPending(), null);
+  assert.equal(h.fallbackCalls, 1, 'late unavailability cannot revive a cancelled ceremony');
+}
+
+async function watchdogClearsAStuckBrowserCompletion() {
+  const h = sheetHarness();
+  const started = defer();
+  const acknowledge = defer();
+  const complete = mock.method(chrome.webAuthenticationProxy, 'completeGetRequest', () => {
+    started.resolve();
+    return acknowledge.promise;
+  });
+  try {
+    await h.request();
+    const model = await h.showing;
+    const approval = sheetAction(model);
+    await started.promise;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      assert.ok(alarms[PASSKEY_WATCHDOG_ALARM]);
+      delete alarms[PASSKEY_WATCHDOG_ALARM];
+      alarmListener({ name: PASSKEY_WATCHDOG_ALARM });
+      await tick();
+    }
+    assert.equal(await readPending(), null, 'the watchdog eventually frees a hung reservation');
+    assert.equal(alarms[PASSKEY_WATCHDOG_ALARM], undefined);
+    assert.equal(nativeCancels().length, 1);
+    await h.request(42);
+    acknowledge.resolve();
+    assert.equal((await approval).error.name, 'NotAllowedError');
+    assert.equal((await readPending()).requestId, 42, 'late settlement leaves the next request alone');
+  } finally {
+    acknowledge.resolve();
+    complete.mock.restore();
+  }
+}
+
+async function browserRetrySurvivesAFailedNoticeWrite() {
+  const h = sheetHarness();
+  const completions = [];
+  const complete = mock.method(chrome.webAuthenticationProxy, 'completeGetRequest', async (details) => {
+    completions.push(details);
+    if (!details.error) throw Error('browser rejected response JSON');
+  });
+  await h.request();
+  const { set } = chrome.storage.session;
+  const write = mock.method(chrome.storage.session, 'set', (items, done) => {
+    if (Object.hasOwn(items, 'lastPasskeyFailure')) throw Error('session storage unavailable');
+    set(items, done);
+  });
+  try {
+    const reply = await sheetAction(await h.showing);
+    assert.equal(reply.error.name, 'OperationError');
+    assert.equal(completions.length, 2, 'failure to save the notice cannot prevent browser settlement');
+    assert.equal(completions[1].error.name, 'OperationError');
+    assert.equal(await readPending(), null);
+    assert.equal(alarms[PASSKEY_WATCHDOG_ALARM], undefined);
+  } finally {
+    write.mock.restore();
+    complete.mock.restore();
+  }
+}
+
 async function popupTakesOverSheet() {
   const ack = defer();
   const h = sheetHarness({ deliver: () => ack.promise });
@@ -732,6 +813,9 @@ async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() 
   }) });
   const rejectedCreate = await new Promise((resolve) => handleRuntimeMessage(
     { type: 'passkeyCreateConfirm', requestId: 70, entryId: null, replace: false }, popupSender, resolve));
+  assert.deepStrictEqual(nativeApprovals(), [
+    { type: 'passkeyCreateConfirm', requestId: 70, entryId: null, replace: false }
+  ]);
   assert.strictEqual(completeCalls.length, 2, 'malformed native JSON must be followed by an explicit browser error');
   assert.strictEqual(completeCalls[1].error.name, 'OperationError');
   assert.strictEqual(completeCalls[1].responseJson, undefined, 'fallback must not resend malformed credential JSON');
@@ -1058,6 +1142,9 @@ async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() 
   await test('get completion survives the watchdog', () => watchdogDuringBrowserCompletion('get'));
   await test('create completion survives the watchdog', () => watchdogDuringBrowserCompletion('create'));
   await test('opening the toolbar popup transfers approval from the sheet', popupTakesOverSheet);
+  await test('only the bound live sheet can request visibility fallback', hiddenSheetFallsBackOnlyForTheBoundRequest);
+  await test('the watchdog frees a stuck browser completion after three deferrals', watchdogClearsAStuckBrowserCompletion);
+  await test('a failed storage notice does not prevent the error completion', browserRetrySurvivesAFailedNoticeWrite);
   await sheet_requires_proven_source_and_single_current_claim();
   await sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony();
 

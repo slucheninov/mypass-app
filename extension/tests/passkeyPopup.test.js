@@ -48,6 +48,7 @@ let sessionStore = {};
 let pendingStorageListener;
 const sentMessages = [];
 let settingsOpenResponse = null;
+let claimReply = true;
 let closed = 0;
 global.window = { close: () => { closed += 1; } };
 
@@ -77,6 +78,7 @@ global.chrome = {
   runtime: {
     sendMessage: (msg, cb) => {
       sentMessages.push(msg);
+      if (msg.type === 'claimPasskeyPopup') { cb(claimReply); return; }
       if (cb) cb(msg.type === 'openBrowserSettings' && settingsOpenResponse
         ? settingsOpenResponse
         : { type: msg.type === 'passkeyCreateConfirm' ? 'passkeyCreateComplete' : msg.type === 'passkeyGetApprove' ? 'passkeyGetComplete' : 'ok' });
@@ -246,6 +248,11 @@ function preferred_create_target_and_explicit_new_entry() {
   assert.equal(elements['passkey-replace-panel'].hidden, false);
   assert.equal(elements['passkey-replace-detail'].children[3].textContent, withPasskey.username);
   assert.equal(elements['passkey-replace-as-new-btn'].hidden, false);
+  elements['passkey-replace-choose-entry-btn'].onclick();
+  assert.equal(elements['passkey-picker-back-btn'].hidden, false);
+  elements['passkey-picker-back-btn'].onclick();
+  assert.equal(elements['passkey-replace-panel'].hidden, false);
+  assert.equal(elements['passkey-replace-detail'].children[3].textContent, withPasskey.username);
   assert.equal(sentMessages.length, 0);
   elements['passkey-replace-as-new-btn'].onclick();
   assert.deepEqual(sentMessages, [newSubmission]);
@@ -409,12 +416,44 @@ rehydratePendingPasskeyCeremony((tookOver) => assert.strictEqual(tookOver, true)
 assert.deepStrictEqual(sentMessages, [{ type: 'claimPasskeyPopup', requestId: 29 }]);
 assert.strictEqual(elements['passkey-use-panel'].hidden, true, 'wait for the worker to transfer ownership');
 assert.strictEqual(elements['passkey-checking-cancel-btn'].disabled, true);
+assert.strictEqual(elements['passkey-checking-title'].textContent, 'Opening confirmation');
+assert.strictEqual(elements['passkey-checking-message'].textContent, '');
 const { sheet, ...popupOwned } = sheetBound;
 sessionStore[PENDING_PASSKEY_KEY] = popupOwned;
 pendingStorageListener({ [PENDING_PASSKEY_KEY]: { oldValue: sheetBound, newValue: popupOwned } }, 'session');
 assert.strictEqual(elements['passkey-use-panel'].hidden, false);
 elements['passkey-use-cancel-btn'].onclick();
 assert.deepStrictEqual(sentMessages.at(-1), { type: 'passkeyCancelUI', requestId: 29 });
+
+resetPanels();
+claimReply = false;
+sessionStore[PENDING_PASSKEY_KEY] = sheetBound;
+const closedBeforeRefusal = closed;
+rehydratePendingPasskeyCeremony((tookOver) => assert.strictEqual(tookOver, true));
+assert.strictEqual(closed, closedBeforeRefusal + 1, 'a refused transfer closes the waiting popup');
+claimReply = true;
+
+{
+  let finishClaim;
+  const sendMessage = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg.type === 'claimPasskeyPopup') {
+      assert.equal(finishClaim, undefined, 'a sheet ACK update cannot send a duplicate claim');
+      finishClaim = cb;
+    } else sendMessage(msg, cb);
+  };
+  try {
+    const closedBeforeStaleClaim = closed;
+    renderPasskeyCeremonyPanel(sheetBound);
+    renderPasskeyCeremonyPanel({ ...sheetBound, sheet: { ...sheet, ackBy: 0 } });
+    renderPasskeyCeremonyPanel({ ...popupOwned, requestId: 30 });
+    finishClaim(false);
+    assert.strictEqual(closed, closedBeforeStaleClaim, 'a stale refusal cannot close the next approval');
+    assert.strictEqual(elements['passkey-use-panel'].hidden, false);
+  } finally {
+    chrome.runtime.sendMessage = sendMessage;
+  }
+}
 
 // --- refreshPasskeyProxy resync trigger --------------------------------------
 // Regression coverage for the bug where the only resync send lived inside

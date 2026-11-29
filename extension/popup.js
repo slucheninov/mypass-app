@@ -633,6 +633,7 @@ if (typeof document !== 'undefined') {
   let pendingPasskeyOwnsPopup = false;
   let visiblePasskeyFailure = null;
   let activePasskeyRequestId = null;
+  let passkeyPopupClaim = null;
   let pendingPasskeyRevision = 0;
   let ordinaryPopupInitialized = false;
   let passkeySettingsInitialized = false;
@@ -1893,6 +1894,7 @@ if (typeof document !== 'undefined') {
   // for this popup may arrive after another ceremony has already reserved that record.
   // Closing the UI must never remove the next request's state.
   function showPasskeyFailure(failure) {
+    passkeyPopupClaim = null;
     visiblePasskeyFailure = failure;
     pendingPasskeyOwnsPopup = true;
     const message = i18n.t(failure.kind === 'get' ? 'passkeyFailureGet' : 'passkeyFailureCreate');
@@ -1976,6 +1978,10 @@ if (typeof document !== 'undefined') {
   function showPasskeyPicker(pending) {
     document.getElementById('passkey-picker-summary').textContent = passkeyCeremonySummary(pending);
     renderPasskeyPicker(pending);
+    const preferred = preferredMatch(pending);
+    const back = document.getElementById('passkey-picker-back-btn');
+    back.hidden = !preferred;
+    back.onclick = preferred ? () => showPasskeySaveOrReplacePanel(pending, preferred) : null;
     document.getElementById('passkey-picker-cancel-btn').onclick = () => sendPasskeyCancel(pending.requestId);
     showPanel('passkey-picker');
   }
@@ -2022,16 +2028,28 @@ if (typeof document !== 'undefined') {
     if (pending) activePasskeyRequestId = pending.requestId;
     const takingOverSheet = !!pending?.sheet && !pending.terminal
       && (pending.phase === undefined || pending.phase === 'awaiting');
+    if (!takingOverSheet) passkeyPopupClaim = null;
     if (takingOverSheet || (pending && (pending.phase === 'checking' || pending.phase === 'completing'))) {
-      document.getElementById('passkey-checking-title').textContent = i18n.t(pending.phase === 'completing' ? 'passkeyCompleting' : 'passkeyPreparing');
-      document.getElementById('passkey-checking-message').textContent = i18n.t(pending.phase === 'completing' ? 'passkeyWaitingBrowser' : 'passkeyWaitingMyPass');
+      const completing = pending.phase === 'completing';
+      document.getElementById('passkey-checking-title').textContent =
+        i18n.t(takingOverSheet ? 'passkeyOpeningConfirmation' : completing ? 'passkeyCompleting' : 'passkeyPreparing');
+      document.getElementById('passkey-checking-message').textContent =
+        takingOverSheet ? '' : i18n.t(completing ? 'passkeyWaitingBrowser' : 'passkeyWaitingMyPass');
       const cancel = document.getElementById('passkey-checking-cancel-btn');
       cancel.onclick = () => sendPasskeyCancel(pending.requestId);
       cancel.disabled = takingOverSheet;
       showPanel('passkey-checking');
       // The storage listener renders approval once the worker clears the sheet binding.
-      if (takingOverSheet) {
-        chrome.runtime.sendMessage({ type: 'claimPasskeyPopup', requestId: pending.requestId }, () => { void chrome.runtime.lastError; });
+      if (takingOverSheet && (passkeyPopupClaim?.requestId !== pending.requestId
+        || passkeyPopupClaim?.sheetId !== pending.sheet.sheetId)) {
+        const claim = { requestId: pending.requestId, sheetId: pending.sheet.sheetId };
+        passkeyPopupClaim = claim;
+        chrome.runtime.sendMessage({ type: 'claimPasskeyPopup', requestId: claim.requestId }, (accepted) => {
+          const error = chrome.runtime.lastError;
+          if (passkeyPopupClaim !== claim || (!error && accepted === true)) return;
+          passkeyPopupClaim = null;
+          window.close();
+        });
       }
       return true;
     }
@@ -2102,17 +2120,8 @@ if (typeof document !== 'undefined') {
     refreshStatus();
   };
 
-  // Fire-and-forget: lets the background service worker resync its cache and
-  // attach/detach against the app's current status on every popup open, rather than
-  // only at service-worker startup. The no-op callback reads chrome.runtime.lastError
-  // so Chrome doesn't log an "Unchecked runtime.lastError" warning if the message port
-  // closes before a response (the handler never sends one for this message).
-  //
-  // Deliberately unconditional and separate from `initPasskeySettingsToggle`: it has no
-  // UI side effects, so it must run even when a ceremony panel takes over the popup
-  // (`rehydratePendingPasskeyCeremony` returning `tookOver === true`) — that was
-  // previously the one case where this send was skipped, which meant the proxy almost
-  // never detached during real passkey use (2026-08-23 fix).
+  // Refresh immediately on popup open, including when a ceremony owns the UI.
+  // Periodic alarms also wake the worker to refresh while the popup is closed.
   refreshPasskeyProxy = function () {
     chrome.runtime.sendMessage({ type: 'refreshPasskeyProxy' }, () => { void chrome.runtime.lastError; });
   };
@@ -2427,6 +2436,7 @@ if (typeof document !== 'undefined') {
   // notice a regression at this call site (e.g. refreshPasskeyProxy() moving back below the
   // `if (tookOver) return;` line).
   function resumeOrdinaryPopup() {
+    passkeyPopupClaim = null;
     releasePrompt();
     emptyTitleEl.textContent = i18n.t('loading');
     showPanel('empty');

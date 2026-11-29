@@ -472,6 +472,9 @@
   "passkeyWaitingBrowser": {
     "message": "Waiting for the browser to finish. Keep the website open."
   },
+  "passkeyOpeningConfirmation": {
+    "message": "Opening confirmation"
+  },
   "passkeyWaitingMyPass": {
     "message": "Waiting for MyPass. You will be asked to approve before a passkey is saved or used."
   },
