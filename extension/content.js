@@ -1418,6 +1418,12 @@
     // Reference comparison only — reading properties of a cross-origin window.top throws,
     // comparing the reference does not.
     const IS_TOP_FRAME = window.top === window;
+    const passkeySheet = IS_TOP_FRAME && location.protocol === 'https:' && typeof mypassPasskeySheet !== 'undefined'
+      ? mypassPasskeySheet.createController({
+        document,
+        send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; })
+      })
+      : null;
     const runsHere = (feature) => isFeatureEnabledInFrame(feature, IS_TOP_FRAME);
 
     const state = {
@@ -1717,6 +1723,7 @@
     // pruneDetachedIcons uses per-icon. Idempotent — closePanel/releaseIcon/disconnect are
     // all safe to call again, and a second pass here simply finds nothing left to do.
     function teardownExtensionContext() {
+      passkeySheet?.dispose();
       closePanel();
       Array.from(attachedIcons.entries()).forEach(([input, record]) => releaseIcon(input, record));
       if (mutationObserver) mutationObserver.disconnect();
@@ -1986,6 +1993,17 @@
 
     let addressSnapshot = null;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'passkeySheetShow' || message?.type === 'passkeySheetDismiss') {
+        if (!passkeySheet || _sender?.id !== chrome.runtime.id || _sender.tab
+          || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
+        const { requestId, sheetId } = message;
+        if (message.type === 'passkeySheetDismiss') {
+          passkeySheet.dismiss({ requestId, sheetId });
+        } else if (message.originUrl === location.origin && passkeySheet.show(message)) {
+          sendResponse({ type: 'passkeySheetShown', requestId, sheetId });
+        }
+        return;
+      }
       // The background asks the exact document that raised a prompt (tab, frame, documentId)
       // whether it is still the one on screen before it shows or saves anything. A navigated
       // document has a new documentId, so this never even arrives; the url lets the background

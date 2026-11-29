@@ -123,6 +123,7 @@ var mypassPasskeySheet = (function () {
     }
 
     function submit(state, message) {
+      if (message.type !== 'passkeyCancelUI' && now() - state.shownAt < 400) return;
       // Retire the surface before sending. The worker handles the outcome, including rejection,
       // and a late reply has no UI to update.
       close(state);
@@ -231,7 +232,8 @@ var mypassPasskeySheet = (function () {
         const buttons = state.dialog.querySelectorAll('button');
         const first = buttons[0];
         const last = buttons[buttons.length - 1];
-        const atBoundary = state.root.activeElement === (event.shiftKey ? first : last);
+        const focused = state.root.activeElement;
+        const atBoundary = focused === state.dialog || focused === (event.shiftKey ? first : last);
         if (atBoundary) {
           event.preventDefault();
           event.stopPropagation();
@@ -245,6 +247,7 @@ var mypassPasskeySheet = (function () {
         || !Number.isFinite(model.deadlineMs) || now() >= model.deadlineMs) return false;
       const panel = choosePasskeyPanel(model);
       if (!panel) return false;
+      // Re-showing the same request and sheet is idempotent by design.
       if (active?.model.requestId === model.requestId && active.model.sheetId === model.sheetId) {
         return isLive(active);
       }
@@ -264,6 +267,7 @@ var mypassPasskeySheet = (function () {
 
       const dialog = element('section');
       dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('tabindex', '-1');
       dialog.setAttribute('aria-labelledby', 'passkey-sheet-title');
       const header = element('header');
       const heading = element('h2');
@@ -275,7 +279,7 @@ var mypassPasskeySheet = (function () {
       root.appendChild(dialog);
 
       const state = {
-        model, host, root, dialog, heading, body,
+        model, host, root, dialog, heading, body, shownAt: now(),
         priorFocus: document.activeElement,
         initialPanel: panel,
         preferred: preferredMatch(model),
@@ -285,6 +289,9 @@ var mypassPasskeySheet = (function () {
       };
       state.closeButton = button(state, header, '×', () => cancel(state), 'close');
       state.closeButton.setAttribute('aria-label', t('cancel'));
+      dialog.addEventListener('pointerdown', (event) => {
+        if (event.isTrusted === true && isLive(state)) dialog.focus({ preventScroll: true });
+      });
       dialog.addEventListener('keydown', (event) => onKeyDown(state, event));
       render(state, panel, state.preferred || model.matches?.[0]);
 

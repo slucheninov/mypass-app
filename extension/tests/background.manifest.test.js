@@ -17,6 +17,7 @@ assert.ok(Array.isArray(manifest.permissions), 'permissions must be an array');
 assert.ok(manifest.permissions.includes('nativeMessaging'), 'missing nativeMessaging permission');
 assert.ok(manifest.permissions.includes('activeTab'), 'missing activeTab permission');
 assert.ok(manifest.permissions.includes('webAuthenticationProxy'), 'missing webAuthenticationProxy permission');
+assert.ok(manifest.permissions.includes('webNavigation'), 'getFrame provides the top-frame documentId for the passkey sheet');
 assert.ok(
   manifest.permissions.includes('alarms'),
   'the passkey ceremony watchdog runs on chrome.alarms — a setTimeout does not survive service-worker termination'
@@ -74,6 +75,8 @@ assert.deepStrictEqual(
     'shared/totp-detection.js',
     'shared/placement.js',
     'shared/social-sign-in.js',
+    'shared/passkey-approval.js',
+    'shared/passkey-sheet.js',
     'content.js',
   ],
   'shared scripts load before content.js, which reads them'

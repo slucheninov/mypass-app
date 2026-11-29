@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const { mock } = require('node:test');
 
 // `chrome.storage.local`/`.session` are stubbed callback-style, matching both the real
 // MV3 API surface background.js wraps and pairing.test.js's existing stub shape.
@@ -39,12 +40,19 @@ let lastNotificationId = null;
 let notificationClickListener = null;
 let openPopupResult = () => Promise.resolve();
 let canceledListener;
+let createListener;
+let getListener;
+let committedListener;
+const extensionUrl = (path) => 'chrome-extension://mypass/' + path;
+const popupSender = { id: 'mypass', url: extensionUrl('popup.html') };
 let alarmListener;
 
 global.chrome = {
   storage: { local: makeArea(localStore), session: makeArea(sessionStore) },
   runtime: {
     lastError: null,
+    id: 'mypass',
+    getURL: extensionUrl,
     onMessage: { addListener: () => {} },
     sendNativeMessage: (_host, message, cb) => {
       sentNativeMessages.push(message);
@@ -61,8 +69,8 @@ global.chrome = {
   webAuthenticationProxy: {
     attach: () => { attachCalled = true; return Promise.resolve(); },
     detach: () => { detachCalled = true; return Promise.resolve(); },
-    onCreateRequest: { addListener: () => {} },
-    onGetRequest: { addListener: () => {} },
+    onCreateRequest: { addListener: (listener) => { createListener = listener; } },
+    onGetRequest: { addListener: (listener) => { getListener = listener; } },
     onIsUvpaaRequest: { addListener: () => {} },
     onRequestCanceled: { addListener: (listener) => { canceledListener = listener; } },
     completeCreateRequest: (details) => { completedCreate = details; },
@@ -74,7 +82,8 @@ global.chrome = {
     create: (id) => { notified += 1; lastNotificationId = id; },
     onClicked: { addListener: (listener) => { notificationClickListener = listener; } }
   },
-  tabs: { query: (_opts, cb) => cb([{ url: 'https://example.com' }]) }
+  tabs: {},
+  webNavigation: { onCommitted: { addListener: (listener) => { committedListener = listener; } } }
 };
 
 const {
@@ -110,6 +119,9 @@ function resetState() {
   localStore.passkeyProxyEnabled = true;
   delete localStore.mypassNotificationSettings;
   openPopupResult = () => Promise.resolve();
+  chrome.tabs.query = (_opts, cb) => cb([{ url: 'https://example.com' }]);
+  delete chrome.tabs.sendMessage;
+  delete chrome.webNavigation.getFrame;
   nativeResponder = () => ({ type: 'passkeyProxyStatus', unlocked: true, paired: true, attachAllowed: true, enabled: true });
 }
 
@@ -140,6 +152,266 @@ const detailsFor = (origin) => JSON.stringify({
   rp: { id: 'example.com', name: 'Example' },
   extensions: { remoteDesktopClientOverride: { origin } }
 });
+
+const requestOrigin = 'https://example.com';
+const tabA = { id: 11, windowId: 1, status: 'complete' };
+const tabB = { id: 12, windowId: 1, status: 'complete' };
+const senderA = { id: 'mypass', tab: tabA, frameId: 0, documentId: 'doc-a', origin: requestOrigin };
+const defer = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+};
+const nativeApprovals = () => sentNativeMessages.filter(({ type }) =>
+  type === 'passkeyCreateConfirm' || type === 'passkeyGetApprove');
+const nativeCancels = () => sentNativeMessages.filter(({ type }) => type === 'passkeyCancel');
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function sheetHarness({
+  tabs = [tabA],
+  frameUrl = requestOrigin + '/sign-in',
+  deliver = (msg) => ({ type: 'passkeySheetShown', requestId: msg.requestId, sheetId: msg.sheetId })
+} = {}) {
+  resetState();
+  const shows = [];
+  const dismissed = [];
+  const showing = defer();
+  let currentDocument = 'doc-a';
+  chrome.tabs.query = (query, done) => {
+    assert.deepEqual(query, { active: true, lastFocusedWindow: true });
+    done(tabs);
+  };
+  chrome.webNavigation.getFrame = async (query) => {
+    assert.deepEqual(query, { tabId: tabA.id, frameId: 0 });
+    return { url: frameUrl, documentId: 'doc-a' };
+  };
+  chrome.tabs.sendMessage = async (tabId, msg, options) => {
+    assert.equal(tabId, tabA.id);
+    assert.deepEqual(options, { frameId: 0, documentId: 'doc-a' });
+    if (msg.type === 'passkeySheetDismiss') {
+      const { requestId, sheetId } = msg;
+      dismissed.push({ requestId, sheetId });
+      return;
+    }
+    assert.equal(msg.type, 'passkeySheetShow');
+    shows.push({ msg, options });
+    showing.resolve(msg);
+    if (options.documentId !== currentDocument) throw Error('document no longer exists');
+    return deliver(msg);
+  };
+  nativeResponder = (msg) => {
+    if (msg.type === 'passkeyGet' || msg.type === 'passkeyCreate') return {
+      type: msg.type + 'Pending', requestId: msg.requestId, rpId: 'example.com', rpName: 'Example',
+      matches: [{ id: 'offered', title: 'Example', username: 'alice', hasPasskey: true, url: 'private' }]
+    };
+    if (msg.type === 'passkeyGetApprove' || msg.type === 'passkeyCreateConfirm') {
+      return { type: msg.type === 'passkeyGetApprove' ? 'passkeyGetComplete' : 'passkeyCreateComplete',
+        requestId: msg.requestId, responseJson: '{"id":"native"}' };
+    }
+    return { type: 'passkeyCancelled', requestId: msg.requestId };
+  };
+  const request = (requestId = 41, listener = getListener) =>
+    listener({ requestId, requestDetailsJson: detailsFor(requestOrigin) });
+  return {
+    request, showing: showing.promise, shows, dismissed,
+    replaceDocument() { currentDocument = 'doc-b'; },
+    get fallbackCalls() { return popupOpened; }
+  };
+}
+
+function sheetAction(model, sender = senderA, overrides = {}, handler = handleRuntimeMessage) {
+  return new Promise((resolve) => {
+    const accepted = handler({
+      type: 'passkeyGetApprove', requestId: model.requestId, sheetId: model.sheetId, entryId: 'offered', ...overrides
+    }, sender, resolve);
+    if (!accepted) resolve(null);
+  });
+}
+
+async function sheet_requires_proven_source_and_single_current_claim() {
+  for (const options of [{ tabs: [] }, { tabs: [tabA, tabB] },
+    { tabs: [{ ...tabA, status: 'loading' }] }, { frameUrl: 'https://sub.example.com/' }]) {
+    const h = sheetHarness(options);
+    await h.request();
+    assert.deepEqual(h.shows, []);
+    assert.equal(h.fallbackCalls, 1);
+  }
+
+  const invalidActions = [
+    [{ ...senderA, id: 'other-extension' }],
+    [{ ...senderA, tab: tabB }],
+    [{ ...senderA, frameId: 1 }],
+    [{ ...senderA, documentId: 'doc-b' }],
+    [{ ...senderA, origin: 'https://sub.example.com' }],
+    [senderA, { requestId: 42 }],
+    [senderA, { sheetId: 'invalid' }],
+    [senderA, { type: 'passkeyCreateConfirm', replace: false }],
+    [senderA, { entryId: 'unoffered' }],
+    [senderA, { replace: true }],
+  ];
+  for (const [sender, overrides] of invalidActions) {
+    const h = sheetHarness();
+    await h.request();
+    assert.equal(h.shows.length, 1);
+    const [{ msg, options: showOptions }] = h.shows;
+    assert.deepEqual(showOptions, { frameId: 0, documentId: 'doc-a' });
+    assert.deepEqual(msg.matches, [{ id: 'offered', title: 'Example', username: 'alice', hasPasskey: true }]);
+    assert.ok(msg.deadlineMs > Date.now());
+    await sheetAction(msg, sender, overrides);
+    assert.equal(nativeApprovals().length, 0);
+    assert.equal(h.fallbackCalls, 1);
+    assert.deepEqual(h.dismissed, [{ requestId: 41, sheetId: msg.sheetId }]);
+    await sheetAction(msg);
+    assert.equal(nativeApprovals().length, 0, 'the fallback owns the ceremony after rejection');
+  }
+
+  const ack = defer();
+  const h = sheetHarness({ deliver: () => ack.promise });
+  const requesting = h.request();
+  const model = await h.showing;
+  const [approved, duplicate, cancel] = await Promise.all([
+    sheetAction(model), sheetAction(model), sheetAction(model, senderA, { type: 'passkeyCancelUI', entryId: undefined })
+  ]);
+  ack.resolve({ type: 'passkeySheetShown', requestId: 41, sheetId: model.sheetId });
+  await requesting;
+  assert.equal(approved.error, undefined);
+  assert.ok(!Object.hasOwn(approved, 'responseJson'));
+  assert.equal(duplicate.error.name, 'NotAllowedError');
+  assert.equal(cancel.error.name, 'NotAllowedError');
+  assert.equal(nativeApprovals().length, 1);
+  const [approval] = nativeApprovals();
+  assert.equal(approval.type, 'passkeyGetApprove');
+  assert.equal(approval.requestId, 41);
+  assert.equal(approval.entryId, 'offered');
+  assert.ok(!Object.hasOwn(approval, 'sheetId'));
+  assert.equal(nativeCancels().length, 0);
+  assert.equal(h.fallbackCalls, 0);
+
+  const cancelsFirst = sheetHarness();
+  await cancelsFirst.request();
+  const target = await cancelsFirst.showing;
+  await Promise.all([
+    sheetAction(target, senderA, { type: 'passkeyCancelUI', entryId: undefined }),
+    sheetAction(target),
+    sheetAction(target, senderA, { type: 'passkeyCancelUI', entryId: undefined })
+  ]);
+  assert.equal(nativeApprovals().length, 0);
+  assert.equal(nativeCancels().length, 1);
+  assert.equal(cancelsFirst.fallbackCalls, 0);
+
+  const create = sheetHarness();
+  await create.request(45, createListener);
+  const save = await create.showing;
+  const approvedCreate = await sheetAction(save, senderA, { type: 'passkeyCreateConfirm', replace: true });
+  assert.ok(!Object.hasOwn(approvedCreate, 'responseJson'));
+  assert.deepEqual(nativeApprovals(), [{ type: 'passkeyCreateConfirm', requestId: 45, entryId: 'offered', replace: true }]);
+}
+
+async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() {
+  for (const outcome of [() => undefined, () => Promise.reject(Error('delivery failed')),
+    () => ({ type: 'passkeySheetShown', requestId: 41, sheetId: 'wrong' })]) {
+    const h = sheetHarness({ deliver: outcome });
+    openPopupResult = () => {
+      assert.equal(h.dismissed.length, 1, 'dismiss is sent before opening the toolbar popup');
+      return Promise.resolve();
+    };
+    await h.request();
+    assert.equal(h.fallbackCalls, 1);
+    assert.equal(nativeApprovals().length, 0);
+  }
+
+  const timedOutAck = defer();
+  const timedOut = sheetHarness({ deliver: () => timedOutAck.promise });
+  await timedOut.request();
+  const timedOutModel = await timedOut.showing;
+  timedOutAck.resolve({ type: 'passkeySheetShown', requestId: 41, sheetId: timedOutModel.sheetId });
+  await sheetAction(timedOutModel);
+  assert.equal(timedOut.fallbackCalls, 1);
+  assert.equal(nativeApprovals().length, 0);
+  const popupApproval = { type: 'passkeyGetApprove', requestId: 41, entryId: 'offered' };
+  assert.equal(handleRuntimeMessage(popupApproval, { id: 'mypass', url: extensionUrl('prompt.html') }, () => {}), false);
+  await new Promise((resolve) => handleRuntimeMessage(popupApproval, popupSender, resolve));
+  assert.equal(nativeApprovals().length, 1, 'only the toolbar popup can approve the fallback');
+
+  const ack = defer();
+  const h = sheetHarness({ deliver: () => ack.promise });
+  const uuid = mock.method(crypto, 'randomUUID', () => 'sheet-a');
+  const sending = h.request();
+  const model = await h.showing;
+  uuid.mock.restore();
+  canceledListener(41);
+  await tick();
+  ack.resolve({ type: 'passkeySheetShown', requestId: 41, sheetId: model.sheetId });
+  await sending;
+  const fallbackAfterCancellation = h.fallbackCalls;
+  const { dismissed } = h;
+  assert.equal(fallbackAfterCancellation, 0);
+  assert.deepEqual(dismissed, [{ requestId: 41, sheetId: 'sheet-a' }]);
+  assert.equal(nativeCancels().length, 1);
+
+  const navigated = sheetHarness();
+  await navigated.request();
+  const first = await navigated.showing;
+  navigated.replaceDocument();
+  committedListener({ tabId: tabA.id, frameId: 0, documentId: 'doc-b', url: requestOrigin + '/other' });
+  await tick();
+  assert.equal(navigated.fallbackCalls, 1);
+  await sheetAction(first);
+  assert.equal(nativeApprovals().length, 0);
+  canceledListener(41);
+  await tick();
+
+  const next = sheetHarness();
+  await next.request(42);
+  const second = await next.showing;
+  const worker = require.resolve('../background.js');
+  delete require.cache[worker];
+  const restarted = require(worker);
+  await sheetAction(first, senderA, {}, restarted.handleRuntimeMessage);
+  await sheetAction(first, { ...senderA, tab: tabB }, {}, restarted.handleRuntimeMessage);
+  assert.equal(next.fallbackCalls, 0, 'stale actions cannot replace the next ceremony');
+  const completeGet = chrome.webAuthenticationProxy.completeGetRequest;
+  chrome.webAuthenticationProxy.completeGetRequest = async () => { throw Error('browser rejected completion'); };
+  assert.equal((await sheetAction(second, senderA, {}, restarted.handleRuntimeMessage)).error.name, 'OperationError');
+  assert.equal(nativeApprovals().length, 1);
+  assert.deepEqual(next.dismissed, [{ requestId: 42, sheetId: second.sheetId }]);
+  assert.equal(next.fallbackCalls, 0);
+  assert.ok(alarms[PASSKEY_WATCHDOG_ALARM]);
+  chrome.webAuthenticationProxy.completeGetRequest = completeGet;
+  alarmListener({ name: PASSKEY_WATCHDOG_ALARM });
+  await tick();
+  assert.equal(await readPending(), null);
+  assert.equal(nativeCancels().length, 1);
+  assert.equal(next.fallbackCalls, 0);
+
+  const awaiting = sheetHarness();
+  await awaiting.request(46);
+  const expiring = await awaiting.showing;
+  alarmListener({ name: PASSKEY_WATCHDOG_ALARM });
+  await tick();
+  assert.deepEqual(awaiting.dismissed, [{ requestId: 46, sheetId: expiring.sheetId }]);
+  await sheetAction(expiring, senderA, {}, restarted.handleRuntimeMessage);
+  assert.equal(nativeApprovals().length, 0);
+  assert.equal(nativeCancels().length, 1);
+  assert.equal(awaiting.fallbackCalls, 0);
+
+  const interrupted = sheetHarness();
+  const toolbarOpened = defer();
+  openPopupResult = () => { toolbarOpened.resolve(); return Promise.resolve(); };
+  await writePending({
+    kind: 'get', requestId: 47, phase: 'awaiting', startedAt: Date.now(), originUrl: requestOrigin,
+    sheet: { tabId: tabA.id, frameId: 0, documentId: 'doc-a', origin: requestOrigin, windowId: 1,
+      sheetId: 'interrupted-sheet', ackBy: Date.now() - 1 }
+  });
+  delete require.cache[worker];
+  const recovered = require(worker);
+  await toolbarOpened.promise;
+  assert.deepEqual(interrupted.shows, []);
+  assert.deepEqual(interrupted.dismissed, [{ requestId: 47, sheetId: 'interrupted-sheet' }]);
+  assert.equal(interrupted.fallbackCalls, 1);
+  assert.equal((await recovered.readPending()).sheet, undefined);
+}
 
 (async () => {
   await new Promise((resolve) => setImmediate(resolve));
@@ -330,10 +602,10 @@ const detailsFor = (origin) => JSON.stringify({
 
   // --- popup-driven confirm / cancel --------------------------------------
   resetState();
-  await writePending({ startedAt: Date.now(), kind: 'create', requestId: 7, originUrl: 'https://example.com', rpId: 'example.com', matches: [] });
+  await writePending({ startedAt: Date.now(), kind: 'create', requestId: 7, originUrl: 'https://example.com', rpId: 'example.com', matches: [{ id: 'e1', hasPasskey: false }] });
   nativeResponder = () => ({ type: 'passkeyCreateComplete', requestId: 7, responseJson: '{"id":"abc"}' });
   await new Promise((resolve) => {
-    handleRuntimeMessage({ type: 'passkeyCreateConfirm', requestId: 7, entryId: 'e1', replace: false }, {}, resolve);
+    handleRuntimeMessage({ type: 'passkeyCreateConfirm', requestId: 7, entryId: 'e1', replace: false }, popupSender, resolve);
   });
   assert.deepStrictEqual(completedCreate, { requestId: 7, responseJson: '{"id":"abc"}', error: undefined });
   assert.strictEqual(await readPending(), null);
@@ -363,7 +635,7 @@ const detailsFor = (origin) => JSON.stringify({
     response: { clientDataJSON: 'AA', attestationObject: 'AA', transports: ['internal'] }
   }) });
   const rejectedCreate = await new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyCreateConfirm', requestId: 70, replace: false }, {}, resolve));
+    { type: 'passkeyCreateConfirm', requestId: 70, entryId: null, replace: false }, popupSender, resolve));
   assert.strictEqual(completeCalls.length, 2, 'malformed native JSON must be followed by an explicit browser error');
   assert.strictEqual(completeCalls[1].error.name, 'OperationError');
   assert.strictEqual(completeCalls[1].responseJson, undefined, 'fallback must not resend malformed credential JSON');
@@ -384,13 +656,13 @@ const detailsFor = (origin) => JSON.stringify({
   nativeResponder = () => ({ type: 'passkeyCreateComplete', requestId: 71, responseJson: '{}' });
   let popupResponded = false;
   const waitingCreate = new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyCreateConfirm', requestId: 71, replace: false }, {}, (value) => { popupResponded = true; resolve(value); }));
+    { type: 'passkeyCreateConfirm', requestId: 71, entryId: null, replace: false }, popupSender, (value) => { popupResponded = true; resolve(value); }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual((await readPending()).phase, 'completing');
   assert.ok(alarms[PASSKEY_WATCHDOG_ALARM]);
   assert.strictEqual(popupResponded, false);
   const duplicate = await new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyCreateConfirm', requestId: 71, replace: false }, {}, resolve));
+    { type: 'passkeyCreateConfirm', requestId: 71, entryId: null, replace: false }, popupSender, resolve));
   assert.strictEqual(duplicate.error.name, 'NotAllowedError');
   assert.strictEqual(sentNativeMessages.filter((message) => message.type === 'passkeyCreateConfirm').length, 1);
   acknowledgeBrowser();
@@ -443,10 +715,10 @@ const detailsFor = (origin) => JSON.stringify({
     getCalls.push(details);
     if (!details.error) throw new Error('Invalid responseJson');
   };
-  await writePending({ startedAt: Date.now(), kind: 'get', requestId: 73 });
+  await writePending({ startedAt: Date.now(), kind: 'get', requestId: 73, matches: [{ id: 'e1', hasPasskey: true }] });
   nativeResponder = () => ({ type: 'passkeyGetComplete', requestId: 73, responseJson: '{}' });
   const rejectedGet = await new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyGetApprove', requestId: 73, entryId: 'e1' }, {}, resolve));
+    { type: 'passkeyGetApprove', requestId: 73, entryId: 'e1' }, popupSender, resolve));
   assert.strictEqual(rejectedGet.error.name, 'OperationError');
   assert.strictEqual(getCalls.length, 2);
   assert.strictEqual(getCalls[1].error.name, 'OperationError');
@@ -463,7 +735,7 @@ const detailsFor = (origin) => JSON.stringify({
   };
   await writePending({ startedAt: Date.now(), kind: 'create', requestId: 74 });
   const canceledConfirmation = new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyCreateConfirm', requestId: 74, replace: false }, {}, resolve));
+    { type: 'passkeyCreateConfirm', requestId: 74, entryId: null, replace: false }, popupSender, resolve));
   await new Promise((resolve) => setImmediate(resolve));
   canceledListener(74);
   await new Promise((resolve) => setImmediate(resolve));
@@ -479,7 +751,7 @@ const detailsFor = (origin) => JSON.stringify({
   await writePending({ startedAt: Date.now(), kind: 'create', requestId: 76 });
   nativeResponder = () => ({ type: 'passkeyCreateComplete', requestId: 999, responseJson: '{}' });
   const mismatchedConfirmation = await new Promise((resolve) => handleRuntimeMessage(
-    { type: 'passkeyCreateConfirm', requestId: 76, replace: false }, {}, resolve));
+    { type: 'passkeyCreateConfirm', requestId: 76, entryId: null, replace: false }, popupSender, resolve));
   assert.strictEqual(mismatchedConfirmation.error.name, 'NotAllowedError');
   assert.strictEqual(completedCreate.requestId, 76);
   assert.strictEqual(completedCreate.responseJson, undefined, 'mismatched native response never reaches Chrome as success');
@@ -489,7 +761,7 @@ const detailsFor = (origin) => JSON.stringify({
   await writePending({ startedAt: Date.now(), kind: 'get', requestId: 8, originUrl: 'https://example.com', rpId: 'example.com', matches: [] });
   nativeResponder = () => ({ type: 'passkeyCancelled', requestId: 8 });
   await new Promise((resolve) => {
-    handleRuntimeMessage({ type: 'passkeyCancelUI', requestId: 8 }, {}, resolve);
+    handleRuntimeMessage({ type: 'passkeyCancelUI', requestId: 8 }, popupSender, resolve);
   });
   assert.strictEqual(completedGet.error.name, 'NotAllowedError', 'cancel must complete the get ceremony, not the create one');
   assert.strictEqual(await readPending(), null);
@@ -686,6 +958,9 @@ const detailsFor = (origin) => JSON.stringify({
     assert.strictEqual(handleRuntimeMessage({ type }, { tab: { id: 1 } }, () => {}), false);
   }
   console.log('passkeyProxy.test.js: status, passive recovery, concurrency, cancellation and diagnostics OK');
+
+  await sheet_requires_proven_source_and_single_current_claim();
+  await sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony();
 
   // Reload last because importing the worker registers fresh listeners on the mock APIs.
   resetState();

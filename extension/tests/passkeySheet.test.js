@@ -137,12 +137,17 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.deepEqual(dialog.querySelectorAll('dd').map((node) => node.textContent),
     [preferred.title, preferred.username, ceremony.rpId, ceremony.originUrl]);
   assert.equal(dialog.querySelector('img'), null, 'markup-like titles remain text');
-  const exposed = [...host.attrs.values(), host.textContent].join(' ');
-  for (const value of [preferred.title, preferred.username, preferred.id, ceremony.sheetId, ceremony.originUrl]) {
+  const exposed = [...host.attrs.values(), single.document.documentElement.textContent].join(' ');
+  for (const value of [preferred.title, preferred.username, preferred.id, ceremony.sheetId, ceremony.originUrl, ceremony.rpId]) {
     assert.ok(!exposed.includes(value));
   }
 
   const approve = single.button('approve');
+  click(approve);
+  single.elapsed(399);
+  click(approve);
+  assert.deepEqual(single.sent, [], 'trusted clicks during the guard cannot approve');
+  single.elapsed(1);
   assert.equal(key(single.close, 'Tab', { isTrusted: false, shiftKey: true }).defaultPrevented, undefined);
   assert.equal(key(single.close, 'Tab', { shiftKey: true }).defaultPrevented, true);
   assert.equal(shadow.activeElement, single.button('cancel'));
@@ -166,6 +171,10 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.equal(picker.controller.show({ ...ceremony, matches: [preferred, other] }), true);
   assert.ok(picker.shadow.textContent.includes(ceremony.rpId));
   assert.ok(picker.shadow.textContent.includes(ceremony.originUrl));
+  assert.ok(!picker.shadow.querySelectorAll('button').some((node) => node.textContent === t('passkeySaveAsNewEntry')));
+  click(picker.button(other.title, true));
+  assert.deepEqual(picker.sent, [], 'a get picker row also approves and needs the guard');
+  picker.elapsed(400);
   click(picker.button(other.title, true));
   expectAction(picker, 'passkeyGetApprove', { entryId: other.id });
 
@@ -173,6 +182,9 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   const save = harness();
   assert.equal(save.controller.show(create), true);
   assert.ok(save.shadow.textContent.includes(preferred.username));
+  click(save.button('save'));
+  assert.deepEqual(save.sent, []);
+  save.elapsed(400);
   click(save.button('save'));
   expectAction(save, 'passkeyCreateConfirm', { entryId: preferred.id, replace: false });
 
@@ -192,6 +204,9 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   click(replace.button('replace'), false);
   assert.deepEqual(replace.sent, []);
   click(replace.button('replace'));
+  assert.deepEqual(replace.sent, []);
+  replace.elapsed(400);
+  click(replace.button('replace'));
   expectAction(replace, 'passkeyCreateConfirm', { entryId: other.id, replace: true });
 
   const explicitNew = harness();
@@ -200,23 +215,38 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   click(explicitNew.button('chooseEntry'));
   click(explicitNew.button('back'));
   assert.ok(explicitNew.button('replace'));
+  explicitNew.elapsed(400);
   click(explicitNew.button('passkeySaveAsNewEntry'));
   expectAction(explicitNew, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
   const createPicker = harness();
   assert.equal(createPicker.controller.show({ ...create, preferredEntryId: undefined }), true);
   assert.equal(createPicker.shadow.querySelector('h2').textContent, t('chooseEntry'));
+  assert.ok(!createPicker.shadow.querySelectorAll('button').some((node) => node.textContent === t('back')));
+  createPicker.elapsed(400);
   click(createPicker.button('passkeySaveAsNewEntry'));
   expectAction(createPicker, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
   const noMatches = harness();
   assert.equal(noMatches.controller.show({ ...create, matches: [] }), true);
+  noMatches.elapsed(400);
   click(noMatches.button('save'));
   expectAction(noMatches, 'passkeyCreateConfirm', { entryId: null, replace: false });
 
   const escape = harness();
   assert.equal(escape.controller.show(ceremony), true);
-  assert.equal(key(escape.close, 'Escape').defaultPrevented, true);
+  const escapeDialog = escape.shadow.querySelector('[role="dialog"]');
+  const heading = escapeDialog.querySelector('h2');
+  escape.outside.focus();
+  heading.dispatchEvent(event('pointerdown', { isTrusted: false }));
+  assert.equal(escape.document.activeElement, escape.outside);
+  heading.dispatchEvent(event('pointerdown'));
+  assert.equal(escapeDialog.getAttribute('tabindex'), '-1');
+  assert.equal(escape.shadow.activeElement, escapeDialog);
+  assert.equal(key(escapeDialog, 'Tab', { shiftKey: true }).defaultPrevented, true);
+  assert.equal(escape.shadow.activeElement, escape.button('cancel'));
+  heading.dispatchEvent(event('pointerdown'));
+  assert.equal(key(escapeDialog, 'Escape').defaultPrevented, true);
   expectAction(escape, 'passkeyCancelUI');
 
   const close = harness();
