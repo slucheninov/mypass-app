@@ -355,6 +355,37 @@ it.each(["same minute", "unknown date"])("distinguishes matching title and date 
   expect(within(dialog).getByText(`Keep “${label} #1” and move “${label} #2” to Deleted?`)).toBeTruthy();
 });
 
+it("distinguishes a literal title from a generated duplicate label", async () => {
+  const fake = backend();
+  const literalTitle = "Primary login · Unknown date #1";
+  fake.state.entries.find(({ model }) => model.id === "a-secondary")!.model.title = "Primary login";
+  fake.state.entries.find(({ model }) => model.id === "m-imported")!.model.title = literalTitle;
+  const { sessionRef, groups } = await fake.handlers.entryDuplicates({});
+  const list = vi.spyOn(api, "entryDuplicates").mockResolvedValue({
+    sessionRef,
+    groups: groups.map((group) => ({
+      ...group,
+      members: group.members.map((member) =>
+        member.title === "Primary login" ? { ...member, modified: null } : member),
+    })),
+  });
+  onTestFinished(() => list.mockRestore());
+
+  await openSecurity(fake);
+  const keep = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Keep entry" });
+  const move = screen.getByRole<HTMLSelectElement>("combobox", { name: "Move entry to Deleted" });
+  const labels = Array.from(keep.options, (option) => option.label);
+  expect(labels).toHaveLength(3);
+  expect(new Set(labels).size).toBe(labels.length);
+
+  await userEvent.setup().selectOptions(move, "m-imported");
+  const keeperLabel = keep.selectedOptions[0]!.label;
+  const donorLabel = move.selectedOptions[0]!.label;
+  expect(within(keep).getByRole("option", { name: donorLabel })).toHaveProperty("value", "m-imported");
+  const dialog = await openReview();
+  expect(within(dialog).getByText(`Keep “${keeperLabel}” and move “${donorLabel}” to Deleted?`)).toBeTruthy();
+});
+
 it("reports_history_retention_failure_without_moving_the_donor", async () => {
   const fake = backend();
   fake.state.historyCannotRetain = true;

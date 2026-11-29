@@ -47,7 +47,7 @@
     }
   }
 
-  function memberLabel(group: Group, member: DuplicateMemberDto): string {
+  function initialMemberLabel(group: Group, member: DuplicateMemberDto): string {
     const sameTitle = group.members.filter((other) => other.title === member.title);
     if (sameTitle.length === 1) return member.title;
     const dateLabel = (modified: number | null) =>
@@ -58,6 +58,26 @@
     if (sameLabel.length === 1) return label;
     const ordinal = sameLabel.findIndex((other) => other.id === member.id) + 1;
     return `${label} #${ordinal}`;
+  }
+
+  function memberOptions(group: Group) {
+    const options = group.members.map((member) => ({
+      value: member.id,
+      label: initialMemberLabel(group, member),
+      revision: member.revision,
+    }));
+
+    // Modified labels end in distinct position suffixes. Each round with a collision
+    // changes at least one original label, and the first such round changes at least two.
+    for (let round = 1; round < options.length; round += 1) {
+      const counts = new Map<string, number>();
+      for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1);
+      if (counts.size === options.length) break;
+      options.forEach((option, index) => {
+        if ((counts.get(option.label) ?? 0) > 1) option.label += ` (${index + 1})`;
+      });
+    }
+    return options;
   }
 
   async function refresh() {
@@ -128,21 +148,21 @@
     if (editorOpen) review = null;
   });
 
-  function openReview(group: Group) {
+  function openReview(group: Group, options: ReturnType<typeof memberOptions>) {
     if (!current() || editorOpen || merging || refreshing || review) return;
-    const keeper = group.members.find((member) => member.id === group.keeperId);
-    const donor = group.members.find((member) => member.id === group.donorId);
-    if (!keeper || !donor || keeper.id === donor.id) return;
+    const keeper = options.find((option) => option.value === group.keeperId);
+    const donor = options.find((option) => option.value === group.donorId);
+    if (!keeper || !donor || keeper.value === donor.value) return;
 
     mergeFailed = false;
     review = {
-      keeperTitle: memberLabel(group, keeper),
-      donorTitle: memberLabel(group, donor),
+      keeperTitle: keeper.label,
+      donorTitle: donor.label,
       request: {
         sessionRef,
-        keeperId: keeper.id,
+        keeperId: keeper.value,
         keeperRevision: keeper.revision,
-        donorId: donor.id,
+        donorId: donor.value,
         donorRevision: donor.revision,
       },
     };
@@ -183,6 +203,7 @@
     <p class="empty" role="status">{t("No possible duplicates found")}</p>
   {:else if groups !== null}
     {#each groups as group (group.key)}
+      {@const options = memberOptions(group)}
       <fieldset>
         <legend>{group.domain}</legend>
         <label>
@@ -190,7 +211,7 @@
           <Select
             label={t("Keep entry")}
             value={group.keeperId}
-            options={group.members.map((member) => ({ value: member.id, label: memberLabel(group, member) }))}
+            {options}
             onchange={(id) => chooseKeeper(group, id)}
           />
         </label>
@@ -199,12 +220,11 @@
           <Select
             label={t("Move entry to Deleted")}
             value={group.donorId}
-            options={group.members.filter((member) => member.id !== group.keeperId)
-              .map((member) => ({ value: member.id, label: memberLabel(group, member) }))}
+            options={options.filter((option) => option.value !== group.keeperId)}
             onchange={(id) => (group.donorId = id)}
           />
         </label>
-        <Button disabled={editorOpen || merging || refreshing} onclick={() => openReview(group)}>{t("Merge duplicate logins")}</Button>
+        <Button disabled={editorOpen || merging || refreshing} onclick={() => openReview(group, options)}>{t("Merge duplicate logins")}</Button>
       </fieldset>
     {/each}
   {/if}
