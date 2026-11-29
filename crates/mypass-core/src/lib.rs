@@ -31,6 +31,9 @@ pub mod entry_ext;
 /// URL-based credential selection.
 pub mod matcher;
 
+/// Duplicate login detection and entry-content merge.
+pub mod duplicates;
+
 /// Pure UUID-keyed two-way vault merge.
 pub mod merge;
 
