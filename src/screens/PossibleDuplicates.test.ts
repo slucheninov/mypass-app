@@ -1,0 +1,226 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { expect, it } from "vitest";
+import type { DuplicateListDto } from "../lib/bindings";
+import { navigation } from "../lib/stores/navigation.svelte";
+import { expectNoAxeViolations } from "../test/axe";
+import { apiError, createFakeBackend, type FakeBackend } from "../test/fakeBackend";
+import { makeEntry, sessionStatus } from "../test/fixtures";
+import { calls, renderMainApp } from "../test/mainApp";
+
+function backend() {
+  const fake = createFakeBackend({ session: "unlocked" });
+  fake.state.entries.push(
+    makeEntry({ id: "preferred-id", title: "Primary login", password: "primary-password", modified: 3000 }),
+    makeEntry({ id: "second-id", title: "Secondary login", password: "secondary-password", modified: 2000 }),
+    makeEntry({ id: "third-id", title: "Imported login", password: "imported-password", modified: 1000 }),
+  );
+  fake.state.duplicateGroups = [
+    { domain: "example.com", memberIds: ["preferred-id", "second-id", "third-id"] },
+  ];
+  return fake;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+const chooseSecurity = () => userEvent.setup().click(screen.getByRole("treeitem", { name: /^Security\b/ }));
+const reviewButton = () => screen.getByRole("button", { name: "Merge duplicate logins" });
+
+async function openSecurity(fake: FakeBackend) {
+  await renderMainApp(fake);
+  await chooseSecurity();
+}
+
+async function openReview() {
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Merge duplicate logins" }));
+  return screen.getByRole("dialog", { name: "Merge duplicate logins" });
+}
+
+it("security_shows_duplicates_and_merges_the_user_chosen_pair", async () => {
+  const fake = backend();
+  const reviewed: DuplicateListDto = await fake.handlers.entryDuplicates({});
+  const original = fake.handlers.entryMerge;
+  const pending = deferred<null>();
+  fake.handlers.entryMerge = async (args) => {
+    await pending.promise;
+    return original(args);
+  };
+
+  await openSecurity(fake);
+  const keepControl = await screen.findByRole("combobox", { name: "Keep entry" });
+  const donorControl = screen.getByRole("combobox", { name: "Move entry to Deleted" });
+  const region = screen.getByRole("region", { name: "Possible duplicates" });
+  expect(screen.getByRole("heading", { name: "Possible duplicates" })).toBeTruthy();
+  expect(within(region).getByText("example.com")).toBeTruthy();
+  expect((keepControl as HTMLSelectElement).value).toBe("preferred-id");
+  expect((donorControl as HTMLSelectElement).value).toBe("second-id");
+  expect(screen.getByRole("listbox").contains(region)).toBe(false);
+  await expectNoAxeViolations(region);
+
+  const user = userEvent.setup();
+  await user.selectOptions(keepControl, "second-id");
+  expect((donorControl as HTMLSelectElement).value).toBe("preferred-id");
+  expect(within(donorControl).queryByRole("option", { name: "Secondary login" })).toBeNull();
+  await user.selectOptions(donorControl, "third-id");
+  let dialog = await openReview();
+  expect(within(dialog).getByText("Keep “Secondary login” and move “Imported login” to Deleted?")).toBeTruthy();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(reviewButton());
+  expect(calls(fake, "entryMerge")).toHaveLength(0);
+
+  dialog = await openReview();
+  const merge = within(dialog).getByRole("button", { name: "Merge" });
+  await fireEvent.click(merge);
+  await fireEvent.click(merge);
+  expect(calls(fake, "entryMerge").map(({ args }) => args)).toEqual([{
+    request: {
+      sessionRef: reviewed.sessionRef,
+      keeperId: "second-id",
+      keeperRevision: reviewed.groups[0]!.members[1]!.revision,
+      donorId: "third-id",
+      donorRevision: reviewed.groups[0]!.members[2]!.revision,
+    },
+  }]);
+
+  await act(() => pending.resolve(null));
+  await waitFor(() => expect(within(region).queryAllByRole("option", { name: "Imported login" })).toHaveLength(0));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(screen.getByRole("listbox")).getByText("Weak password")).toBeTruthy();
+
+  await user.click(screen.getByRole("treeitem", { name: /^Deleted\b/ }));
+  const deleted = within(screen.getByRole("listbox"));
+  expect(await deleted.findByRole("option", { name: /^Imported login/ })).toBeTruthy();
+  expect(deleted.queryByRole("option", { name: /^Secondary login/ })).toBeNull();
+});
+
+it.each(["lock", "vault switch", "scope change"] as const)(
+  "lock_or_vault_switch_discards_late_duplicate_results (%s)",
+  async (change) => {
+    const fake = backend();
+    const stale: DuplicateListDto = await fake.handlers.entryDuplicates({});
+    await openSecurity(fake);
+    await openReview();
+
+    const pending = deferred<DuplicateListDto>();
+    const original = fake.handlers.entryDuplicates;
+    fake.handlers.entryDuplicates = () => pending.promise;
+    const beforeRefresh = calls(fake, "entryDuplicates").length;
+    await fake.emit("vaultChanged", null);
+    await waitFor(() => expect(calls(fake, "entryDuplicates")).toHaveLength(beforeRefresh + 1));
+
+    if (change === "scope change") {
+      await userEvent.setup().click(screen.getByRole("treeitem", { name: /^All\b/ }));
+    } else {
+      await fake.emit("sessionChanged", change === "lock"
+        ? sessionStatus("locked")
+        : { ...sessionStatus("unlocked"), vaultPath: "/vaults/another.kdbx" });
+    }
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Possible duplicates" })).toBeNull());
+
+    if (change === "lock") await fake.emit("sessionChanged", sessionStatus("unlocked"));
+    fake.handlers.entryDuplicates = original;
+    fake.state.duplicateGroups = [];
+    await chooseSecurity();
+    await screen.findByText("No possible duplicates found");
+    await act(() => pending.resolve(stale));
+    expect(screen.getByText("No possible duplicates found")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls(fake, "entryMerge")).toHaveLength(0);
+  },
+);
+
+it("opening_an_editor_closes_review_and_disables_merge", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  await openReview();
+
+  const model = await fake.handlers.entryEditModel({ id: "e-gitlab" });
+  await act(() => navigation.requestOpenEditor(model));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((reviewButton() as HTMLButtonElement).disabled).toBe(true);
+  await userEvent.setup().click(reviewButton());
+  expect(calls(fake, "entryMerge")).toHaveLength(0);
+
+  await act(() => navigation.closeEditor());
+  expect((reviewButton() as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a_stale_merge_reports_the_problem_and_reloads_with_the_current_revisions", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  const dialog = await openReview();
+  const reviewed: DuplicateListDto = await fake.handlers.entryDuplicates({});
+  const preferred = fake.state.entries.find(({ model }) => model.id === "preferred-id")!;
+  preferred.model.title = "Renamed primary login";
+  preferred.modified += 1;
+  const current: DuplicateListDto = await fake.handlers.entryDuplicates({});
+  await fake.emit("vaultChanged", null);
+  await within(screen.getByRole("combobox", { name: "Keep entry" }))
+    .findByRole("option", { name: "Renamed primary login" });
+  expect(within(dialog).getByText("Keep “Primary login” and move “Secondary login” to Deleted?")).toBeTruthy();
+
+  const beforeRefresh = calls(fake, "entryDuplicates").length;
+  await userEvent.setup().click(within(dialog).getByRole("button", { name: "Merge" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.",
+  );
+  await waitFor(() => expect(calls(fake, "entryDuplicates")).toHaveLength(beforeRefresh + 1));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls(fake, "entryMerge")[0]?.args.request).toMatchObject({
+    keeperRevision: reviewed.groups[0]!.members[0]!.revision,
+  });
+
+  await userEvent.setup().click(within(await openReview()).getByRole("button", { name: "Merge" }));
+  expect(calls(fake, "entryMerge")[1]?.args.request).toMatchObject({
+    keeperRevision: current.groups[0]!.members[0]!.revision,
+  });
+});
+
+it("a_merge_error_after_lock_does_not_reopen_review_or_refresh_the_new_view", async () => {
+  const fake = backend();
+  const pending = deferred<null>();
+  fake.handlers.entryMerge = () => pending.promise;
+  await openSecurity(fake);
+  await userEvent.setup().click(within(await openReview()).getByRole("button", { name: "Merge" }));
+  expect(calls(fake, "entryMerge")).toHaveLength(1);
+
+  await fake.emit("sessionChanged", sessionStatus("locked"));
+  await screen.findByTestId("unlock-screen");
+  await fake.emit("sessionChanged", sessionStatus("unlocked"));
+  await chooseSecurity();
+  await screen.findByRole("combobox", { name: "Keep entry" });
+  const beforeError = calls(fake, "entryDuplicates").length;
+  await act(() => pending.reject(apiError("changedOnDisk")));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(calls(fake, "entryDuplicates")).toHaveLength(beforeError);
+});
+
+it("uses_only_the_latest_refresh_when_duplicate_responses_arrive_out_of_order", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  await screen.findByRole("combobox", { name: "Keep entry" });
+  const stale: DuplicateListDto = await fake.handlers.entryDuplicates({});
+  const pending = deferred<DuplicateListDto>();
+  fake.handlers.entryDuplicates = () => pending.promise;
+  const beforeRefresh = calls(fake, "entryDuplicates").length;
+  await fake.emit("vaultChanged", null);
+  await waitFor(() => expect(calls(fake, "entryDuplicates")).toHaveLength(beforeRefresh + 1));
+
+  fake.handlers.entryDuplicates = () => ({ ...stale, groups: [] });
+  await fake.emit("vaultChanged", null);
+  await screen.findByText("No possible duplicates found");
+  await act(() => pending.resolve(stale));
+  expect(screen.getByText("No possible duplicates found")).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Keep entry" })).toBeNull();
+});

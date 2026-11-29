@@ -590,5 +590,13 @@
   "Touch your Touch ID sensor": "Lege deinen Finger auf Touch ID",
   "Touch ID didn’t recognize your fingerprint 3 times. Enter your master password.": "Touch ID hat deinen Fingerabdruck dreimal nicht erkannt. Gib dein Master-Passwort ein.",
   "Try Touch ID again": "Touch ID erneut versuchen",
-  "Not recognized. Try again.": "Nicht erkannt. Versuche es erneut."
+  "Not recognized. Try again.": "Nicht erkannt. Versuche es erneut.",
+  "Possible duplicates": "Mögliche Duplikate",
+  "No possible duplicates found": "Keine möglichen Duplikate gefunden",
+  "Keep entry": "Eintrag behalten",
+  "Move entry to Deleted": "Eintrag in den Papierkorb verschieben",
+  "Merge duplicate logins": "Doppelte Anmeldedaten zusammenführen",
+  "Keep “{0}” and move “{1}” to Deleted?": "„{0}“ behalten und „{1}“ in den Papierkorb verschieben?",
+  "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.": "Die Einträge konnten nicht zusammengeführt werden. Aktualisieren Sie die Liste und prüfen Sie die Einstellungen für Papierkorb und Verlauf des Tresors.",
+  "Merge": "Zusammenführen"
 }

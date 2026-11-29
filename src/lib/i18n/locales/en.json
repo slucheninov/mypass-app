@@ -590,5 +590,13 @@
   "Touch your Touch ID sensor": "Touch your Touch ID sensor",
   "Touch ID didn’t recognize your fingerprint 3 times. Enter your master password.": "Touch ID didn’t recognize your fingerprint 3 times. Enter your master password.",
   "Try Touch ID again": "Try Touch ID again",
-  "Not recognized. Try again.": "Not recognized. Try again."
+  "Not recognized. Try again.": "Not recognized. Try again.",
+  "Possible duplicates": "Possible duplicates",
+  "No possible duplicates found": "No possible duplicates found",
+  "Keep entry": "Keep entry",
+  "Move entry to Deleted": "Move entry to Deleted",
+  "Merge duplicate logins": "Merge duplicate logins",
+  "Keep “{0}” and move “{1}” to Deleted?": "Keep “{0}” and move “{1}” to Deleted?",
+  "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.": "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.",
+  "Merge": "Merge"
 }

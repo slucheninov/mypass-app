@@ -590,5 +590,13 @@
   "Touch your Touch ID sensor": "Приложите палец к Touch ID",
   "Touch ID didn’t recognize your fingerprint 3 times. Enter your master password.": "Touch ID не распознал отпечаток 3 раза. Введите мастер-пароль.",
   "Try Touch ID again": "Попробовать Touch ID снова",
-  "Not recognized. Try again.": "Не распознано. Попробуйте ещё раз."
+  "Not recognized. Try again.": "Не распознано. Попробуйте ещё раз.",
+  "Possible duplicates": "Возможные дубликаты",
+  "No possible duplicates found": "Возможных дубликатов не найдено",
+  "Keep entry": "Оставить запись",
+  "Move entry to Deleted": "Переместить запись в раздел «Удалено»",
+  "Merge duplicate logins": "Объединить дубликаты учётных записей",
+  "Keep “{0}” and move “{1}” to Deleted?": "Оставить «{0}» и переместить «{1}» в раздел «Удалено»?",
+  "Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.": "Не удалось объединить записи. Обновите список и проверьте настройки удалённых записей и истории хранилища.",
+  "Merge": "Объединить"
 }

@@ -254,6 +254,15 @@ const SCENARIOS: Record<string, Scenario> = {
     await click(user, opener);
     return { dialog: "Drafts", opener };
   },
+  "src/screens/PossibleDuplicates.svelte#Merge duplicate logins": async (user) => {
+    await unlocked((fake) => {
+      fake.state.duplicateGroups = [{ domain: "example.com", memberIds: ["e-github", "e-gitlab"] }];
+    });
+    await click(user, screen.getByRole("treeitem", { name: /^Security\b/ }));
+    const opener = await screen.findByRole("button", { name: "Merge duplicate logins" });
+    await click(user, opener);
+    return { dialog: "Merge duplicate logins", opener };
+  },
   "src/screens/History.svelte#History": async (user) => {
     await unlocked((f) =>
       f.state.entries.push(makeEntry({ id: "e-r", title: "Router", modified: 5, history: [{ modified: 1, title: "R1", password: "x" }] })),
