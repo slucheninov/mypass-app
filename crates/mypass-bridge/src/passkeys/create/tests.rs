@@ -600,6 +600,23 @@ fn create_account_match_uses_additional_urls_and_respects_psl_and_entry_exclusio
 }
 
 #[test]
+fn create_matches_an_account_with_whitespace_on_both_sides() {
+    let mut db = fast_database("Imported account");
+    let mut login = microsoft_login();
+    login.set_field("UserName", "  l.slava@hotmail.com\t", false);
+    login.set_uri_match_mode(UriMatchMode::Host);
+    let id = login.uuid;
+    db.add_entry(db.root_id(), login, Timestamp::now()).unwrap();
+    let (f, _svc) = passkey_fx_with_db(db);
+
+    let mut request = request_json(MICROSOFT_ORIGIN, Some(MICROSOFT_RP), &[]);
+    request["user"]["name"] = json!(" L.SLAVA@HOTMAIL.COM  ");
+    let pending = create_with(&f, 1, &request.to_string(), MICROSOFT_ORIGIN);
+    assert_eq!(offered(&pending), [id]);
+    assert_eq!(preferred(&pending).as_deref(), Some(wire_id(id).as_str()));
+}
+
+#[test]
 fn create_skips_account_preference_for_blank_usernames() {
     let mut db = fast_database("Blank login");
     for name in ["", " "] {
@@ -1573,7 +1590,7 @@ fn undo_leaves_an_entry_changed_after_the_write() {
 }
 
 #[test]
-fn replace_refuses_a_passkey_stored_for_another_rp() {
+fn create_omits_and_refuses_an_origin_match_with_a_foreign_passkey() {
     let (f, _svc, ids) = sample_fx();
     // The login's URL matches the page, but its passkey belongs to a sibling relying party.
     f.session
@@ -1586,7 +1603,7 @@ fn replace_refuses_a_passkey_stored_for_another_rp() {
         })
         .unwrap();
     let before = snapshot(&f);
-    assert!(offered(&create(&f, 56, &[])).contains(&ids.login));
+    assert!(!offered(&create(&f, 56, &[])).contains(&ids.login));
     assert_failure(
         &confirm_into(&f, 56, ids.login, true),
         "NotAllowedError",

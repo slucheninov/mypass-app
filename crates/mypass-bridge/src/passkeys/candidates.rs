@@ -3,8 +3,9 @@
 //! again inside its one `mutate`, against the vault as it is at that moment.
 //!
 //! Create uses `matcher::credential_candidates` for origin matches, then adds same-RP passkeys
-//! and logins for the same account on a shared registrable domain. Get uses the stored rpId
-//! lookup. Each lookup excludes never-mode entries, the bin and generator history.
+//! and logins for the same account on a shared registrable domain. Create excludes entries with
+//! a foreign stored rpId. Get looks up the stored rpId. Each lookup excludes never-mode
+//! entries, the bin and generator history.
 //! Relying party ids are compared as `psl::canonical_host` on both sides (R13): KeePassXC and
 //! other tools may have stored `Example.COM`.
 
@@ -82,6 +83,7 @@ pub fn create_candidates<'a>(
     let mut seen = HashSet::new();
     let matches = credential_candidates(db, origin)
         .into_iter()
+        .filter(|entry| !has_foreign_rp(entry, rp_id))
         .chain(passkey_entries(db, rp_id))
         .chain(account_matches)
         .filter(|entry| seen.insert(entry.uuid))
@@ -98,7 +100,8 @@ fn account_matches<'a>(
     rp_id: &str,
     user_name: &str,
 ) -> Vec<&'a Entry> {
-    if user_name.trim().is_empty() {
+    let user_name = user_name.trim();
+    if user_name.is_empty() {
         return Vec::new();
     }
     let domains = [account_domain(origin), account_domain(rp_id)];
@@ -112,7 +115,7 @@ fn account_matches<'a>(
         .filter(|entry| {
             entry
                 .field("UserName")
-                .is_some_and(|stored| stored.to_lowercase() == user_name)
+                .is_some_and(|stored| stored.trim().to_lowercase() == user_name)
         })
         .filter(|entry| !has_foreign_rp(entry, rp_id))
         .filter(|entry| {

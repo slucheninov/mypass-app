@@ -51,7 +51,7 @@ use mypass_kdbx::{Database, Entry, Timestamp};
 use mypass_session::session::SessionError;
 use uuid::Uuid;
 
-use super::candidates::{create_candidates, excluded_credential_exists, has_foreign_rp};
+use super::candidates::{create_candidates, excluded_credential_exists};
 use super::errors::{create_error, page_error, INVALID_STATE, NOT_ALLOWED};
 use super::pending::PendingCreate;
 use super::{PasskeyContext, PasskeyService};
@@ -385,11 +385,6 @@ fn confirm_in_vault_verified(
         // `replace` here; nothing is overwritten without consent, and the user can retry.
         if PasskeyRecord::has_private_key(entry) && !replace {
             return Err(Refusal::HasKey);
-        }
-        // A passkey stored for another relying party (a sibling subdomain whose entry URL still
-        // matches the page) is never overwritten from this one, with or without consent.
-        if has_foreign_rp(entry, rp_id) {
-            return Err(Refusal::NotCandidate);
         }
     }
 
