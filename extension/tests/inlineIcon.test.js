@@ -1,4 +1,5 @@
 const assert = require('node:assert');
+const { test } = require('node:test');
 
 function fakeInput(attrs = {}, extra = {}) {
   return {
@@ -787,6 +788,56 @@ console.log('inlineIcon.test.js: shadow host separation OK');
 
 const { buildPanelContent } = require('../content.js');
 const { letterFromTitle, colorForTitle } = require('../shared/entry-visuals.js');
+
+test('six_inline_matches_keep_the_first_and_scroll_to_the_last', () => {
+  const expectedIds = ['hikvision', 'login-2', 'login-3', 'login-4', 'login-5', 'login-6'];
+  const entries = expectedIds.map((id, index) => ({
+    id,
+    title: index === 0 ? 'Cams.Hikvision google' : `Login ${index + 1}`,
+    username: index < 2 ? 'cams.hikvision@gmail.com' : `user-${index + 1}`,
+    entryType: 'Login',
+    hasTotp: index % 2 === 1,
+  }));
+  const response = { type: 'credentialList', credentials: entries };
+  const renderedEntryIds = (kind, settings) => {
+    const routed = chooseInlinePanel(response, kind, settings);
+    const content = buildPanelContent(fakeDocument, routed, {});
+    return content.root.children.map((row) => row.getAttribute('data-entry-id')).filter(Boolean);
+  };
+  for (const kind of ['username', 'password']) {
+    const renderedIds = renderedEntryIds(kind, { showLogins: true });
+    assert.deepEqual(renderedIds, expectedIds);
+  }
+  assert.deepEqual(renderedEntryIds('otp', { showLogins: true }), ['login-2', 'login-4', 'login-6']);
+  assert.deepEqual(renderedEntryIds('password', { showLogins: false }), []);
+  // The fixture checks actual scroll position in Chromium. Node pins the scrollable surface.
+  assert.match(PANEL_HOST_STYLE, /\.panel\{[^}]*overflow-y:auto/);
+});
+
+test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
+  t.mock.method(Date, 'now', () => 29_999);
+  const content = buildPanelContent(fakeDocument, { panel: 'entries', entries: [withTotp] }, {});
+  const ring = content.rows[0].children.find((element) => element.getAttribute('class') === 'ring');
+  const [svg] = ring.children;
+  assert.equal(svg.getAttribute('viewBox'), '0 0 20 20');
+  assert.equal(svg.children.length, 2, 'the nearly empty arc needs a full track behind it');
+  const [track, arc] = svg.children;
+  assert.equal(svg.getAttribute('width'), '18');
+  assert.equal(svg.getAttribute('height'), '18');
+  assert.equal(track.getAttribute('r'), '8');
+  assert.equal(track.getAttribute('fill'), 'none');
+  assert.equal(track.getAttribute('stroke-width'), '2');
+  assert.equal(track.getAttribute('stroke-dasharray'), null);
+  assert.equal(track.style.strokeDashoffset, undefined);
+  assert.equal(arc.getAttribute('stroke-width'), '2');
+  assert.equal(arc.getAttribute('r'), '8');
+  assert.equal(arc.getAttribute('transform'), 'rotate(-90 10 10)');
+  const numberOfAnimatedCircles = content.ringCircles.length;
+  assert.equal(numberOfAnimatedCircles, 1);
+  assert.equal(content.ringCircles[0], arc);
+  assert.ok(Number(arc.style.strokeDashoffset) > Number(arc.getAttribute('stroke-dasharray')) * 0.999);
+  assert.match(PANEL_HOST_STYLE, /\.ring\{[^}]*width:18px;height:18px/);
+});
 
 const selectCalls = [];
 const entriesPanel = buildPanelContent(

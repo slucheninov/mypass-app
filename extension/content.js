@@ -822,6 +822,7 @@
     '.row-more:hover,.row-more:focus-visible{background:#f5f5f7;}' +
     '.section{padding:6px 10px 2px;color:#6e6e73;font-size:11px;font-weight:600;}' +
     '.ring svg{display:block;width:100%;height:100%;}' +
+    '.ring-track{stroke:#d2d2d7;}' +
     '.message{padding:7px 10px;color:#6e6e73;}' +
     '.settings-row{margin-top:2px;border-top:1px solid #e5e5ea;border-radius:0 0 6px 6px;' +
     'color:#6e6e73;font-size:12px;}' +
@@ -845,8 +846,9 @@
     '.entry-username{color:#98989d;}' +
     '.message{color:#98989d;}' +
     '.settings-row{border-top-color:#3a3a3c;color:#98989d;}' +
+    '.ring-track{stroke:#555558;}' +
     // Slightly brighter green so the 2FA ring stays legible against the dark panel surface.
-    '.ring circle{stroke:#30d158;}' +
+    '.ring-arc{stroke:#30d158;}' +
     '}';
 
   // The shared scaffolding behind both surfaces: a light-DOM host carrying our marker,
@@ -1208,22 +1210,30 @@
 
     const svg = doc.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('focusable', 'false');
 
+    const track = doc.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('class', 'ring-track');
     const circle = doc.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', '10');
-    circle.setAttribute('cy', '10');
-    circle.setAttribute('r', String(PANEL_RING_RADIUS));
-    circle.setAttribute('fill', 'none');
+    circle.setAttribute('class', 'ring-arc');
+    for (const outline of [track, circle]) {
+      outline.setAttribute('cx', '10');
+      outline.setAttribute('cy', '10');
+      outline.setAttribute('r', String(PANEL_RING_RADIUS));
+      outline.setAttribute('fill', 'none');
+      outline.setAttribute('stroke-width', '2');
+    }
     circle.setAttribute('stroke', '#34c759');
-    circle.setAttribute('stroke-width', '2');
     circle.setAttribute('stroke-linecap', 'round');
     circle.setAttribute('transform', 'rotate(-90 10 10)');
     circle.setAttribute('stroke-dasharray', String(PANEL_RING_CIRCUMFERENCE));
     const fraction = panelRingFraction(Date.now());
     circle.style.strokeDashoffset = String(PANEL_RING_CIRCUMFERENCE * (1 - fraction));
 
+    svg.appendChild(track);
     svg.appendChild(circle);
     wrapper.appendChild(svg);
     return { wrapper, circle };
