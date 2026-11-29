@@ -322,6 +322,39 @@ it("labels_same_title_entries_with_their_localized_modified_dates", async () => 
   )).toBeTruthy();
 });
 
+it.each(["same minute", "unknown date"])("distinguishes matching title and date labels (%s)", async (collision) => {
+  const fake = backend();
+  const keeper = fake.state.entries.find(({ model }) => model.id === "z-primary")!;
+  const donor = fake.state.entries.find(({ model }) => model.id === "a-secondary")!;
+  donor.model.title = keeper.model.title;
+  donor.modified = keeper.modified - 1_000;
+  const unknown = collision === "unknown date";
+  if (unknown) {
+    const readDuplicates = api.entryDuplicates;
+    const list = vi.spyOn(api, "entryDuplicates").mockImplementation(async () => {
+      const { groups, sessionRef } = await readDuplicates();
+      return {
+        sessionRef,
+        groups: groups.map((group) => ({
+          ...group,
+          members: group.members.map((member) =>
+            member.title === keeper.model.title ? { ...member, modified: null } : member),
+        })),
+      };
+    });
+    onTestFinished(() => list.mockRestore());
+  }
+  const label = `Primary login · ${unknown ? "Unknown date" : formatDate(keeper.modified, "datetime")}`;
+  await openSecurity(fake);
+  const keep = await screen.findByRole("combobox", { name: "Keep entry" });
+  const move = screen.getByRole("combobox", { name: "Move entry to Deleted" });
+  expect(within(keep).getByRole("option", { name: `${label} #1` })).toHaveProperty("value", keeper.model.id);
+  expect(within(keep).getByRole("option", { name: `${label} #2` })).toHaveProperty("value", donor.model.id);
+  expect(within(move).getByRole("option", { name: `${label} #2` })).toHaveProperty("value", donor.model.id);
+  const dialog = await openReview();
+  expect(within(dialog).getByText(`Keep “${label} #1” and move “${label} #2” to Deleted?`)).toBeTruthy();
+});
+
 it("reports_history_retention_failure_without_moving_the_donor", async () => {
   const fake = backend();
   fake.state.historyCannotRetain = true;

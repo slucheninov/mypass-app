@@ -48,11 +48,16 @@
   }
 
   function memberLabel(group: Group, member: DuplicateMemberDto): string {
-    if (!group.members.some((other) => other.id !== member.id && other.title === member.title)) {
-      return member.title;
-    }
-    const modified = member.modified === null ? t("Unknown date") : formatDate(member.modified, "datetime");
-    return `${member.title} · ${modified}`;
+    const sameTitle = group.members.filter((other) => other.title === member.title);
+    if (sameTitle.length === 1) return member.title;
+    const dateLabel = (modified: number | null) =>
+      modified === null ? t("Unknown date") : formatDate(modified, "datetime");
+    const modified = dateLabel(member.modified);
+    const label = `${member.title} · ${modified}`;
+    const sameLabel = sameTitle.filter((other) => dateLabel(other.modified) === modified);
+    if (sameLabel.length === 1) return label;
+    const ordinal = sameLabel.findIndex((other) => other.id === member.id) + 1;
+    return `${label} #${ordinal}`;
   }
 
   async function refresh() {
