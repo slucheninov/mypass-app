@@ -3,7 +3,8 @@
 //! the app.
 //!
 //! Three unprotected custom fields hold it:
-//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`;
+//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`, `x`;
+//!   `twitter` is accepted as a legacy spelling of `x`;
 //! - `MyPass.SignIn.lastUsed`: when the extension last saw the click, RFC 3339 UTC
 //!   (`YYYY-MM-DDTHH:MM:SSZ`), absent when the user picked the method in the editor;
 //! - `MyPass.SignIn.host`: the lowercase host of the page the click happened on, absent when the
@@ -33,15 +34,17 @@ pub enum SignInProvider {
     Apple,
     Microsoft,
     Github,
+    X,
 }
 
 impl SignInProvider {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Google,
         Self::Facebook,
         Self::Apple,
         Self::Microsoft,
         Self::Github,
+        Self::X,
     ];
 
     /// The stored and wire spelling.
@@ -53,13 +56,18 @@ impl SignInProvider {
             Self::Apple => "apple",
             Self::Microsoft => "microsoft",
             Self::Github => "github",
+            Self::X => "x",
         }
     }
 
-    /// The exact stored spelling (lowercase, no surrounding space); anything else is `None`.
+    /// Parses canonical stored spellings and the legacy `twitter` alias exactly as written.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.as_str() == s)
+        if s == "twitter" {
+            Some(Self::X)
+        } else {
+            Self::ALL.into_iter().find(|p| p.as_str() == s)
+        }
     }
 }
 
@@ -107,9 +115,9 @@ pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, n
     }
 }
 
-/// Sets the method chosen in the editor. The same provider as stored keeps its last use and
-/// host; another one drops them (they belonged to the old method); `None` removes all fields. Returns
-/// nothing: the caller compares the whole entry to see whether anything changed.
+/// Writes the canonical spelling of the method chosen in the editor. The same provider as stored
+/// keeps its last use and host; another one drops them. `None` clears a known method. The caller
+/// compares the whole entry to see whether anything changed.
 pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>) {
     match provider {
         None => {
@@ -126,10 +134,10 @@ pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>)
         }
         Some(p) => {
             if sign_in_of(entry).map(|s| s.provider) != Some(p) {
-                entry.set_field(SIGN_IN_PROVIDER, p.as_str(), false);
                 entry.remove_field(SIGN_IN_LAST_USED);
                 entry.remove_field(SIGN_IN_HOST);
             }
+            entry.set_field(SIGN_IN_PROVIDER, p.as_str(), false);
         }
     }
 }
@@ -160,9 +168,28 @@ mod tests {
                 serde_json::json!(p.as_str())
             );
         }
-        for bad in ["Google", " google", "twitter", "", "git hub"] {
+        for bad in ["Google", " google", "", "git hub"] {
             assert_eq!(SignInProvider::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn sign_in_x_alias_parses_to_a_distinct_canonical_id() {
+        use std::collections::HashSet;
+
+        assert_eq!(
+            SignInProvider::parse("twitter").map(SignInProvider::as_str),
+            Some("x")
+        );
+        assert_eq!(SignInProvider::parse("Twitter"), None);
+        assert_eq!(SignInProvider::parse(" x"), None);
+        assert_eq!(serde_json::to_value(SignInProvider::X).unwrap(), "x");
+        let ids: HashSet<_> = SignInProvider::ALL
+            .into_iter()
+            .map(SignInProvider::as_str)
+            .collect();
+        assert_eq!(ids.len(), 6);
+        assert!(ids.contains("x"));
     }
 
     #[test]
@@ -191,7 +218,7 @@ mod tests {
     #[test]
     fn unknown_provider_and_bad_date_read_leniently() {
         let mut e = Entry::new(Timestamp(0));
-        e.set_field(SIGN_IN_PROVIDER, "twitter", false);
+        e.set_field(SIGN_IN_PROVIDER, "mastodon", false);
         assert_eq!(sign_in_of(&e), None);
         e.set_field(SIGN_IN_PROVIDER, "apple", false);
         e.set_field(SIGN_IN_LAST_USED, "yesterday", false);
@@ -224,9 +251,9 @@ mod tests {
         set_sign_in_provider(&mut e, None);
         assert_eq!(e.field(SIGN_IN_PROVIDER), None);
         // An unknown stored value survives a save that did not pick a method.
-        e.set_field(SIGN_IN_PROVIDER, "twitter", false);
+        e.set_field(SIGN_IN_PROVIDER, "mastodon", false);
         set_sign_in_provider(&mut e, None);
-        assert_eq!(e.field(SIGN_IN_PROVIDER), Some("twitter"));
+        assert_eq!(e.field(SIGN_IN_PROVIDER), Some("mastodon"));
         set_sign_in_provider(&mut e, Some(SignInProvider::Microsoft));
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("microsoft"));
     }

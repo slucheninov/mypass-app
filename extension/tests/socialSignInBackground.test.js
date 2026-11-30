@@ -77,7 +77,7 @@ test("records from the wrong place never reach the app", async () => {
     [good, page("https://shop.example/", { frameId: 3 })],
     [good, page("http://shop.example/")],
     [good, page("https://other.example/")],
-    [{ ...good, provider: "twitter" }, page("https://shop.example/")],
+    [{ ...good, provider: "mastodon" }, page("https://shop.example/")],
   ]) assert.deepEqual(await request(message, sender), { type: "error", message: "invalid_request" });
   assert.deepEqual(nativeCalls, []);
 });

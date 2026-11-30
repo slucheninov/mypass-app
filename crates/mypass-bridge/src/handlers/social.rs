@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn unknown_providers_are_refused() {
         let (f, _) = sample_fx();
-        for p in ["twitter", "Google", ""] {
+        for p in ["mastodon", "Google", ""] {
             let r = record(&f, "https://github.com/login", p);
             assert_eq!(error_message(&r), "unknown sign-in provider", "{p}");
         }

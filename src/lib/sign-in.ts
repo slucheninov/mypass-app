@@ -2,7 +2,7 @@
 // same in every language, so they are not catalog strings.
 import type { SignInProvider } from "./bindings";
 
-export const SIGN_IN_PROVIDERS: readonly SignInProvider[] = ["google", "facebook", "apple", "microsoft", "github"];
+export const SIGN_IN_PROVIDERS: readonly SignInProvider[] = ["google", "facebook", "apple", "microsoft", "github", "x"];
 
 export const PROVIDER_NAME: Record<SignInProvider, string> = {
   google: "Google",
@@ -10,4 +10,5 @@ export const PROVIDER_NAME: Record<SignInProvider, string> = {
   apple: "Apple",
   microsoft: "Microsoft",
   github: "GitHub",
+  x: "X",
 };

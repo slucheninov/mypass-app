@@ -3682,6 +3682,53 @@ mod tests {
     }
 
     #[test]
+    fn sign_in_x_alias_is_read_without_migration_and_canonical_on_write() {
+        use crate::sign_in::{
+            sign_in_host, sign_in_of, SignIn, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED,
+            SIGN_IN_PROVIDER,
+        };
+
+        let f = fx();
+        let id = f.create(|m| m.title = "example.com".into());
+        let last_used = "2023-11-14T22:13:20Z";
+        f.session
+            .mutate(|db, now| {
+                db.update_entry(id, now, |e| {
+                    e.set_field(SIGN_IN_PROVIDER, "twitter", false);
+                    e.set_field(SIGN_IN_HOST, "www.example.com", false);
+                    e.set_field(SIGN_IN_LAST_USED, last_used, false);
+                })?;
+                Ok(())
+            })
+            .unwrap();
+
+        let expected = Some(SignIn {
+            provider: SignInProvider::X,
+            last_used: Some(Timestamp(1_700_000_000)),
+        });
+        assert_eq!(sign_in_of(&f.entry(id)), expected);
+        assert_eq!(f.model(id).sign_in_provider, Some(SignInProvider::X));
+
+        f.edit(id, |m| m.title = "Example".into());
+        let entry = f.entry(id);
+        assert_eq!(entry.title(), "Example");
+        assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("twitter"));
+        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some(last_used));
+        assert_eq!(sign_in_host(&entry), Some("www.example.com"));
+
+        f.edit(id, |m| {
+            m.sign_in_edit = SignInEdit::Set {
+                provider: SignInProvider::X,
+            };
+        });
+        let explicit_x = f.entry(id);
+        assert_eq!(explicit_x.field(SIGN_IN_PROVIDER), Some("x"));
+        assert_eq!(explicit_x.field(SIGN_IN_LAST_USED), Some(last_used));
+        assert_eq!(sign_in_of(&explicit_x), expected);
+        assert_eq!(sign_in_host(&explicit_x), Some("www.example.com"));
+    }
+
+    #[test]
     fn edit_model_without_sign_in_provider_still_deserialises() {
         let f = fx();
         let mut json = serde_json::to_value(new_model(EntryTypeDto::Login, f.root)).unwrap();

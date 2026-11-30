@@ -11,6 +11,7 @@
     apple: { letter: "A", bg: "#1d1d1f" },
     microsoft: { letter: "M", bg: "#737373" },
     github: { letter: "G", bg: "#24292f" },
+    x: { letter: "X", bg: "#000000" },
   };
 </script>
 

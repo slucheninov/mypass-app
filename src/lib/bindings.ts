@@ -1791,7 +1791,7 @@ export type SignInEdit =
 { op: "clear" };
 
 /**  A social sign-in provider MyPass recognises. */
-export type SignInProvider = "google" | "facebook" | "apple" | "microsoft" | "github";
+export type SignInProvider = "google" | "facebook" | "apple" | "microsoft" | "github" | "x";
 
 /**
  *  Why a CSV data row was not imported. A stable code: the UI localises it, the backend never

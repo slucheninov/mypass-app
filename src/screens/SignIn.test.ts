@@ -94,11 +94,12 @@ describe("sign-in method", () => {
       "Apple",
       "Microsoft",
       "GitHub",
+      "X",
     ]);
-    await user().selectOptions(select, "apple");
+    await user().selectOptions(select, "x");
     await user().click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "entrySave")).toHaveLength(1));
-    expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "apple" });
+    expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "x" });
   });
 
   it("editor_none_clears_the_method", async () => {
