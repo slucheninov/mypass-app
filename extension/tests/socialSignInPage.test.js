@@ -297,6 +297,32 @@ for (const reply of [xMethod, { type: 'queued' }]) {
   });
 }
 
+for (const [description, reply] of [
+  ['an invalid_request error', { type: 'error', message: 'invalid_request' }],
+  ['a success for a different provider', google],
+]) {
+  test(`trusted Remember can be retried after ${description}`, () => {
+    const w = worldWithSocialButtons();
+    w.replies.push({ ...google, unconfirmed: observedX });
+    w.actionReplies.push(reply, xMethod);
+    const page = social.startPage(w.env);
+    const request = {
+      type: 'actOnSocialSignIn', action: 'confirm', pageUrl: w.env.location.href, observation: observedX,
+    };
+
+    activate(ringParts(w).controls[0]);
+    assert.deepEqual(w.sent.slice(1), [request]);
+    const { ring, controls } = ringParts(w);
+    assert.equal(page.snapshot().ringed, w.xButton);
+    assert.match(ring.style.cssText, /border:2px dashed /);
+    assert.deepEqual(controls.map((button) => button.textContent), ['✓', '✗']);
+
+    activate(controls[0]);
+    assert.deepEqual(w.sent.slice(1), [request, request]);
+    assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+  });
+}
+
 test('Dismiss restores the confirmed method or removes the only ring', () => {
   for (const confirmed of [google, { type: 'socialSignIn', enabled: true }]) {
     const w = worldWithSocialButtons();

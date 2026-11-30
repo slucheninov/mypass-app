@@ -1801,6 +1801,7 @@ function flushSocialSignInQueue() {
         canReplaySocialSignIn(epoch) && Date.now() - record.at < socialSignIn.PENDING_TTL_MS);
       if (!canReplaySocialSignIn(epoch)) break;
       const delivered = confirmationView(response, record);
+      // Keep refusals queued without scheduling a retry. The next unlocked-to-locked transition clears them.
       if (response && !delivered) continue;
       if (delivered) await clearMatchingSocialSignInObservation(record, () => canReplaySocialSignIn(epoch));
       await withSocialSignInQueue(async () => {
