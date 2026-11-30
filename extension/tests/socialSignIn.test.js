@@ -78,10 +78,26 @@ for (const target of ['x.com/i/oauth2', 'twitter.com/i/oauth2', 'api.twitter.com
 }
 for (const href of ['https://x.com.evil.example/i/oauth2/authorize', 'https://login.twitter.com/i/oauth2/authorize',
   'https://twitter.com@evil.example/i/oauth2/authorize', 'https://not-api.x.com/oauth/authorize',
-  'https://x.com/oauth/authorize', 'https://api.twitter.com/i/oauth2/authorize',
-  'https://www.x.com/i/oauth2/authorize', 'https://mobile.twitter.com/i/oauth2/authorize',
-  'https://twitter.com/oauth/authorize']) {
+  'https://api.twitter.com/i/oauth2/authorize', 'https://www.x.com/i/oauth2/authorize',
+  'https://mobile.twitter.com/i/oauth2/authorize']) {
   assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+}
+
+for (const host of ['twitter.com', 'api.twitter.com', 'x.com']) {
+  for (const action of ['authenticate', 'authorize']) {
+    const endpoint = `https://${host}/oauth/${action}`;
+    test(`recognizes the X OAuth 1.0a target ${endpoint}`, () => {
+      const href = endpoint + '?oauth_token=example';
+      assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+      const link = el('a', { href }, ['Sign in with Twitter']);
+      assert.deepStrictEqual(social.detect(link, PAGE), { provider: 'x', score: 2 });
+    });
+    test(`requires a path boundary after ${endpoint}`, () => {
+      const href = endpoint + '-extra';
+      assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+      assert.strictEqual(social.detect(el('a', { href }, ['Sign in with Twitter']), PAGE), null, href);
+    });
+  }
 }
 
 test('X OAuth targets use the normalized host and path', () => {
@@ -90,14 +106,24 @@ test('X OAuth targets use the normalized host and path', () => {
   }
 });
 
-test('X matches same-site auth paths with the existing provider boundaries', () => {
-  for (const href of ['/auth/twitter', '/users/auth/twitter', '/auth/x', '/oauth2/x/start', '/auth/twitter.callback']) {
+test('X matches same-origin auth paths ending at a segment boundary', () => {
+  for (const href of ['/auth/twitter', '/users/auth/twitter', '/auth/x', '/auth/x/callback', '/oauth2/x/start',
+    '/auth/x?next=/', '/auth/twitter#login']) {
     assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
     assert.strictEqual(social.detect(el('a', { href }), PAGE)?.provider, 'x', href);
   }
-  for (const href of ['/auth/twitterish', '/auth/xero', 'https://unrelated.example/auth/twitter', 'https://x.com/auth/twitter']) {
+});
+
+for (const href of ['/auth/twitterish', '/auth/xero', '/auth/x-ray', '/auth/x_y', '/auth/twitter.callback',
+  'https://unrelated.example/auth/twitter', 'https://x.com/auth/twitter']) {
+  test(`X ignores the auth path ${href}`, () => {
     assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
-  }
+    assert.strictEqual(social.detect(el('a', { href }), PAGE), null, href);
+  });
+}
+
+test('X ignores an auth path on a sibling origin', () => {
+  assert.strictEqual(social.providerFromHref('https://auth.example.com/auth/x', 'https://www.example.com/login'), null);
 });
 
 for (const label of ['Continue with X.', 'Log in with X →', 'Sign in with X (Twitter)', 'Sign in with X / Twitter',
@@ -173,6 +199,7 @@ const HREFS = [
   ['https://github.com/login/oauth/authorize?client_id=x', 'github'],
   ['https://x.com/i/oauth2/authorize?client_id=1', 'x'],
   ['/auth/google?next=/', 'google'],
+  ['/auth/google.callback', 'google'],
   ['/users/auth/github', 'github'],
   ['/oauth2/microsoft/start', 'microsoft'],
 ];
@@ -190,9 +217,15 @@ assert.strictEqual(social.providerForClickTarget(form.children[0], PAGE), 'githu
 
 for (const [attrs, provider] of [
   [{ href: 'https://x.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://www.x.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://www.twitter.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://mobile.twitter.com/acme', 'aria-label': 'Twitter' }, 'x'],
   [{ href: 'https://twitter.com/intent/tweet', title: 'Twitter' }, 'x'],
   [{ href: 'https://github.com/acme', 'aria-label': 'GitHub' }, 'github'],
   [{ href: 'https://www.facebook.com/acme', 'aria-label': 'Facebook' }, 'facebook'],
+  [{ href: 'https://m.facebook.com/acme', 'aria-label': 'Facebook' }, 'facebook'],
+  [{ href: 'https://profile.live.com./acme', 'aria-label': 'Microsoft' }, 'microsoft'],
+  [{ href: 'https://profile.microsoftonline.com/acme', 'aria-label': 'Microsoft' }, 'microsoft'],
   [{ href: 'https://x.com/acme', 'data-provider': 'twitter' }, 'x'],
 ]) {
   test(`ignores ${attrs.href} with ${attrs['data-provider'] ? 'a marker' : 'a provider label'}`, () => {
@@ -201,6 +234,13 @@ for (const [attrs, provider] of [
     assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [link]), provider, null, PAGE), []);
   });
 }
+
+test('keeps same-origin links and non-provider domains eligible for label detection', () => {
+  const sameOrigin = el('a', { href: 'https://github.com/acme', 'aria-label': 'GitHub' });
+  assert.deepStrictEqual(social.detect(sameOrigin, 'https://github.com/login'), { provider: 'github', score: 1 });
+  const otherDomain = el('a', { href: 'https://not-twitter.com/start', 'aria-label': 'Twitter' });
+  assert.deepStrictEqual(social.detect(otherDomain, PAGE), { provider: 'x', score: 1 });
+});
 
 test('ignores a labeled control inside a provider profile link', () => {
   const icon = el('span', { 'data-provider': 'twitter' });

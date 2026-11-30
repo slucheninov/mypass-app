@@ -41,7 +41,7 @@ var mypassSocialSignIn = (function () {
   };
   var MAX_TEXT = 120;
   var PUBLIC_PROVIDER_LINK = Symbol('public provider link');
-  var PUBLIC_PROVIDER_HOST = /^(?:(?:www\.)?(?:google|facebook|apple|microsoft|github)\.com|web\.facebook\.com|x\.com|twitter\.com)$/;
+  var PUBLIC_PROVIDER_HOST = /(?:^|\.)(?:google|facebook|apple|microsoft|github|x|twitter|live|microsoftonline)\.com$/;
   // What a click can land on: the clickable element itself, or an SDK container around it.
   var CLICKABLE = 'a[href],button,[role="button"],input[type="submit"],input[type="button"],'
     + '[data-provider],.g_id_signin,.fb-login-button,#appleid-signin';
@@ -127,16 +127,18 @@ var mypassSocialSignIn = (function () {
       if (host === 'login.microsoftonline.com' || host === 'login.live.com') return 'microsoft';
       if (host === 'github.com' && /^\/login\/oauth(\/|$)/.test(path)) return 'github';
       if ((host === 'x.com' || host === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(path)) return 'x';
-      if ((host === 'api.x.com' || host === 'api.twitter.com') && /^\/oauth(\/|$)/.test(path)) return 'x';
+      if (/^(?:api\.)?(?:x|twitter)\.com$/.test(host) && /^\/oauth\/(?:authenticate|authorize)(\/|$)/.test(path)) return 'x';
+      if ((host === 'api.x.com' || host === 'api.twitter.com') && /^\/oauth\/?$/.test(path)) return 'x';
       if (PUBLIC_PROVIDER_HOST.test(host) && !isSameOrigin(url, base)) return PUBLIC_PROVIDER_LINK;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(google|facebook|apple|microsoft|github|x|twitter)(?:[\/._-]|$)/);
+    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(?:(google|facebook|apple|microsoft|github)(?:[\/._-]|$)|(x|twitter)(?:\/|$|[?#]))/);
     if (!own) return null;
-    if (own[1] === 'x' || own[1] === 'twitter') return isSameOrigin(url, base) ? 'x' : null;
+    if (own[2]) return isSameOrigin(url, base) ? 'x' : null;
     return own[1];
   }
 
+  // Full-origin comparison deliberately excludes sibling hosts, such as auth.example.com from www.example.com.
   function isSameOrigin(url, base) {
     return !!base && url.origin === new URL(base).origin;
   }
