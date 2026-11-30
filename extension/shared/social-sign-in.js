@@ -1,20 +1,23 @@
-// Social sign-in: which "Sign in with ..." button (Google, Facebook, Apple, Microsoft, GitHub) the
+// Social sign-in: which "Sign in with ..." button (Google, Facebook, Apple, Microsoft, GitHub, X) the
 // person clicked on a site, so MyPass can remember it and point at the same button next time.
 // This file only decides and draws; content.js wires the page events and background.js talks to
 // the app. Three signals name a provider, strongest first:
 //   1. an SDK marker (`.g_id_signin`, `.fb-login-button`, `#appleid-signin`, `data-provider`);
 //   2. a link or form target on the provider's OAuth host (accounts.google.com,
 //      facebook.com/dialog/oauth, appleid.apple.com, login.microsoftonline.com, login.live.com,
-//      github.com/login/oauth) or a site path such as /auth/google;
+//      github.com/login/oauth, x.com/i/oauth2) or a site path such as /auth/google;
 //   3. the button text, aria-label or title ("Sign in with Google", "Увійти через Google",
 //      "Войти через Google", "Mit Google anmelden").
 //
 // Classic script. The only top-level name is the `mypassSocialSignIn` bag.
 
 var mypassSocialSignIn = (function () {
-  var PROVIDERS = ['google', 'facebook', 'apple', 'microsoft', 'github'];
+  var PROVIDERS = ['google', 'facebook', 'apple', 'microsoft', 'github', 'x'];
   var PROVIDER_NAMES = {
-    google: 'Google', facebook: 'Facebook', apple: 'Apple', microsoft: 'Microsoft', github: 'GitHub'
+    google: 'Google', facebook: 'Facebook', apple: 'Apple', microsoft: 'Microsoft', github: 'GitHub', x: 'X'
+  };
+  var PROVIDER_COLORS = {
+    google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
   };
   // A pending record waits this long for the vault to be unlocked, then it is dropped.
   var PENDING_TTL_MS = 10 * 60 * 1000;
@@ -69,6 +72,14 @@ var mypassSocialSignIn = (function () {
     return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, MAX_TEXT * 2);
   }
 
+  // Match the whole label so compound words, unrelated actions and close buttons do not count.
+  function isXSignInPhrase(value) {
+    if (/^mit (?:x|twitter) (?:anmelden|einloggen|fortfahren|registrieren)$/.test(value)) return true;
+    var phrase = value.match(/^(.+) (?:x|twitter)$/);
+    return !!phrase && (PHRASES.indexOf(phrase[1]) !== -1
+      || /^(?:with|via|mit|через|за допомогою|з|с помощью|с)$/.test(phrase[1]));
+  }
+
   // A phrase plus a provider name, in one short label. Long text (a paragraph about Google) is
   // never a button label.
   function providerFromText(text) {
@@ -82,13 +93,14 @@ var mypassSocialSignIn = (function () {
       var after = value.slice(at + PHRASES[i].length).match(PROVIDER_WORD);
       if (after) return after[1];
     }
-    return null;
+    return isXSignInPhrase(value) ? 'x' : null;
   }
 
   // A bare provider name ("Google") in an aria-label or title: icon-only buttons say no more.
   function providerFromName(text) {
     var value = normalize(text);
-    return isProvider(value) ? value : null;
+    if (value === 'twitter') return 'x';
+    return value !== 'x' && isProvider(value) ? value : null;
   }
 
   // The OAuth hosts and paths of each provider, and a site's own /auth/<provider> path.
@@ -110,6 +122,8 @@ var mypassSocialSignIn = (function () {
       if (host === 'appleid.apple.com') return 'apple';
       if (host === 'login.microsoftonline.com' || host === 'login.live.com') return 'microsoft';
       if (host === 'github.com' && /^\/login\/oauth(\/|$)/.test(path)) return 'github';
+      if ((url.hostname === 'x.com' || url.hostname === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(url.pathname)) return 'x';
+      if ((url.hostname === 'api.x.com' || url.hostname === 'api.twitter.com') && /^\/oauth(\/|$)/.test(url.pathname)) return 'x';
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
     var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(google|facebook|apple|microsoft|github)(?:[\/._-]|$)/);
@@ -144,9 +158,11 @@ var mypassSocialSignIn = (function () {
     if (hasClass(el, 'fb-login-button')) return 'facebook';
     if (attr(el, 'id') === 'appleid-signin' || hasClass(el, 'appleid-signin')) return 'apple';
     var declared = normalize(attr(el, 'data-provider'));
+    if (declared === 'x' || declared === 'twitter') return 'x';
     if (declared) {
       for (var i = 0; i < PROVIDERS.length; i += 1) {
-        if (declared.indexOf(PROVIDERS[i]) !== -1) return PROVIDERS[i];
+        var provider = PROVIDERS[i];
+        if (provider !== 'x' && declared.indexOf(provider) !== -1) return provider;
       }
     }
     return null;
@@ -589,6 +605,7 @@ var mypassSocialSignIn = (function () {
   return {
     PROVIDERS: PROVIDERS,
     PROVIDER_NAMES: PROVIDER_NAMES,
+    PROVIDER_COLORS: PROVIDER_COLORS,
     PENDING_TTL_MS: PENDING_TTL_MS,
     RING_COLOR: RING_COLOR,
     isProvider: isProvider,
