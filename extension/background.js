@@ -153,11 +153,11 @@ function sendNativeMessage(message) {
       }
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
-      noteSocialSignInLockState(state);
       void applyActionIcon(state);
-      // Any reply that carries the "Remember social sign-in" setting (a lookup, a record, the
-      // status poll every popup open triggers) updates the mirror before the caller sees it.
-      noteSocialSignInSetting(response, requestId).then(() => resolve(response), () => resolve(response));
+      // Apply the setting before an unlocked status can start replaying confirmations.
+      const setting = noteSocialSignInSetting(response, requestId);
+      const lock = noteSocialSignInLockState(state);
+      Promise.allSettled([setting, lock]).then(() => resolve(response));
     });
   });
 }
@@ -166,6 +166,10 @@ async function sendNativeMessageWithPairing(message, beforeSend) {
   const pairingSecret = await readPairingSecret();
   const blocked = beforeSend?.();
   if (blocked) return blocked;
+  return sendPairedNativeMessage(message, pairingSecret);
+}
+
+async function sendPairedNativeMessage(message, pairingSecret) {
   const enriched = attachPairingField(message, pairingSecret);
   const response = await sendNativeMessage(enriched);
   await clearStaleSecretOnPairingRequired(response, pairingSecret);
@@ -1591,13 +1595,16 @@ function sessionRemoveKey(key) {
 }
 
 // Social sign-in. Profile storage keeps unconfirmed observations across vault locks and
-// switches. The separate session queue's lock and flush machinery is reserved for confirmations.
-const SOCIAL_SIGN_IN_PENDING_KEY = "socialSignInPending";
+// switches. The session queue holds only confirmations made while locked.
+const SOCIAL_SIGN_IN_CONFIRMATIONS_KEY = "socialSignInConfirmations";
+const SOCIAL_SIGN_IN_PENDING_KEY = "socialSignInPending"; // Legacy key, removed without reading it.
 const SOCIAL_SIGN_IN_ENABLED_KEY = "socialSignInEnabled";
 const SOCIAL_SIGN_IN_UNCONFIRMED_KEY = "socialSignInUnconfirmed";
 const SOCIAL_SIGN_IN_NEVER_ASK_KEY = "socialSignInNeverAsk";
 let socialSignInFlush = null;
 let socialSignInQueueChain = Promise.resolve();
+let socialSignInQueueEpoch = 0;
+let socialSignInQueueNeedsClear = false;
 let socialSignInLockState = null;
 let legacySocialSignInQueueRetired = false;
 let socialSignInProfileChain = Promise.resolve();
@@ -1628,7 +1635,7 @@ function loadSocialSignInSetting() {
     const enabled = stored[SOCIAL_SIGN_IN_ENABLED_KEY];
     if (socialSignInEnabledKnown === null && typeof enabled === "boolean") {
       socialSignInEnabledKnown = enabled;
-      if (!enabled) await clearUnconfirmedSocialSignIns();
+      if (!enabled) await Promise.all([clearUnconfirmedSocialSignIns(), clearSocialSignInQueue()]);
     }
   });
 }
@@ -1693,10 +1700,12 @@ function noteSocialSignInSetting(response, requestId) {
   if (value === socialSignInEnabledKnown) return Promise.resolve();
   socialSignInEnabledKnown = value;
   if (!value) socialSignInDisableEpoch++;
-  return withSocialSignInProfile(async () => {
+  const queue = value ? undefined : clearSocialSignInQueue();
+  const profile = withSocialSignInProfile(async () => {
     if (!value) await clearUnconfirmedSocialSignIns();
     await writeSocialSignInProfile({ [SOCIAL_SIGN_IN_ENABLED_KEY]: value });
   });
+  return Promise.all([queue, profile]);
 }
 
 // A page lookup the mirror can answer without the app: the app said "off" less than a minute ago.
@@ -1712,13 +1721,29 @@ function withSocialSignInQueue(step) {
 }
 
 function writeSocialSignInQueue(records) {
-  return Object.keys(records).length
-    ? sessionSetValue(SOCIAL_SIGN_IN_PENDING_KEY, records)
-    : sessionRemoveKey(SOCIAL_SIGN_IN_PENDING_KEY);
+  return new Promise((resolve, reject) => {
+    const storage = chrome.storage?.session;
+    if (!storage) { reject(new Error("Session storage is unavailable")); return; }
+    const done = () => {
+      if (chrome.runtime.lastError) reject(new Error("Could not update the social sign-in queue"));
+      else resolve();
+    };
+    if (Object.keys(records).length) storage.set({ [SOCIAL_SIGN_IN_CONFIRMATIONS_KEY]: records }, done);
+    else storage.remove([SOCIAL_SIGN_IN_CONFIRMATIONS_KEY], done);
+  });
 }
 
 function clearSocialSignInQueue() {
-  return withSocialSignInQueue(() => sessionRemoveKey(SOCIAL_SIGN_IN_PENDING_KEY));
+  socialSignInQueueEpoch++;
+  return withSocialSignInQueue(async () => {
+    socialSignInQueueNeedsClear = true;
+    await removeSocialSignInConfirmations();
+  });
+}
+
+async function removeSocialSignInConfirmations() {
+  await writeSocialSignInQueue({});
+  socialSignInQueueNeedsClear = false;
 }
 
 function noteSocialSignInLockState(state) {
@@ -1726,45 +1751,69 @@ function noteSocialSignInLockState(state) {
   const action = socialSignIn.queueActionForLockChange(socialSignInLockState, state);
   socialSignInLockState = state;
   if (action === "flush") void flushSocialSignInQueue();
-  else if (action === "clear") void clearSocialSignInQueue();
+  else if (action === "clear") return clearSocialSignInQueue();
+}
+
+async function readSocialSignInQueue() {
+  // Retry a failed lock or disable clear before anyone can use the old queue.
+  if (socialSignInQueueNeedsClear) {
+    await removeSocialSignInConfirmations();
+    return {};
+  }
+  const stored = await new Promise((resolve, reject) => {
+    const storage = chrome.storage?.session;
+    if (!storage) { reject(new Error("Session storage is unavailable")); return; }
+    storage.get([SOCIAL_SIGN_IN_CONFIRMATIONS_KEY], (items) => {
+      if (chrome.runtime.lastError) reject(new Error("Could not read the social sign-in queue"));
+      else resolve(items?.[SOCIAL_SIGN_IN_CONFIRMATIONS_KEY]);
+    });
+  });
+  return socialSignIn.prunePending(stored, Date.now());
+}
+
+function canReplaySocialSignIn(epoch) {
+  return socialSignInLockState === "unlocked" && epoch === socialSignInQueueEpoch
+    && socialSignInEnabledKnown !== false;
 }
 
 function flushSocialSignInQueue() {
-  if (socialSignInFlush) return socialSignInFlush;
-  socialSignInFlush = (async () => {
+  const epoch = socialSignInQueueEpoch;
+  if (socialSignInFlush?.epoch === epoch) return socialSignInFlush.done;
+  const flush = { epoch, done: null };
+  socialSignInFlush = flush;
+  flush.done = (async () => {
+    await loadSocialSignInSetting();
     const live = await withSocialSignInQueue(async () => {
       if (!legacySocialSignInQueueRetired) {
         await sessionRemoveKey(SOCIAL_SIGN_IN_PENDING_KEY);
         legacySocialSignInQueueRetired = true;
-        return {};
       }
-      const pruned = socialSignIn.prunePending(await sessionGetValue(SOCIAL_SIGN_IN_PENDING_KEY), Date.now());
-      await writeSocialSignInQueue(pruned);
-      return pruned;
+      if (!canReplaySocialSignIn(epoch)) return {};
+      const records = await readSocialSignInQueue();
+      await writeSocialSignInQueue(records);
+      return records;
     });
-    const delivered = {};
-    for (const key of Object.keys(live)) {
-      const record = live[key];
-      // Nothing enqueues today. This loop is inert until Task 8 rekeys the queue to
-      // socialSignInConfirmations for confirmations made while locked. The guard only
-      // keeps legacy click and frame signals from ever being replayed.
-      if (record.source !== "confirm") continue;
-      const response = await sendNativeMessageWithPairing({
-        type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: record.provider, source: record.source
+    // Reauthorize each queued Confirm against the live profile. Neither storage chain is held
+    // across a native call, so an in-flight response can apply a setting change or a lock.
+    for (const [key, record] of Object.entries(live)) {
+      if (!canReplaySocialSignIn(epoch)) break;
+      const response = await sendSocialSignInConfirmation(record, () =>
+        canReplaySocialSignIn(epoch) && Date.now() - record.at < socialSignIn.PENDING_TTL_MS);
+      if (!canReplaySocialSignIn(epoch)) break;
+      const delivered = confirmationView(response, record);
+      if (response && !delivered) continue;
+      if (delivered) await clearMatchingSocialSignInObservation(record, () => canReplaySocialSignIn(epoch));
+      await withSocialSignInQueue(async () => {
+        const current = await readSocialSignInQueue();
+        if (!canReplaySocialSignIn(epoch)) return;
+        if (socialSignIn.samePending(current[key], record)) delete current[key];
+        await writeSocialSignInQueue(current);
       });
-      // Locked again or the app went away mid-flush: the record stays queued.
-      if (response && response.type !== "locked" && response.type !== "error") delivered[key] = record;
     }
-    if (Object.keys(delivered).length === 0) return;
-    await withSocialSignInQueue(async () => {
-      const current = socialSignIn.prunePending(await sessionGetValue(SOCIAL_SIGN_IN_PENDING_KEY), Date.now());
-      for (const key of Object.keys(delivered)) {
-        if (socialSignIn.samePending(current[key], delivered[key])) delete current[key];
-      }
-      await writeSocialSignInQueue(current);
-    });
-  })().catch(() => {}).finally(() => { socialSignInFlush = null; });
-  return socialSignInFlush;
+  })().catch(() => {}).finally(() => {
+    if (socialSignInFlush === flush) socialSignInFlush = null;
+  });
+  return flush.done;
 }
 
 function resetSocialSignInStateForTests() {
@@ -1776,6 +1825,8 @@ function resetSocialSignInStateForTests() {
   socialSignInProfileChain = Promise.resolve();
   socialSignInFlush = null;
   socialSignInQueueChain = Promise.resolve();
+  socialSignInQueueEpoch = 0;
+  socialSignInQueueNeedsClear = false;
   socialSignInLockState = null;
   legacySocialSignInQueueRetired = false;
 }
@@ -1865,6 +1916,96 @@ async function recordSocialSignInClick(pageUrl, provider) {
   return socialSignInPolicyReply(disableEpoch) || scoped;
 }
 
+function confirmationView(response, record) {
+  const scoped = socialSignIn.responseForPage(response, record.pageUrl);
+  return response?.type === "socialSignIn" && response.enabled === true
+    && scoped.provider === record.observation.provider ? scoped : null;
+}
+
+function clearMatchingSocialSignInObservation(record, canClear) {
+  const host = socialSignIn.httpsHost(record.pageUrl);
+  return updateUnconfirmedSocialSignIns(({ records }) => {
+    if (canClear() && socialSignIn.sameObservation(observationForHost(records, host), record.observation)) {
+      delete records[host];
+    }
+  });
+}
+
+function currentSocialSignInObservation(record) {
+  const host = socialSignIn.httpsHost(record.pageUrl);
+  return updateUnconfirmedSocialSignIns(({ records, neverAsk }) =>
+    neverAsk.includes(host) ? undefined : observationForHost(records, host));
+}
+
+async function sendSocialSignInConfirmation(record, canSend) {
+  const pairing = await readPairingSecret();
+  const current = await currentSocialSignInObservation(record);
+  if (!canSend() || !socialSignIn.sameObservation(current, record.observation)) return null;
+  const request = {
+    type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: current.provider, source: "confirm",
+  };
+  if (record.entryId !== undefined) request.entryId = record.entryId;
+  return sendPairedNativeMessage(request, pairing);
+}
+
+async function queueSocialSignInConfirmation(record, tabId, disableEpoch) {
+  const epoch = socialSignInQueueEpoch;
+  const allowed = () => epoch === socialSignInQueueEpoch && !socialSignInPolicyReply(disableEpoch);
+  const current = await currentSocialSignInObservation(record);
+  if (!socialSignIn.sameObservation(current, record.observation)) return false;
+  const queued = await withSocialSignInQueue(async () => {
+    const records = await readSocialSignInQueue();
+    if (!allowed()) return false;
+    await writeSocialSignInQueue(socialSignIn.addPending(
+      records, tabId, record.pageUrl, record.observation, Date.now(), record.entryId,
+    ));
+    return allowed();
+  });
+  // An unlock can arrive between the native locked reply and the session write.
+  if (queued && canReplaySocialSignIn(epoch)) {
+    const pendingFlush = socialSignInFlush?.done || Promise.resolve();
+    void pendingFlush.then(() => {
+      if (canReplaySocialSignIn(epoch)) return flushSocialSignInQueue();
+    });
+  }
+  return queued;
+}
+
+async function actOnSocialSignIn(message, pageUrl, tabId) {
+  const host = socialSignIn.httpsHost(pageUrl);
+  const invalid = { type: "error", message: "invalid_request" };
+  if (Object.hasOwn(message, "entryId") || message.observation?.host !== host
+      || (message.action !== "confirm" && message.action !== "dismiss")) return invalid;
+  const disableEpoch = socialSignInDisableEpoch;
+  await loadSocialSignInSetting();
+  const policy = () => socialSignInPolicyReply(disableEpoch);
+  const blocked = policy();
+  if (blocked) return blocked;
+  if (message.action === "dismiss") {
+    const dismissed = await updateUnconfirmedSocialSignIns(({ records }) => {
+      if (policy() || !socialSignIn.sameObservation(observationForHost(records, host), message.observation)) {
+        return false;
+      }
+      delete records[host];
+      return true;
+    });
+    return policy() || (dismissed ? lookUpSocialSignIn(pageUrl, false) : invalid);
+  }
+
+  const { provider, firstSeen, lastSeen } = message.observation;
+  const record = { pageUrl, observation: { provider, firstSeen, lastSeen } };
+  const response = await sendSocialSignInConfirmation(record, () => !policy());
+  if (policy()) return policy();
+  if (!response) return invalid;
+  if (response.type === "locked") {
+    const queued = await queueSocialSignInConfirmation(record, tabId, disableEpoch);
+    return policy() || (queued ? { type: "queued" } : response);
+  }
+  const view = confirmationView(response, record);
+  if (view) await clearMatchingSocialSignInObservation(record, () => !policy());
+  return policy() || view || socialSignIn.responseForPage(response, pageUrl);
+}
+
 async function handleSocialSignInMessage(message, sender) {
   if (message.type === "getSocialSignIn") {
     const fromPopup = isAddressPopup(sender);
@@ -1873,7 +2014,9 @@ async function handleSocialSignInMessage(message, sender) {
     return lookUpSocialSignIn(url, fromPopup);
   }
   const pageUrl = socialSignInPageOf(sender);
-  if (!pageUrl || !socialSignIn.isProvider(message.provider)) return { type: "error", message: "invalid_request" };
+  if (!pageUrl) return { type: "error", message: "invalid_request" };
+  if (message.type === "actOnSocialSignIn") return actOnSocialSignIn(message, pageUrl, sender.tab.id);
+  if (!socialSignIn.isProvider(message.provider)) return { type: "error", message: "invalid_request" };
   if (message.source === "click") return recordSocialSignInClick(pageUrl, message.provider);
   // Anything but an explicit click is the weaker frame heuristic.
   const response = await sendNativeMessageWithPairing({
@@ -2434,11 +2577,12 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     });
     return true;
   }
-  // Social sign-in: the record from a page's own top frame (a popup or another extension page never
-  // records), the lookup from that page or the popup. Not in knownTypes: they are checked here.
-  if (message && (message.type === "recordSocialSignIn" || message.type === "getSocialSignIn")) {
-    if (message.type === "recordSocialSignIn" ? !isContentScriptSender(sender)
-      : !(isContentScriptSender(sender) || (isAddressPopup(sender) && !sender.tab))) return false;
+  // Social sign-in writes and actions originate in the page's own top frame. The popup
+  // can look up a method. Confirm writes only originate inside the worker after authorization.
+  if (message && ["getSocialSignIn", "recordSocialSignIn", "actOnSocialSignIn"].includes(message.type)) {
+    if (message.type === "recordSocialSignIn" && message.source === "confirm") return false;
+    const popupLookup = message.type === "getSocialSignIn" && isAddressPopup(sender) && !sender.tab;
+    if (!popupLookup && !isContentScriptSender(sender)) return false;
     handleSocialSignInMessage(message, sender).then(sendResponse, () => sendResponse({ type: "error" }));
     return true;
   }

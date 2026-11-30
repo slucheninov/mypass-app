@@ -19,7 +19,7 @@ var mypassSocialSignIn = (function () {
   var PROVIDER_COLORS = {
     google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
   };
-  // A pending record waits this long for the vault to be unlocked, then it is dropped.
+  // A queued confirmation waits this long for the vault to be unlocked, then it is dropped.
   var PENDING_TTL_MS = 10 * 60 * 1000;
   var RING_COLOR = '#73b359';
   // The frame heuristic: the last trusted pointer event of the page must have been over the
@@ -327,8 +327,8 @@ var mypassSocialSignIn = (function () {
 
   // The overlay: a host outside the page's layout (absolutely positioned under <html>, no pointer
   // events) with a closed shadow root, so the page's CSS cannot restyle it and it cannot move
-  // anything. Holds the green ring and the badge with `label`.
-  function buildHighlight(doc, label) {
+  // anything. Only the optional confirmation buttons accept pointer events.
+  function buildHighlight(doc, label, actions) {
     var host = doc.createElement('mypass-social-sign-in');
     host.setAttribute('data-mypass-social-highlight', '');
     host.style.cssText = 'all:initial;position:absolute;pointer-events:none;z-index:2147483646;'
@@ -336,19 +336,38 @@ var mypassSocialSignIn = (function () {
     var shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'closed' }) : host;
     var ring = doc.createElement('div');
     ring.setAttribute('data-part', 'ring');
-    ring.style.cssText = 'box-sizing:border-box;position:absolute;inset:0;border:2px solid ' + RING_COLOR + ';'
+    ring.style.cssText = 'box-sizing:border-box;position:absolute;inset:0;pointer-events:none;border:2px '
+      + (actions ? 'dashed ' : 'solid ') + RING_COLOR + ';'
       + 'border-radius:8px;box-shadow:0 0 0 3px rgba(115,179,89,0.25);';
     var badge = doc.createElement('div');
     badge.setAttribute('data-part', 'badge');
-    badge.setAttribute('role', 'tooltip');
-    badge.style.cssText = 'position:absolute;left:0;bottom:100%;margin-bottom:4px;padding:3px 8px;'
+    if (!actions) badge.setAttribute('role', 'tooltip');
+    badge.style.cssText = 'position:absolute;left:0;bottom:100%;pointer-events:none;margin-bottom:4px;padding:3px 8px;'
       + 'border-radius:6px;background:' + RING_COLOR + ';color:#fff;white-space:nowrap;'
       + 'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
       + 'box-shadow:0 1px 4px rgba(0,0,0,0.2);';
     badge.textContent = label;
+    if (actions) {
+      appendHighlightControl(doc, badge, '✓', actions.rememberLabel, actions.remember);
+      appendHighlightControl(doc, badge, '✗', actions.dismissLabel, actions.dismiss);
+    }
     shadow.appendChild(ring);
     shadow.appendChild(badge);
     return { host: host, ring: ring, badge: badge };
+  }
+
+  function appendHighlightControl(doc, badge, glyph, label, activate) {
+    var button = doc.createElement('button');
+    button.setAttribute('type', 'button');
+    button.setAttribute('aria-label', label);
+    button.style.cssText = 'pointer-events:auto;cursor:pointer;margin-left:4px;min-width:24px;min-height:24px;'
+      + 'padding:0 4px;border:0;border-radius:4px;background:#fff;color:#263820;font:inherit;';
+    button.textContent = glyph;
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      if (event.isTrusted === true) activate();
+    });
+    badge.appendChild(button);
   }
 
   function placeHighlight(host, rect, scrollX, scrollY) {
@@ -449,6 +468,9 @@ var mypassSocialSignIn = (function () {
     var enabled = null;
     var highlight = null;
     var remembered = null;
+    var unconfirmed = null;
+    var revision = 0;
+    var actionInFlight = false;
     var lastPointer = null;
     var placeScheduled = false;
     var stopped = false;
@@ -513,11 +535,22 @@ var mypassSocialSignIn = (function () {
         if (alive()) place();
       });
     }
-    function show(provider) {
+    function show(provider, version) {
       clearHighlight();
       var target = findProviderButtons(doc, provider, rendered, loc.href)[0];
       if (!target) return false;
-      var overlay = buildHighlight(doc, env.t('socialSignInLastTime', [PROVIDER_NAMES[provider]]));
+      var observation = unconfirmed;
+      function act(action) {
+        if (highlight && highlight.host === overlay.host) actOnObservation(action, observation, version);
+      }
+      var actions = observation ? {
+        rememberLabel: env.t('socialSignInRemember'),
+        dismissLabel: env.t('socialSignInDismiss'),
+        remember: function () { act('confirm'); },
+        dismiss: function () { act('dismiss'); }
+      } : undefined;
+      var label = env.t(observation ? 'socialSignInRememberQuestion' : 'socialSignInLastTime', [PROVIDER_NAMES[provider]]);
+      var overlay = buildHighlight(doc, label, actions);
       doc.documentElement.appendChild(overlay.host);
       highlight = { host: overlay.host, target: target, observer: null };
       // The button can move without a scroll or a window resize (a banner above it, a font that
@@ -530,31 +563,72 @@ var mypassSocialSignIn = (function () {
       place();
       return true;
     }
-    function findWithRetries(provider, attempt) {
-      if (!alive() || enabled !== true || remembered !== provider) return;
-      if (show(provider) || attempt >= FIND_RETRY_MS.length) return;
-      env.setTimeout(function () { findWithRetries(provider, attempt + 1); }, FIND_RETRY_MS[attempt]);
+    function findWithRetries(provider, version, attempt) {
+      if (!alive() || enabled !== true || revision !== version) return;
+      if (show(provider, version) || attempt >= FIND_RETRY_MS.length) return;
+      env.setTimeout(function () { findWithRetries(provider, version, attempt + 1); }, FIND_RETRY_MS[attempt]);
+    }
+    function render() {
+      var version = ++revision;
+      var provider = unconfirmed ? unconfirmed.provider : remembered;
+      if (provider) findWithRetries(provider, version, 0);
+      else clearHighlight();
     }
     function turnOff() {
       enabled = false;
       remembered = null;
+      unconfirmed = null;
+      actionInFlight = false;
+      ++revision;
       clearHighlight();
     }
-    function lookUp() {
-      send({ type: 'getSocialSignIn', url: loc.href }, function (response) {
-        if (!alive() || !response || response.type !== 'socialSignIn') return;
-        if (response.enabled === false) {
+    function applyView(response) {
+      if (response.enabled === false) {
+        turnOff();
+        return;
+      }
+      enabled = true;
+      var host = httpsHost(loc.href);
+      // Check the exact-host scope again before drawing anything in the page's DOM.
+      remembered = responseForPage(response, loc.href).provider || null;
+      var observation = response.unconfirmed;
+      unconfirmed = observation && observation.host === host && isProvider(observation.provider) ? observation : null;
+      render();
+    }
+    function actOnObservation(action, observation, version) {
+      if (!alive() || revision !== version || actionInFlight) return;
+      actionInFlight = true;
+      send({ type: 'actOnSocialSignIn', pageUrl: loc.href, action: action, observation: observation }, function (response) {
+        if (!alive() || revision !== version) return;
+        actionInFlight = false;
+        if (!response) return;
+        if (response.type === 'socialSignIn' && response.enabled === false) {
           turnOff();
-          return;
+        } else if (action === 'confirm') {
+          if (response.type === 'queued') {
+            remembered = observation.provider;
+            unconfirmed = null;
+            render();
+          } else if (response.type === 'socialSignIn' && response.enabled === true
+              && responseForPage(response, loc.href).provider === observation.provider) {
+            applyView(response);
+          }
+        } else if (response.type === 'socialSignIn' && response.enabled === true) {
+          applyView(response);
+        } else if (response.type === 'locked' || response.type === 'pairingRequired'
+            || (response.type === 'error' && response.message && response.message !== 'invalid_request')) {
+          // Native lookup failures happen after the local dismissal. Keep the last known method.
+          unconfirmed = null;
+          render();
         }
-        enabled = true;
-        // Only a method recorded on exactly this host is ringed (the service worker already
-        // strips any other; this is the second check).
-        var host = String(loc.hostname || '').toLowerCase();
-        var sameHost = typeof response.host === 'string' && response.host === host;
-        remembered = sameHost && isProvider(response.provider) ? response.provider : null;
-        if (remembered) findWithRetries(remembered, 0);
-        else clearHighlight();
+      });
+    }
+    function lookUp() {
+      var version = ++revision;
+      actionInFlight = false;
+      send({ type: 'getSocialSignIn', url: loc.href }, function (response) {
+        if (!alive() || revision !== version || !response || response.type !== 'socialSignIn') return;
+        applyView(response);
       });
     }
     function context() {
@@ -565,10 +639,12 @@ var mypassSocialSignIn = (function () {
     // before it entered the frame. Scripts cannot synthesize trusted pointer events.
     function notePointer(event) {
       if (!event || event.isTrusted !== true) return;
-      lastPointer = { x: event.clientX, y: event.clientY, at: now() };
+      lastPointer = highlight && event.target === highlight.host
+        ? null : { x: event.clientX, y: event.clientY, at: now() };
     }
     function onClick(event) {
-      if (enabled !== true) return;
+      // Closed-shadow clicks retarget to our host at the document's capture listener.
+      if (enabled !== true || (highlight && event.target === highlight.host)) return;
       send(recordMessageForClick(event, context()));
     }
     function onBlur(event) {
@@ -605,9 +681,9 @@ var mypassSocialSignIn = (function () {
       env.storageChanged.addListener(onSettingChanged);
     }
     var begin = function (stored) {
-      if (!alive()) return;
-      // The cached value only decides until the lookup answers; the lookup always goes out.
-      if (enabled === null) enabled = stored !== false;
+      if (!alive() || revision !== 0) return;
+      // The cached value only decides until the lookup answers.
+      enabled = stored !== false;
       lookUp();
     };
     if (!env.storage || typeof env.storage.get !== 'function') begin(undefined);
@@ -621,44 +697,50 @@ var mypassSocialSignIn = (function () {
     };
   }
 
-  // ---- pending records (the service worker) -------------------------------------------------
-  // One record per tab and site (`tabId|origin`), the newest click wins. Records older than the
-  // TTL, or malformed, are dropped by `prunePending`.
+  // ---- queued confirmations (the service worker) -------------------------------------------
+  // One confirmation per tab and origin. The URL and sampled observation travel together so
+  // the worker can recheck the same authorization before sending the queued write.
   function pendingKey(tabId, pageUrl) {
-    try {
-      return String(tabId) + '|' + new URL(pageUrl).origin;
-    } catch (error) {
-      return null;
-    }
+    return String(tabId) + '|' + new URL(pageUrl).origin;
+  }
+
+  function validatedPending(record, now) {
+    if (!record || typeof record.pageUrl !== 'string' || !isHttpsUrl(record.pageUrl)
+        || !Number.isFinite(record.at) || record.at < 0 || record.at > now || now - record.at >= PENDING_TTL_MS
+        || (record.entryId !== undefined && (typeof record.entryId !== 'string' || !record.entryId))) return null;
+    var observation = record.observation;
+    if (!observation || !isProvider(observation.provider) || !Number.isFinite(observation.firstSeen)
+        || !Number.isFinite(observation.lastSeen) || observation.firstSeen < 0
+        || observation.firstSeen > observation.lastSeen) return null;
+    var pending = {
+      pageUrl: record.pageUrl,
+      observation: { provider: observation.provider, firstSeen: observation.firstSeen, lastSeen: observation.lastSeen },
+      at: record.at
+    };
+    if (record.entryId !== undefined) pending.entryId = record.entryId;
+    return pending;
   }
 
   function prunePending(records, now) {
-    var out = {};
-    if (!records || typeof records !== 'object') return out;
-    Object.keys(records).forEach(function (key) {
-      var record = records[key];
-      if (!record || typeof record !== 'object' || !isProvider(record.provider)) return;
-      if (typeof record.at !== 'number' || now - record.at > PENDING_TTL_MS || record.at > now) return;
-      if (!isHttpsUrl(record.pageUrl)) return;
-      out[key] = { pageUrl: record.pageUrl, provider: record.provider, at: record.at,
-        source: record.source === 'click' ? 'click' : 'frame' };
+    if (!records || typeof records !== 'object') return {};
+    var live = [];
+    Object.entries(records).forEach(function (entry) {
+      var record = validatedPending(entry[1], now);
+      if (record) live.push([entry[0], record]);
     });
-    return out;
+    return Object.fromEntries(live);
   }
 
-  function addPending(records, tabId, pageUrl, provider, now, source) {
+  function addPending(records, tabId, pageUrl, observation, now, entryId) {
     var next = prunePending(records, now);
-    var key = pendingKey(tabId, pageUrl);
-    if (key && isProvider(provider) && isHttpsUrl(pageUrl)) {
-      next[key] = { pageUrl: pageUrl, provider: provider, at: now, source: source === 'click' ? 'click' : 'frame' };
-    }
+    var record = validatedPending({ pageUrl: pageUrl, observation: observation, at: now, entryId: entryId }, now);
+    if (record) next[pendingKey(tabId, pageUrl)] = record;
     return next;
   }
 
-  // Whether two pending records are the same click (a newer click of the tab and site is not).
   function samePending(a, b) {
-    return !!a && !!b && a.pageUrl === b.pageUrl && a.provider === b.provider && a.at === b.at
-      && a.source === b.source;
+    return !!a && !!b && a.pageUrl === b.pageUrl && a.at === b.at && a.entryId === b.entryId
+      && sameObservation(a.observation, b.observation);
   }
 
   // What a lock state change (`locked` / `unlocked`, `null` before the first answer since the
@@ -700,7 +782,6 @@ var mypassSocialSignIn = (function () {
     placeHighlight: placeHighlight,
     SETTING_KEY: SETTING_KEY,
     startPage: startPage,
-    pendingKey: pendingKey,
     prunePending: prunePending,
     addPending: addPending,
     samePending: samePending,

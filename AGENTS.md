@@ -448,12 +448,15 @@ change is done.
   the last click and are capped at 200 hosts. The worker skips hosts on the per-browser never-ask
   list. Turning the setting off clears the observations. An enabled, unlocked lookup reply carries
   any remaining unconfirmed observation for the page's own host as `unconfirmed`.
-  The extension draws the remembered button's ring in a closed
-  shadow root under `<html>`, only on exactly the recorded host (the service worker strips any
-  other method from a page's lookup; the popup still shows it).
-  - **Residual risk (owner-accepted).** The page owns the DOM, so the ring is observable: the same
-    host can learn which provider was used there last time. Sibling hosts and methods picked in
-    the app are never revealed to a page. Content scripts can read the observation map in
+  The extension draws a dashed ring for that observation, with trusted-click controls to confirm
+  or dismiss it. A confirmed method gets a solid ring. Both rings use a closed shadow root under
+  `<html>` and are scoped to the exact host (the popup can still show a method from another host).
+  Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
+  after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
+  - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
+    dashed ring and its controls. The same host can learn which provider was used there last time.
+    Sibling hosts and methods picked in the app are never revealed to a page. Content scripts
+    can read the observation map in
     `chrome.storage.local`, so a compromised renderer on any site could read every host's
     observations (ordinary page scripts cannot), under the same threat model as passkey residual risk 6.
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,

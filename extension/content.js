@@ -2362,7 +2362,8 @@
 
     // Social sign-in (shared/social-sign-in.js decides and draws): a trusted click on a "Sign in
     // with ..." button is sent to the service worker, and the button remembered for exactly this
-    // host gets a green ring. https top frame only. The service worker mirrors the app's
+    // host gets a solid ring. A pending observation gets a dashed ring with Remember and
+    // Dismiss controls. HTTPS top frame only. The service worker mirrors the app's
     // "Remember social sign-in" setting into storage.local; while it is off nothing is sent and
     // nothing drawn, and a page load still asks (the service worker throttles that to once a
     // minute), so turning it back on is noticed.

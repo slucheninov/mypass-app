@@ -1187,6 +1187,21 @@
       }
     }
   },
+  "socialSignInRememberQuestion": {
+    "message": "Signed in with $PROVIDER$ last time — remember?",
+    "placeholders": {
+      "provider": {
+        "content": "$1",
+        "example": "Google"
+      }
+    }
+  },
+  "socialSignInRemember": {
+    "message": "Remember"
+  },
+  "socialSignInDismiss": {
+    "message": "Dismiss"
+  },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",
     "placeholders": {

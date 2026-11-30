@@ -399,23 +399,26 @@ assert.deepStrictEqual(
   ['6px', '16px', '108px', '48px']
 );
 
-// ---- the pending queue ------------------------------------------------------------------------
+// ---- the confirmation queue -------------------------------------------------------------------
 const T0 = 1_800_000_000_000;
-let queue = social.addPending({}, 7, 'https://shop.example/login?a=1', 'google', T0);
-queue = social.addPending(queue, 7, 'https://shop.example/other', 'apple', T0 + 1000);
-queue = social.addPending(queue, 8, 'https://shop.example/login', 'github', T0 + 2000);
+const observed = (provider) => ({ provider, firstSeen: T0 - 2000, lastSeen: T0 - 1000 });
+let queue = social.addPending({}, 7, 'https://shop.example/login?a=1', observed('google'), T0);
+queue = social.addPending(queue, 7, 'https://shop.example/other', observed('apple'), T0 + 1000);
+queue = social.addPending(queue, 8, 'https://shop.example/login', observed('github'), T0 + 2000, 'login-id');
 assert.deepStrictEqual(Object.keys(queue).sort(), ['7|https://shop.example', '8|https://shop.example']);
-assert.strictEqual(queue['7|https://shop.example'].provider, 'apple', 'the newest click of a tab and site wins');
-assert.strictEqual(queue['7|https://shop.example'].source, 'frame', 'no source is the weaker frame heuristic');
-assert.strictEqual(social.addPending({}, 7, PAGE, 'google', T0, 'click')['7|https://shop.example'].source, 'click');
-assert.deepStrictEqual(social.addPending({}, 7, 'http://shop.example/', 'google', T0), {}, 'https only');
-assert.deepStrictEqual(social.addPending({}, 7, 'https://shop.example/', 'myspace', T0), {});
+assert.strictEqual(queue['7|https://shop.example'].observation.provider, 'apple', 'the latest confirmation for the tab and origin wins');
+assert.strictEqual(queue['8|https://shop.example'].entryId, 'login-id');
+assert.deepStrictEqual(social.addPending({}, 7, 'http://shop.example/', observed('google'), T0), {}, 'https only');
+assert.deepStrictEqual(social.addPending({}, 7, 'https://shop.example/', observed('myspace'), T0), {});
 assert.deepStrictEqual(
   Object.keys(social.prunePending(queue, T0 + social.PENDING_TTL_MS + 1500)),
   ['8|https://shop.example'],
-  'records older than ten minutes are dropped'
+  'records expire after ten minutes'
 );
-assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, provider: 'google', at: T0 + 5 } }, T0), {}, 'a future time is malformed');
+assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, observation: observed('google'), at: T0 + 5 } }, T0),
+  {}, 'a future time is malformed');
+assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, provider: 'google', source: 'confirm', at: T0 } }, T0),
+  {}, 'old records do not carry authorization');
 assert.deepStrictEqual(social.prunePending('nope', T0), {});
 
 // ---- what a page may learn: only a method recorded on its own exact host ----------------------

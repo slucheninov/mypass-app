@@ -489,3 +489,246 @@ test("while off, page lookups are answered locally for at most a minute", async 
     Date.now = realNow;
   }
 });
+
+const confirmationsKey = "socialSignInConfirmations";
+const act = (action, record, fields = {}, from = sender) => request({
+  type: "actOnSocialSignIn", pageUrl: "https://different.example/pretend", action,
+  observation: { ...record, host: shop }, ...fields,
+}, from);
+const queuedConfirmations = () => session[confirmationsKey] ?? {};
+
+async function unlock() {
+  replies.unshift({ type: "unlocked" });
+  await request({ type: "unlockWithPassword", password: "x" }, popup);
+}
+
+test("page actions require the current observation on the sender's exact host", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  for (const result of [
+    await act("confirm", { ...current, provider: "google" }),
+    await act("confirm", { ...current, lastSeen: current.lastSeen + 1 }),
+    await act("confirm", current, { observation: { ...current, host: "other.example" } }),
+    await act("confirm", current, { entryId: "picked-on-page" }),
+    await act("confirm", current, {}, { ...sender, frameId: 2 }),
+    await act("never", current),
+  ]) assert.deepEqual(result, { type: "error", message: "invalid_request" });
+  assert.equal(await act("confirm", current, {}, popup), "refused");
+  assert.deepEqual(nativeCalls, []);
+  assert.deepEqual(local[unconfirmedKey], { [shop]: current });
+
+  replies = [confirmed("x")];
+  assert.deepEqual(await act("confirm", current), confirmed("x"));
+  assert.deepEqual(nativeCalls, [{
+    type: "recordSocialSignIn", pageUrl: sender.url, provider: "x", source: "confirm", pairing: "proof",
+  }], "a mismatched message.pageUrl is ignored");
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("raw confirm records are refused at the runtime boundary", async () => {
+  assert.equal(await request({ type: "recordSocialSignIn", source: "confirm", provider: "x" }, sender), "refused");
+  assert.deepEqual(nativeCalls, []);
+});
+
+test("dismiss removes just the observation and returns the scoped confirmed method", async () => {
+  const current = observation("x");
+  const other = observation("apple");
+  local[unconfirmedKey] = { [shop]: current, "other.example": other };
+  replies = [confirmed("google")];
+  assert.deepEqual(await act("dismiss", current), confirmed("google"));
+  assert.deepEqual(local[unconfirmedKey], { "other.example": other });
+  assert.deepEqual(nativeCalls, [{ type: "getSocialSignIn", url: sender.url, pairing: "proof" }]);
+});
+
+test("only successful exact-host echoes clear the observation", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  for (const reply of [
+    { type: "error", code: "refused" }, { type: "pairingRequired" },
+    enabled, confirmed("google"), confirmed("x", "other.example"),
+  ]) {
+    replies = [reply];
+    const result = await act("confirm", current);
+    if (reply.type !== "socialSignIn") assert.deepEqual(result, reply);
+    assert.deepEqual(local[unconfirmedKey], { [shop]: current });
+    assert.deepEqual(queuedConfirmations(), {});
+  }
+
+  replies = [{ type: "socialSignIn", enabled: false }];
+  assert.deepEqual(await act("confirm", current), { type: "socialSignIn", enabled: false });
+  assert.equal(local[unconfirmedKey], undefined, "disabling clears through the global policy");
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], false);
+});
+
+test("a locked confirmation queues once and replays only Confirm after unlock", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [{ type: "locked" }, { type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  const records = Object.values(queuedConfirmations());
+  assert.equal(records.length, 1);
+  assert.equal(records[0].pageUrl, sender.url);
+  assert.deepEqual(records[0].observation, current);
+  assert.equal(typeof records[0].at, "number");
+  assert.equal(Object.hasOwn(records[0], "entryId"), false);
+
+  session[SOCIAL_SIGN_IN_PENDING_KEY] = { old: { pageUrl: sender.url, provider: "google", source: "click", at: Date.now() } };
+  session[confirmationsKey].old = { pageUrl: sender.url, provider: "google", source: "confirm", at: Date.now() };
+  replies = [confirmed("x")];
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.deepEqual(nativeCalls.slice(2), [
+    { type: "unlockWithPassword", password: "x", pairing: "proof" },
+    { type: "recordSocialSignIn", pageUrl: sender.url, provider: "x", source: "confirm", pairing: "proof" },
+  ]);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(session[SOCIAL_SIGN_IN_PENDING_KEY], undefined);
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a delivered confirmation preserves a newer observation", async () => {
+  const google = observation("google");
+  local[unconfirmedKey] = { [shop]: google };
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await act("confirm", google), { type: "queued" });
+
+  const received = deferNative("recordSocialSignIn");
+  await unlock();
+  const flushed = flushSocialSignInQueue();
+  const deliver = await Promise.race([received, flushed]);
+  assert.equal(typeof deliver, "function", "the queued confirmation reached native messaging");
+  const nativeReplay = nativeCalls.at(-1);
+  assert.equal(nativeReplay.source, "confirm");
+  assert.equal(nativeReplay.provider, "google");
+  await click("x");
+  deliver(confirmed("google"));
+  await flushed;
+  assert.equal(local[unconfirmedKey][shop].provider, "x");
+  assert.deepEqual(queuedConfirmations(), {});
+});
+
+test("unlock discards expired and superseded confirmations before sending", async () => {
+  const current = observation("x");
+  const otherUrl = "https://other.example/login";
+  const other = observation("apple");
+  local[unconfirmedKey] = { [shop]: current, "other.example": other };
+  replies = [{ type: "locked" }, { type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  assert.deepEqual(await act("confirm", other, { observation: { ...other, host: "other.example" } },
+    page(otherUrl)), { type: "queued" });
+  const expired = Object.values(queuedConfirmations()).find((record) => record.pageUrl === otherUrl);
+  expired.at = Date.now() - 600_001;
+  local[unconfirmedKey][shop] = observation("google");
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.deepEqual(nativeCalls.map((message) => message.type), [
+    "recordSocialSignIn", "recordSocialSignIn", "unlockWithPassword",
+  ]);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey][shop].provider, "google");
+});
+
+test("unlocked-to-locked clears the queue and fences replay between sends", async () => {
+  const current = observation("x");
+  const other = observation("apple");
+  local[unconfirmedKey] = { [shop]: current, "other.example": other };
+  replies = [{ type: "locked" }, { type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  assert.deepEqual(await act("confirm", other, { observation: { ...other, host: "other.example" } },
+    page("https://other.example/login")), { type: "queued" });
+  const received = deferNative("recordSocialSignIn");
+  await unlock();
+  const flushed = flushSocialSignInQueue();
+  const deliver = await Promise.race([received, flushed]);
+  assert.equal(typeof deliver, "function");
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await lookup(), { type: "locked" });
+  deliver(confirmed("x"));
+  await flushed;
+  assert.deepEqual(nativeCalls.map((message) => message.type), [
+    "recordSocialSignIn", "recordSocialSignIn", "unlockWithPassword", "recordSocialSignIn", "getSocialSignIn",
+  ]);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.deepEqual(local[unconfirmedKey], { [shop]: current, "other.example": other });
+});
+
+test("an unlocking status with the setting off clears confirmations before replay", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  replies = [{
+    type: "passkeyProxyStatus", unlocked: true, paired: true,
+    attachAllowed: true, enabled: true, rememberSocialSignIn: false,
+  }, { type: "ok" }];
+  await request({ type: "getPasskeyProxyStatus" }, popup);
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 1);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a failed session write leaves the observation and does not report a queued confirmation", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  chrome.storage.session.set = (_, callback) => {
+    chrome.runtime.lastError = { message: "Session write failed" };
+    try {
+      callback();
+    } finally {
+      delete chrome.runtime.lastError;
+    }
+  };
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "error" });
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.deepEqual(local[unconfirmedKey], { [shop]: current });
+});
+
+test("a failed lock-time clear cannot replay the previous queue after unlock", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  const received = deferNative("recordSocialSignIn");
+  await unlock();
+  const flushed = flushSocialSignInQueue();
+  const deliver = await Promise.race([received, flushed]);
+  assert.equal(typeof deliver, "function");
+
+  const remove = chrome.storage.session.remove;
+  chrome.storage.session.remove = (keys, callback) => {
+    chrome.storage.session.remove = remove;
+    chrome.runtime.lastError = { message: "Session remove failed" };
+    try {
+      callback();
+    } finally {
+      delete chrome.runtime.lastError;
+    }
+  };
+  replies = [{ type: "locked" }];
+  await lookup();
+  assert.equal(Object.keys(queuedConfirmations()).length, 1);
+  deliver(confirmed("x"));
+  await flushed;
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.deepEqual(local[unconfirmedKey], { [shop]: current });
+});
+
+test("a superseded confirmation is not queued when its native lock reply arrives", async () => {
+  const current = observation("google");
+  local[unconfirmedKey] = { [shop]: current };
+  const received = deferNative("recordSocialSignIn");
+  const confirming = act("confirm", current);
+  const deliver = await Promise.race([received, confirming]);
+  assert.equal(typeof deliver, "function");
+  await click("x");
+  deliver({ type: "locked" });
+  assert.deepEqual(await confirming, { type: "locked" });
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey][shop].provider, "x");
+});
