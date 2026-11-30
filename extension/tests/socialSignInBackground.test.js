@@ -96,6 +96,33 @@ for (const [name, reply] of [
   });
 }
 
+test("a failed observation write returns an error and a later click can retry", async () => {
+  const set = chrome.storage.local.set;
+  let errorRead = false;
+  chrome.storage.local.set = (values, callback) => {
+    if (!Object.hasOwn(values, unconfirmedKey)) return set(values, callback);
+    chrome.storage.local.set = set;
+    Object.defineProperty(chrome.runtime, "lastError", {
+      configurable: true,
+      get() {
+        errorRead = true;
+        return { message: "Storage write failed" };
+      },
+    });
+    try {
+      callback();
+    } finally {
+      delete chrome.runtime.lastError;
+    }
+  };
+
+  assert.deepEqual(await click(), { type: "error" });
+  assert.ok(errorRead);
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
+  assert.deepEqual(await click(), enabled);
+  assert.equal(local[unconfirmedKey][shop].provider, "google");
+});
+
 test("never-ask blocks a new observation on that exact host", async () => {
   local[neverAskKey] = [shop];
   await click();

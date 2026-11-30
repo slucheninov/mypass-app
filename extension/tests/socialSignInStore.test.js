@@ -13,6 +13,18 @@ test("observations expire exactly 90 days after lastSeen", () => {
   assert.equal(pruneUnconfirmed(records, expiry)[host], undefined);
 });
 
+test("pruning retains observations after the clock moves backward", () => {
+  const records = {
+    [host]: { provider: "google", firstSeen: now - 1, lastSeen: now + 1 },
+    "other.example": { provider: "x", firstSeen: now + 2, lastSeen: now + 3 },
+  };
+  assert.deepEqual(pruneUnconfirmed(records, now), {
+    [host]: observation,
+    "other.example": { provider: "x", firstSeen: now, lastSeen: now },
+  });
+  assert.equal(records["other.example"].lastSeen, now + 3);
+});
+
 test("only the 200 newest hosts survive, breaking lastSeen ties by host", () => {
   let records = {};
   for (let i = 200; i >= 1; i--) {
@@ -41,7 +53,6 @@ test("pruning rejects invalid hosts, providers and timestamps and keeps only obs
     "bad-provider.example": { ...observation, provider: "Twitter" },
     "bad-first.example": { ...observation, firstSeen: Infinity },
     "bad-last.example": { ...observation, lastSeen: NaN },
-    "future.example": { ...observation, lastSeen: now + 1 },
     "out-of-order.example": { ...observation, firstSeen: now, lastSeen: now - 1 },
   };
   assert.deepEqual(pruneUnconfirmed(records, now), { [host]: observation });

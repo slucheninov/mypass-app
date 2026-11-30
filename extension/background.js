@@ -1617,7 +1617,7 @@ function withSocialSignInProfile(step) {
 function readSocialSignInProfile(keys) {
   return new Promise((resolve) => {
     if (!chrome.storage?.local) { resolve({}); return; }
-    chrome.storage.local.get(keys, (stored) => resolve(stored || {}));
+    chrome.storage.local.get(keys, (stored) => resolve(chrome.runtime.lastError ? {} : stored || {}));
   });
 }
 
@@ -1634,16 +1634,22 @@ function loadSocialSignInSetting() {
 }
 
 function writeSocialSignInProfile(values) {
-  return new Promise((resolve) => {
-    if (!chrome.storage?.local) { resolve(); return; }
-    chrome.storage.local.set(values, () => resolve());
+  return new Promise((resolve, reject) => {
+    if (!chrome.storage?.local) { reject(new Error("Local storage is unavailable")); return; }
+    chrome.storage.local.set(values, () => {
+      if (chrome.runtime.lastError) reject(new Error("Could not write the social sign-in profile"));
+      else resolve();
+    });
   });
 }
 
 function clearUnconfirmedSocialSignIns() {
-  return new Promise((resolve) => {
-    if (!chrome.storage?.local) { resolve(); return; }
-    chrome.storage.local.remove(SOCIAL_SIGN_IN_UNCONFIRMED_KEY, () => resolve());
+  return new Promise((resolve, reject) => {
+    if (!chrome.storage?.local) { reject(new Error("Local storage is unavailable")); return; }
+    chrome.storage.local.remove(SOCIAL_SIGN_IN_UNCONFIRMED_KEY, () => {
+      if (chrome.runtime.lastError) reject(new Error("Could not clear unconfirmed social sign-ins"));
+      else resolve();
+    });
   });
 }
 
@@ -1739,7 +1745,9 @@ function flushSocialSignInQueue() {
     const delivered = {};
     for (const key of Object.keys(live)) {
       const record = live[key];
-      // The legacy queue contained only signals, which never authorize a replay.
+      // Nothing enqueues today. This loop is inert until Task 8 rekeys the queue to
+      // socialSignInConfirmations for confirmations made while locked. The guard only
+      // keeps legacy click and frame signals from ever being replayed.
       if (record.source !== "confirm") continue;
       const response = await sendNativeMessageWithPairing({
         type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: record.provider, source: record.source

@@ -427,8 +427,9 @@ change is done.
     browser profile. That profile can access vault data after the owner unlocks and can try
     passwords at the bridge's throttled rate.
 - **Social sign-in.** `mypass_session::sign_in` stores the method on a login as the custom fields
-  `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github), `MyPass.SignIn.lastUsed`
-  (RFC 3339) and `MyPass.SignIn.host` (the page host, when recorded). The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
+  `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github, x), `MyPass.SignIn.lastUsed`
+  (RFC 3339) and `MyPass.SignIn.host` (the page host, when recorded). It reads `twitter` as an alias
+  of `x`. The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
   are paired and refused while locked; https only and PSL-matched like credentials. The bridge
   requires explicit confirmation to set or change the recorded method or create a root Login titled with the
   registrable domain. Click and frame records can refresh the existing method for the same provider
@@ -444,13 +445,17 @@ change is done.
   extension (`shared/social-sign-in.js`) records only trusted clicks in the https top frame.
   Clicks without an exact-host match for the same provider stay in plaintext in the browser
   profile as the host, provider and observation timestamps. Records expire after 90 days from
-  the last click and are capped at 200 hosts. Turning the setting off clears the observations.
+  the last click and are capped at 200 hosts. The worker skips hosts on the per-browser never-ask
+  list. Turning the setting off clears the observations. An enabled, unlocked lookup reply carries
+  any remaining unconfirmed observation for the page's own host as `unconfirmed`.
   The extension draws the remembered button's ring in a closed
   shadow root under `<html>`, only on exactly the recorded host (the service worker strips any
   other method from a page's lookup; the popup still shows it).
   - **Residual risk (owner-accepted).** The page owns the DOM, so the ring is observable: the same
     host can learn which provider was used there last time. Sibling hosts and methods picked in
-    the app are never revealed to a page.
+    the app are never revealed to a page. Content scripts can read the observation map in
+    `chrome.storage.local`, so a compromised renderer on any site could read every host's
+    observations (ordinary page scripts cannot), under the same threat model as passkey residual risk 6.
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,
   the rpId must be a registrable suffix of the origin host through the Public Suffix List, no IP literals, no
   localhost exception, so passkeys never work on `localhost`), the ES256 ceremonies (`perform_create`,

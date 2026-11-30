@@ -392,7 +392,7 @@ var mypassSocialSignIn = (function () {
   }
 
   function pruneUnconfirmed(records, now) {
-    if (!records || typeof records !== 'object' || !Number.isFinite(now)) return {};
+    if (!records || typeof records !== 'object' || !Number.isFinite(now) || now < 0) return {};
     var live = [];
     Object.entries(records).forEach(function (entry) {
       var host = entry[0];
@@ -401,8 +401,10 @@ var mypassSocialSignIn = (function () {
       var firstSeen = record.firstSeen;
       var lastSeen = record.lastSeen;
       if (!Number.isFinite(firstSeen) || !Number.isFinite(lastSeen) || firstSeen < 0
-          || firstSeen > lastSeen || lastSeen > now || now - lastSeen >= UNCONFIRMED_TTL_MS) return;
-      live.push([host, { provider: record.provider, firstSeen: firstSeen, lastSeen: lastSeen }]);
+          || firstSeen > lastSeen) return;
+      lastSeen = Math.min(lastSeen, now);
+      if (now - lastSeen >= UNCONFIRMED_TTL_MS) return;
+      live.push([host, { provider: record.provider, firstSeen: Math.min(firstSeen, lastSeen), lastSeen: lastSeen }]);
     });
     live.sort(function (a, b) {
       var timeOrder = a[1].lastSeen - b[1].lastSeen;
