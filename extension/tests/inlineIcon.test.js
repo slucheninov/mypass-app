@@ -339,6 +339,7 @@ function fakeElement(tag) {
   const el = {
     tagName: tag.toUpperCase(),
     style: fakeStyle(),
+    dataset: {},
     children: [],
     attributes: {},
     shadowMode: null,
@@ -788,6 +789,22 @@ console.log('inlineIcon.test.js: shadow host separation OK');
 
 const { buildPanelContent } = require('../content.js');
 const { letterFromTitle, colorForTitle } = require('../shared/entry-visuals.js');
+
+test('inline credential marks use recognised summary hints', () => {
+  const entries = [
+    { ...noTotp, signInProvider: 'x' },
+    { ...noTotp, signInProvider: 'constructor' },
+    { ...noTotp, title: 'Sign in with X' },
+  ];
+  const { rows } = buildPanelContent(fakeDocument, { panel: 'entries', entries }, {});
+  const [mark, invalid, absent] = rows.map((row) =>
+    row.children.find((el) => el.getAttribute('class') === 'social-sign-in-mark'));
+  assert.equal(mark.textContent, 'X');
+  assert.equal(mark.style.backgroundColor, '#000000');
+  assert.equal(mark.getAttribute('aria-label'), 'Sign in with X');
+  assert.equal(invalid, undefined);
+  assert.equal(absent, undefined);
+});
 
 test('six_inline_matches_render_in_order_inside_a_scrollable_panel', () => {
   const expectedIds = ['hikvision', 'login-2', 'login-3', 'login-4', 'login-5', 'login-6'];

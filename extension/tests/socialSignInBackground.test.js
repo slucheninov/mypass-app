@@ -513,7 +513,7 @@ test("page actions require the current observation on the sender's exact host", 
     await act("confirm", current, {}, { ...sender, frameId: 2 }),
     await act("never", current),
   ]) assert.deepEqual(result, { type: "error", message: "invalid_request" });
-  assert.equal(await act("confirm", current, {}, popup), "refused");
+  assert.deepEqual(await act("confirm", current, {}, popup), { type: "error", message: "invalid_request" });
   assert.deepEqual(nativeCalls, []);
   assert.deepEqual(local[unconfirmedKey], { [shop]: current });
 
@@ -731,4 +731,88 @@ test("a superseded confirmation is not queued when its native lock reply arrives
   assert.deepEqual(await confirming, { type: "locked" });
   assert.deepEqual(queuedConfirmations(), {});
   assert.equal(local[unconfirmedKey][shop].provider, "x");
+});
+
+test("only the tabless popup with an exact extension URL can act for a supplied HTTPS URL", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  const fields = { pageUrl: sender.url, entryId: "selected-login" };
+  for (const from of [
+    { id: popup.id }, { ...popup, id: "foreign" }, { ...popup, tab: { id: 5 } },
+    { ...popup, url: extensionUrl("options.html") }, { ...popup, url: popup.url + "?other" },
+  ]) {
+    assert.equal(await act("confirm", current, fields, from), "refused");
+    assert.equal(await request({ type: "clearSocialSignInNeverAsk" }, from), "refused");
+  }
+  for (const badFields of [
+    { pageUrl: "http://shop.example/" }, { pageUrl: "https://www.shop.example/" },
+    { observation: { ...current, host: shop, lastSeen: current.lastSeen + 1 } },
+    { entryId: "" },
+  ]) {
+    assert.deepEqual(await act("confirm", current, { ...fields, ...badFields }, popup),
+      { type: "error", message: "invalid_request" });
+  }
+  assert.equal(await request({ type: "clearSocialSignInNeverAsk" }, sender), "refused");
+  assert.deepEqual(nativeCalls, []);
+});
+
+test("popup Never updates the exact observation and exception in one write and Reset clears only exceptions", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  local[neverAskKey] = ["previous.example"];
+  local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
+  const writes = [];
+  const set = chrome.storage.local.set;
+  chrome.storage.local.set = (values, callback) => {
+    writes.push(structuredClone(values));
+    set(values, callback);
+  };
+
+  assert.deepEqual(await act("never", current, { pageUrl: sender.url }, popup), { type: "ok" });
+  assert.deepEqual(writes, [{ [unconfirmedKey]: {}, [neverAskKey]: ["previous.example", shop] }]);
+  await click("x");
+  assert.equal(local[unconfirmedKey]?.[shop], undefined);
+  await click("x", page("https://www.shop.example/login"));
+  const sibling = local[unconfirmedKey]["www.shop.example"];
+  assert.equal(sibling.provider, "x");
+
+  assert.deepEqual(await request({ type: "clearSocialSignInNeverAsk" }, popup), { type: "ok" });
+  assert.deepEqual(local[neverAskKey], []);
+  assert.deepEqual(local[unconfirmedKey], { "www.shop.example": sibling });
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], true);
+  await click("x");
+  assert.equal(local[unconfirmedKey][shop].provider, "x");
+
+  const live = local[unconfirmedKey][shop];
+  assert.deepEqual(await act("dismiss", live, { pageUrl: sender.url }, popup), { type: "ok" });
+  assert.deepEqual(local[unconfirmedKey], { "www.shop.example": sibling });
+  assert.deepEqual(local[neverAskKey], []);
+});
+
+test("popup confirmation keeps its selected entry through replay before the unlocked popup lookup", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [{ type: "locked" }];
+  const entryId = "selected-login";
+  assert.deepEqual(await act("confirm", current, { pageUrl: sender.url, entryId }, popup), { type: "queued" });
+  assert.equal(Object.values(queuedConfirmations())[0].entryId, entryId);
+
+  const received = deferNative("recordSocialSignIn");
+  await unlock();
+  const settled = flushSocialSignInQueue();
+  const deliver = await Promise.race([received, settled]);
+  assert.equal(typeof deliver, "function");
+  replies = [confirmed("x")];
+  const lookingUp = lookup(popup, sender.url);
+  await new Promise(setImmediate);
+  const requestedBeforeReplay = nativeCalls.some((message) => message.type === "getSocialSignIn");
+  deliver(confirmed("x"));
+  assert.deepEqual(await lookingUp, confirmed("x"));
+  await settled;
+  assert.equal(requestedBeforeReplay, false);
+  assert.deepEqual(nativeCalls.filter((message) => message.source === "confirm"), Array(2).fill({
+    type: "recordSocialSignIn", pageUrl: sender.url, provider: "x", source: "confirm", entryId, pairing: "proof",
+  }));
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey], undefined);
 });

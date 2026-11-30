@@ -889,6 +889,8 @@
     'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
     '.entry-username{font-size:11px;color:#6e6e73;line-height:1.25;margin-top:1px;' +
     'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+    '.social-sign-in-mark{flex:none;width:18px;height:18px;border-radius:5px;display:inline-flex;' +
+    'align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;}' +
     '.ring{flex-shrink:0;width:18px;height:18px;}' +
     '.row-wrap{display:flex;align-items:center;gap:2px;}' +
     '.row-wrap .row{flex:1 1 auto;min-width:0;}' +
@@ -1325,8 +1327,7 @@
   function buildPanelContent(documentRef, routed, callbacks) {
     const doc = documentRef || document;
     const root = doc.createElement('div');
-    // Class names, not inline styles: the rules live in PANEL_HOST_STYLE inside the panel's
-    // own closed shadow root, where no page rule can reach them.
+    // Layout rules live in PANEL_HOST_STYLE inside the panel's closed shadow root.
     root.setAttribute('class', 'panel');
     const rows = [];
     // Every ring's <circle> element, so the caller (togglePanel) can animate them on a single
@@ -1363,6 +1364,12 @@
           textCol.appendChild(usernameEl);
         }
         row.appendChild(textCol);
+
+        const provider = entry.signInProvider;
+        if (shared.socialSignIn.isProvider(provider)) {
+          row.appendChild(shared.socialSignIn.buildProviderMark(doc, provider,
+            i18n.t('socialSignInProviderMark', shared.socialSignIn.PROVIDER_NAMES[provider])));
+        }
 
         if (entry.hasTotp) {
           const ring = buildPanelRing(doc);

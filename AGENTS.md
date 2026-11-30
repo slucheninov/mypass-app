@@ -453,6 +453,10 @@ change is done.
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
   Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
   after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
+  The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
+  offers a login picker when several logins match. Not now dismisses the observation and Never
+  also adds the exact host to the never-ask list. More actions can clear sign-in prompt exceptions.
+  Credential rows in the popup and inline dropdown show provider marks from the credential summary.
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
     dashed ring and its controls. The same host can learn which provider was used there last time.
     Page CSS can restyle or hide the dashed ring's controls and lure the user into a trusted click on ✓ (clickjacking).

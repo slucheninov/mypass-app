@@ -19,6 +19,18 @@ var mypassSocialSignIn = (function () {
   var PROVIDER_COLORS = {
     google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
   };
+  function buildProviderMark(doc, provider, label) {
+    if (!isProvider(provider)) return null;
+    var mark = doc.createElement('span');
+    mark.setAttribute('class', 'social-sign-in-mark');
+    mark.dataset.provider = provider;
+    mark.style.backgroundColor = PROVIDER_COLORS[provider];
+    mark.textContent = PROVIDER_NAMES[provider].charAt(0);
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', label);
+    return mark;
+  }
+
   // A queued confirmation waits this long for the vault to be unlocked, then it is dropped.
   var PENDING_TTL_MS = 10 * 60 * 1000;
   var RING_COLOR = '#73b359';
@@ -698,7 +710,7 @@ var mypassSocialSignIn = (function () {
   }
 
   // ---- queued confirmations (the service worker) -------------------------------------------
-  // One confirmation per tab and origin. The URL and sampled observation travel together so
+  // One confirmation per origin in each tab or the toolbar popup. The URL and observation travel together so
   // the worker can recheck the same authorization before sending the queued write.
   function pendingKey(tabId, pageUrl) {
     return String(tabId) + '|' + new URL(pageUrl).origin;
@@ -756,6 +768,7 @@ var mypassSocialSignIn = (function () {
     PROVIDERS: PROVIDERS,
     PROVIDER_NAMES: PROVIDER_NAMES,
     PROVIDER_COLORS: PROVIDER_COLORS,
+    buildProviderMark: buildProviderMark,
     PENDING_TTL_MS: PENDING_TTL_MS,
     RING_COLOR: RING_COLOR,
     isProvider: isProvider,

@@ -1664,15 +1664,17 @@ function updateUnconfirmedSocialSignIns(step) {
   return withSocialSignInProfile(async () => {
     const stored = await readSocialSignInProfile([SOCIAL_SIGN_IN_UNCONFIRMED_KEY, SOCIAL_SIGN_IN_NEVER_ASK_KEY]);
     const previous = stored[SOCIAL_SIGN_IN_UNCONFIRMED_KEY];
-    const neverAsk = stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY];
+    const storedNeverAsk = stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY];
+    const neverAsk = Array.isArray(storedNeverAsk) ? storedNeverAsk : [];
     const now = Date.now();
-    const profile = {
-      records: socialSignIn.pruneUnconfirmed(previous, now),
-      neverAsk: Array.isArray(neverAsk) ? neverAsk : [],
-      now,
-    };
+    const profile = { now, records: socialSignIn.pruneUnconfirmed(previous, now), neverAsk };
     const result = step(profile);
-    if (Object.keys(profile.records).length === 0) {
+    if (profile.neverAsk !== neverAsk) {
+      await writeSocialSignInProfile({
+        [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records,
+        [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: profile.neverAsk,
+      });
+    } else if (Object.keys(profile.records).length === 0) {
       if (previous !== undefined) await clearUnconfirmedSocialSignIns();
     } else if (JSON.stringify(profile.records) !== JSON.stringify(previous)) {
       await writeSocialSignInProfile({ [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records });
@@ -1972,29 +1974,34 @@ async function queueSocialSignInConfirmation(record, tabId, disableEpoch) {
   return queued;
 }
 
-async function actOnSocialSignIn(message, pageUrl, tabId) {
+async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
   const host = socialSignIn.httpsHost(pageUrl);
   const invalid = { type: "error", message: "invalid_request" };
-  if (Object.hasOwn(message, "entryId") || message.observation?.host !== host
-      || (message.action !== "confirm" && message.action !== "dismiss")) return invalid;
+  const { action, entryId, observation } = message;
+  if (!host || observation?.host !== host || !["confirm", "dismiss", "never"].includes(action)) return invalid;
+  if (action === "never" && !fromPopup) return invalid;
+  if (Object.hasOwn(message, "entryId")
+      && (!fromPopup || action !== "confirm" || typeof entryId !== "string" || !entryId)) return invalid;
   const disableEpoch = socialSignInDisableEpoch;
   await loadSocialSignInSetting();
   const policy = () => socialSignInPolicyReply(disableEpoch);
   const blocked = policy();
   if (blocked) return blocked;
-  if (message.action === "dismiss") {
-    const dismissed = await updateUnconfirmedSocialSignIns(({ records }) => {
-      if (policy() || !socialSignIn.sameObservation(observationForHost(records, host), message.observation)) {
+  if (action !== "confirm") {
+    const dismissed = await updateUnconfirmedSocialSignIns((profile) => {
+      if (policy() || !socialSignIn.sameObservation(observationForHost(profile.records, host), observation)) {
         return false;
       }
-      delete records[host];
+      delete profile.records[host];
+      if (action === "never") profile.neverAsk = [...new Set([...profile.neverAsk, host])];
       return true;
     });
+    if (dismissed && fromPopup) return { type: "ok" };
     return policy() || (dismissed ? lookUpSocialSignIn(pageUrl, false) : invalid);
   }
 
-  const { provider, firstSeen, lastSeen } = message.observation;
-  const record = { pageUrl, observation: { provider, firstSeen, lastSeen } };
+  const { provider, firstSeen, lastSeen } = observation;
+  const record = { pageUrl, observation: { provider, firstSeen, lastSeen }, entryId };
   const response = await sendSocialSignInConfirmation(record, () => !policy());
   if (policy()) return policy();
   if (!response) return invalid;
@@ -2007,16 +2014,25 @@ async function actOnSocialSignIn(message, pageUrl, tabId) {
   return policy() || view || socialSignIn.responseForPage(response, pageUrl);
 }
 
-async function handleSocialSignInMessage(message, sender) {
+async function handleSocialSignInMessage(message, sender, fromPopup) {
+  if (message.type === "clearSocialSignInNeverAsk") {
+    await withSocialSignInProfile(() => writeSocialSignInProfile({ [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [] }));
+    return { type: "ok" };
+  }
   if (message.type === "getSocialSignIn") {
-    const fromPopup = isAddressPopup(sender);
     const url = fromPopup ? message.url : socialSignInPageOf(sender);
     if (typeof url !== "string" || !socialSignIn.isHttpsUrl(url)) return { type: "error", message: "invalid_request" };
+    // The unlocked credential list can arrive while queued confirmations are still being written.
+    if (fromPopup && socialSignInFlush) await socialSignInFlush.done;
     return lookUpSocialSignIn(url, fromPopup);
   }
-  const pageUrl = socialSignInPageOf(sender);
-  if (!pageUrl) return { type: "error", message: "invalid_request" };
-  if (message.type === "actOnSocialSignIn") return actOnSocialSignIn(message, pageUrl, sender.tab.id);
+  const pageUrl = fromPopup ? message.pageUrl : socialSignInPageOf(sender);
+  if (typeof pageUrl !== "string" || !socialSignIn.isHttpsUrl(pageUrl)) {
+    return { type: "error", message: "invalid_request" };
+  }
+  if (message.type === "actOnSocialSignIn") {
+    return actOnSocialSignIn(message, pageUrl, sender.tab?.id ?? "popup", fromPopup);
+  }
   if (!socialSignIn.isProvider(message.provider)) return { type: "error", message: "invalid_request" };
   if (message.source === "click") return recordSocialSignInClick(pageUrl, message.provider);
   // Anything but an explicit click is the weaker frame heuristic.
@@ -2578,13 +2594,14 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     });
     return true;
   }
-  // Social sign-in writes and actions originate in the page's own top frame. The popup
-  // can look up a method. Confirm writes only originate inside the worker after authorization.
-  if (message && ["getSocialSignIn", "recordSocialSignIn", "actOnSocialSignIn"].includes(message.type)) {
-    if (message.type === "recordSocialSignIn" && message.source === "confirm") return false;
-    const popupLookup = message.type === "getSocialSignIn" && isAddressPopup(sender) && !sender.tab;
-    if (!popupLookup && !isContentScriptSender(sender)) return false;
-    handleSocialSignInMessage(message, sender).then(sendResponse, () => sendResponse({ type: "error" }));
+  // The toolbar popup can look up and act on a site observation. Only the page's top
+  // frame can report a click or frame signal. Confirm writes are constructed by the worker.
+  if (message && ["getSocialSignIn", "recordSocialSignIn", "actOnSocialSignIn", "clearSocialSignInNeverAsk"].includes(message.type)) {
+    const fromPopup = !sender?.tab && isAddressPopup(sender);
+    if (message.type === "recordSocialSignIn" && (fromPopup || message.source === "confirm")) return false;
+    if (message.type === "clearSocialSignInNeverAsk" && !fromPopup) return false;
+    if (!fromPopup && !isContentScriptSender(sender)) return false;
+    handleSocialSignInMessage(message, sender, fromPopup).then(sendResponse, () => sendResponse({ type: "error" }));
     return true;
   }
   if (message && message.type === "getBrowserManagerDiagnostics") {

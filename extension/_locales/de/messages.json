@@ -1197,6 +1197,35 @@
   "socialSignInDismiss": {
     "message": "Verwerfen"
   },
+  "socialSignInProviderMark": {
+    "message": "Mit $PROVIDER$ anmelden",
+    "placeholders": {
+      "provider": {
+        "content": "$1"
+      }
+    }
+  },
+  "socialSignInChooseLogin": {
+    "message": "Anmeldeeintrag für diese Anmeldemethode auswählen"
+  },
+  "socialSignInNotNow": {
+    "message": "Jetzt nicht"
+  },
+  "socialSignInNever": {
+    "message": "Nie auf dieser Website"
+  },
+  "socialSignInActionFailed": {
+    "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."
+  },
+  "clearSocialSignInNeverAsk": {
+    "message": "Ausnahmen für Anmeldeabfragen löschen"
+  },
+  "socialSignInExceptionsCleared": {
+    "message": "Ausnahmen für Anmeldeabfragen gelöscht."
+  },
+  "socialSignInExceptionsClearFailed": {
+    "message": "Ausnahmen für Anmeldeabfragen konnten nicht gelöscht werden."
+  },
   "socialSignInPopupRow": {
     "message": "Zuletzt mit $PROVIDER$ angemeldet",
     "placeholders": {
