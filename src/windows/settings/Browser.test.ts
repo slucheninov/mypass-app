@@ -46,6 +46,8 @@ const open = (over: Partial<BrowserStatus_Serialize> = {}) =>
 
 const panel = () => screen.getByRole("tabpanel");
 
+const SIGN_IN_CONFIRMATION = "To save a sign-in method, confirm it on the website or in the extension popup.";
+
 describe("Browser pane", () => {
   it("browser_pane_windows_rows_and_remove_integration_button_only_on_windows", async () => {
     const { platform } = await import("../../lib/platform.svelte");
@@ -77,6 +79,13 @@ describe("Browser pane", () => {
   it("browser_pane_help_text_names_chrome_and_edge_and_fallback_for_other_chromium_browsers", () => {
     const key = "Chrome and Edge are supported. Chromium is registered when installed. Other Chromium browsers may use these registrations, but support is unverified.";
     for (const catalog of [en, uk, ru]) expect((catalog as Record<string, string>)[key]).toBeTruthy();
+  });
+
+  it("browser_pane_names_the_sign_in_providers_and_explains_confirmation", async () => {
+    await open();
+    expect(await within(panel()).findByText(
+      `MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X. ${SIGN_IN_CONFIRMATION}`,
+    )).toBeTruthy();
   });
 
   it("browser_pane_lists_paired_browsers_with_connected_date", async () => {
@@ -300,6 +309,11 @@ describe("BrowserHelpSheet", () => {
     const steps = within(within(dialog).getByRole("list", { name: "Connect a browser" })).getAllByRole("listitem");
     expect(steps).toHaveLength(3);
     expect(within(dialog).getByText("Browsers must be restarted once after the first launch of MyPass.")).toBeTruthy();
+  });
+
+  it("help_sheet_explains_how_to_confirm_a_sign_in_method", async () => {
+    const { dialog } = await openHelp();
+    expect(within(dialog).getByText(SIGN_IN_CONFIRMATION)).toBeTruthy();
   });
 
   it("help_sheet_has_other_managers_section_with_chrome_bitwarden_1password_and_proxy_conflict", async () => {

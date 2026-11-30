@@ -168,7 +168,8 @@
       onchange={(v) => void setRememberSocialSignIn(v)}
     />
     {#snippet hint()}
-      {t("When you sign in to a website with Google, Facebook, Apple, Microsoft or GitHub, the browser extension remembers which one and highlights it next time.")}
+      {t("MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.")}
+      {t("To save a sign-in method, confirm it on the website or in the extension popup.")}
     {/snippet}
   </Row>
   <FormError message={settingError} />
