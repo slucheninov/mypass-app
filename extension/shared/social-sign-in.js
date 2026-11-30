@@ -40,6 +40,8 @@ var mypassSocialSignIn = (function () {
     'github.com': 'github'
   };
   var MAX_TEXT = 120;
+  var PUBLIC_PROVIDER_LINK = Symbol('public provider link');
+  var PUBLIC_PROVIDER_HOST = /^(?:(?:www\.)?(?:google|facebook|apple|microsoft|github)\.com|web\.facebook\.com|x\.com|twitter\.com)$/;
   // What a click can land on: the clickable element itself, or an SDK container around it.
   var CLICKABLE = 'a[href],button,[role="button"],input[type="submit"],input[type="button"],'
     + '[data-provider],.g_id_signin,.fb-login-button,#appleid-signin';
@@ -74,8 +76,10 @@ var mypassSocialSignIn = (function () {
 
   // Match the whole label so compound words, unrelated actions and close buttons do not count.
   function isXSignInPhrase(value) {
-    if (/^mit (?:x|twitter) (?:anmelden|einloggen|fortfahren|registrieren)$/.test(value)) return true;
-    var phrase = value.match(/^(.+) (?:x|twitter)$/);
+    var label = value.replace(/[.!?,:;…→➜➡›» ]+$/, '');
+    if (/^mit (?:[xх𝕏]|twitter) (?:anmelden|einloggen|fortfahren|registrieren)$/u.test(label)) return true;
+    var phrase = label.match(/^(.+?) (?:[xх𝕏](?: account)?(?: *\(twitter\)| *\/ *twitter)?|twitter)$/u);
+    // Also accept the prepositions from PHRASES on their own when a button drops the sign-in verb.
     return !!phrase && (PHRASES.indexOf(phrase[1]) !== -1
       || /^(?:with|via|mit|через|за допомогою|з|с помощью|с)$/.test(phrase[1]));
   }
@@ -103,8 +107,8 @@ var mypassSocialSignIn = (function () {
     return value !== 'x' && isProvider(value) ? value : null;
   }
 
-  // The OAuth hosts and paths of each provider, and a site's own /auth/<provider> path.
-  function providerFromHref(href, base) {
+  // The provider of an OAuth or site auth target, or a signal to ignore a public provider link.
+  function classifyTarget(href, base) {
     if (typeof href !== 'string' || !href || href.length > 4096) return null;
     var url;
     try {
@@ -122,12 +126,24 @@ var mypassSocialSignIn = (function () {
       if (host === 'appleid.apple.com') return 'apple';
       if (host === 'login.microsoftonline.com' || host === 'login.live.com') return 'microsoft';
       if (host === 'github.com' && /^\/login\/oauth(\/|$)/.test(path)) return 'github';
-      if ((url.hostname === 'x.com' || url.hostname === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(url.pathname)) return 'x';
-      if ((url.hostname === 'api.x.com' || url.hostname === 'api.twitter.com') && /^\/oauth(\/|$)/.test(url.pathname)) return 'x';
+      if ((host === 'x.com' || host === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(path)) return 'x';
+      if ((host === 'api.x.com' || host === 'api.twitter.com') && /^\/oauth(\/|$)/.test(path)) return 'x';
+      if (PUBLIC_PROVIDER_HOST.test(host) && !isSameOrigin(url, base)) return PUBLIC_PROVIDER_LINK;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(google|facebook|apple|microsoft|github)(?:[\/._-]|$)/);
-    return own ? own[1] : null;
+    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(google|facebook|apple|microsoft|github|x|twitter)(?:[\/._-]|$)/);
+    if (!own) return null;
+    if (own[1] === 'x' || own[1] === 'twitter') return isSameOrigin(url, base) ? 'x' : null;
+    return own[1];
+  }
+
+  function isSameOrigin(url, base) {
+    return !!base && url.origin === new URL(base).origin;
+  }
+
+  function providerFromHref(href, base) {
+    var target = classifyTarget(href, base);
+    return target === PUBLIC_PROVIDER_LINK ? null : target;
   }
 
   // The provider of a button frame served by the provider's own sign-in host, or null.
@@ -170,14 +186,18 @@ var mypassSocialSignIn = (function () {
 
   function targetOf(el, base) {
     var tag = String(el.tagName || '').toLowerCase();
-    if (tag === 'a') return providerFromHref(attr(el, 'href'), base);
-    if (tag === 'iframe') return providerFromHref(attr(el, 'src'), base);
-    var direct = providerFromHref(attr(el, 'formaction') || attr(el, 'data-href'), base);
+    if (tag === 'a') return classifyTarget(attr(el, 'href'), base);
+    if (tag === 'iframe') return classifyTarget(attr(el, 'src'), base);
+    var direct = classifyTarget(attr(el, 'formaction') || attr(el, 'data-href'), base);
     if (direct) return direct;
-    var form = typeof el.closest === 'function' ? el.closest('form') : null;
+    if (typeof el.closest !== 'function') return null;
+    var anchor = el.closest('a[href]');
+    var link = classifyTarget(attr(anchor, 'href'), base);
+    if (link) return link;
+    var form = el.closest('form');
     var type = normalize(attr(el, 'type'));
     if (form && (tag === 'button' ? type === '' || type === 'submit' : type === 'submit')) {
-      return providerFromHref(attr(form, 'action'), base);
+      return classifyTarget(attr(form, 'action'), base);
     }
     return null;
   }
@@ -185,9 +205,10 @@ var mypassSocialSignIn = (function () {
   // The provider an element names and how strongly (3 marker, 2 link, 1 text), or null.
   function detect(el, base) {
     if (!el || typeof el.getAttribute !== 'function') return null;
+    var link = targetOf(el, base);
+    if (link === PUBLIC_PROVIDER_LINK) return null;
     var marker = providerFromMarkers(el);
     if (marker) return { provider: marker, score: 3 };
-    var link = targetOf(el, base);
     if (link) return { provider: link, score: 2 };
     var label = attr(el, 'aria-label');
     var title = attr(el, 'title');

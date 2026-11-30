@@ -1,5 +1,6 @@
 // Social sign-in detection, trusted-click recording, highlight selection and the pending queue.
 const assert = require('node:assert');
+const { test } = require('node:test');
 const social = require('../shared/social-sign-in.js');
 
 // ---- a tiny DOM: enough for closest(), querySelectorAll() and contains() ---------------------
@@ -77,8 +78,34 @@ for (const target of ['x.com/i/oauth2', 'twitter.com/i/oauth2', 'api.twitter.com
 }
 for (const href of ['https://x.com.evil.example/i/oauth2/authorize', 'https://login.twitter.com/i/oauth2/authorize',
   'https://twitter.com@evil.example/i/oauth2/authorize', 'https://not-api.x.com/oauth/authorize',
-  'https://x.com/oauth/authorize', 'https://api.twitter.com/i/oauth2/authorize', '/auth/x', '/auth/twitter']) {
+  'https://x.com/oauth/authorize', 'https://api.twitter.com/i/oauth2/authorize',
+  'https://www.x.com/i/oauth2/authorize', 'https://mobile.twitter.com/i/oauth2/authorize',
+  'https://twitter.com/oauth/authorize']) {
   assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+}
+
+test('X OAuth targets use the normalized host and path', () => {
+  for (const href of ['https://x.com./i/oauth2/authorize', 'https://api.twitter.com./OAuth/Authorize']) {
+    assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+  }
+});
+
+test('X matches same-site auth paths with the existing provider boundaries', () => {
+  for (const href of ['/auth/twitter', '/users/auth/twitter', '/auth/x', '/oauth2/x/start', '/auth/twitter.callback']) {
+    assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+    assert.strictEqual(social.detect(el('a', { href }), PAGE)?.provider, 'x', href);
+  }
+  for (const href of ['/auth/twitterish', '/auth/xero', 'https://unrelated.example/auth/twitter', 'https://x.com/auth/twitter']) {
+    assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+  }
+});
+
+for (const label of ['Continue with X.', 'Log in with X →', 'Sign in with X (Twitter)', 'Sign in with X / Twitter',
+  'Login with X account', 'with X account', 'Sign in with 𝕏', 'Увійти через Х', 'Войти через х']) {
+  test(`recognizes the X sign-in label ${label}`, () => {
+    assert.strictEqual(social.providerFromText(label), 'x');
+    assert.deepStrictEqual(social.detect(el('button', { 'aria-label': label }), PAGE), { provider: 'x', score: 1 });
+  });
 }
 
 // ---- text in every language ------------------------------------------------------------------
@@ -117,9 +144,10 @@ for (const [text, provider] of TEXTS) {
   assert.strictEqual(social.providerForClickTarget(button.children[0], PAGE), provider, 'button: ' + text);
 }
 for (const text of ['Sign in', 'Google', 'We use Google Analytics', 'Continue', 'Войти', 'Sign in with email',
-  'x'.repeat(130) + ' sign in with Google', 'X', 'Twitter', 'Close X', 'Share with X',
-  'Sign in without X', 'Sign in with Xylophone', 'Sign in with X-ray', 'Sign in with TwitterBot',
-  'Sign in with X_2', 'увійти через Xя', 'mit XXL anmelden']) {
+  'x'.repeat(130) + ' sign in with Google', 'X', '×', '𝕏', 'Х', 'Twitter', 'Close X', 'Share with X',
+  'Share on X', 'Follow us on X', 'mit Xing', 'Sign in with Xero', 'X-ray', 'Sign in without X',
+  'Sign in with Xylophone', 'Sign in with X-ray', 'Sign in with TwitterBot', 'Sign in with X_2',
+  'увійти через Xя', 'mit XXL anmelden']) {
   assert.strictEqual(social.providerFromText(text), null, text);
 }
 // A bare provider name counts in an aria-label or title (icon-only buttons), never as body text.
@@ -159,6 +187,43 @@ for (const href of ['https://www.facebook.com/somepage', 'https://github.com/oct
 // A submit button names the form's target.
 const form = el('form', { action: 'https://github.com/login/oauth/authorize' }, [el('button', { type: 'submit' }, ['Go'])]);
 assert.strictEqual(social.providerForClickTarget(form.children[0], PAGE), 'github');
+
+for (const [attrs, provider] of [
+  [{ href: 'https://x.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://twitter.com/intent/tweet', title: 'Twitter' }, 'x'],
+  [{ href: 'https://github.com/acme', 'aria-label': 'GitHub' }, 'github'],
+  [{ href: 'https://www.facebook.com/acme', 'aria-label': 'Facebook' }, 'facebook'],
+  [{ href: 'https://x.com/acme', 'data-provider': 'twitter' }, 'x'],
+]) {
+  test(`ignores ${attrs.href} with ${attrs['data-provider'] ? 'a marker' : 'a provider label'}`, () => {
+    const link = el('a', attrs);
+    assert.strictEqual(social.detect(link, PAGE), null);
+    assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [link]), provider, null, PAGE), []);
+  });
+}
+
+test('ignores a labeled control inside a provider profile link', () => {
+  const icon = el('span', { 'data-provider': 'twitter' });
+  const footer = el('footer', {}, [el('a', { href: 'https://x.com/acme' }, [icon])]);
+  assert.strictEqual(social.detect(icon, PAGE), null);
+  assert.strictEqual(social.providerForClickTarget(icon, PAGE), null);
+  assert.deepStrictEqual(social.findProviderButtons(footer, 'x', null, PAGE), []);
+});
+
+test('ignores sign-in text on controls that submit to a provider profile', () => {
+  const submit = el('button', { 'aria-label': 'Sign in with X' });
+  el('form', { action: 'https://x.com/acme' }, [submit]);
+  assert.strictEqual(social.detect(submit, PAGE), null);
+  assert.strictEqual(social.detect(el('button', { formaction: 'https://x.com/acme' }, ['Sign in with X']), PAGE), null);
+});
+
+test('keeps OAuth links and site-local sign-in controls eligible for highlighting', () => {
+  const oauth = el('a', { href: 'https://x.com/i/oauth2/authorize', title: 'Twitter' });
+  const signIn = el('button', { 'aria-label': 'Sign in with X' });
+  const sameSite = el('a', { href: '/start', title: 'Twitter' });
+  assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [signIn, oauth, sameSite]), 'x', null, PAGE),
+    [oauth, signIn, sameSite]);
+});
 
 // ---- SDK markers -----------------------------------------------------------------------------
 const gsi = el('div', { class: 'g_id_signin', 'data-type': 'standard' }, [el('div', { role: 'button' }, ['Weiter'])]);
