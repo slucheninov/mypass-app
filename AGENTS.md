@@ -463,6 +463,7 @@ change is done.
   summaries carry the mark only when the login's recorded host matches the page host.
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
     dashed ring and its controls. The same host can learn which provider was used there last time.
+    Sibling hosts' methods and methods picked in the app are never revealed to a page.
     Page CSS can restyle or hide the dashed ring's controls and lure the user into a trusted click on ✓ (clickjacking).
     The spec deliberately omits a visibility gate because the worst outcome is confirming the provider the user
     actually clicked on that exact host (possibly creating the site's root Login) or dropping that observation,
