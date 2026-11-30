@@ -446,9 +446,10 @@ change is done.
   Clicks without an exact-host match for the same provider stay in the browser profile as
   unconfirmed observations across locks and vault switches. Records expire after 90 days from
   the last click and are capped at 200 hosts. The worker skips hosts on the per-browser never-ask
-  list. Turning the setting off clears the observations. An enabled, unlocked lookup drops an
-  observation that already matches the confirmed provider on the exact host and returns any
-  remaining observation for that host as `unconfirmed`.
+  list (at most 500 hosts). A click on the provider already confirmed for the exact host drops a
+  pending observation for another provider. Turning the setting off clears the observations.
+  An enabled, unlocked lookup drops an observation that already matches the confirmed provider
+  on the exact host and returns any remaining observation for that host as `unconfirmed`.
   The extension draws a dashed ring for that observation, with trusted-click controls to confirm
   or dismiss it. A confirmed method gets a solid ring. Both rings use a closed shadow root under
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).

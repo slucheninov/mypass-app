@@ -8,8 +8,8 @@
 //! A record resolves its target within `session.mutate_tracked`. Confirmation can change the
 //! method on a matching Login, preferring the exact recorded host unless the user picked an
 //! entry. With no matching login, an untargeted confirmation creates one in the root group.
-//! Click and Frame update only the last-use time of the same provider on the exact host, at most
-//! once a day. They use the same target selection as lookup.
+//! Click and frame signals only refresh the `lastUsed` value of the exact-host login with the
+//! same provider, at most once a day.
 //!
 //! A lookup prefers the login with a method recorded on the exact page host. The extension
 //! draws its ring only on that host. The popup can show a method for a sibling host or a method

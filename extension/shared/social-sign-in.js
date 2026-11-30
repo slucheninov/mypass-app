@@ -774,6 +774,7 @@ var mypassSocialSignIn = (function () {
     isProvider: isProvider,
     isHttpsUrl: isHttpsUrl,
     httpsHost: httpsHost,
+    isCanonicalHttpsHost: isCanonicalHttpsHost,
     responseForPage: responseForPage,
     pruneUnconfirmed: pruneUnconfirmed,
     addUnconfirmed: addUnconfirmed,

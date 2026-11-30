@@ -1284,9 +1284,12 @@ const addressTargets = new Map();
 const ADDRESS_TARGET_TTL_MS = 120000;
 
 function addressError(code) { return { type: 'error', code }; }
-function isAddressPopup(sender) {
+function isToolbarPopup(sender) {
   return !!(sender && sender.id === chrome.runtime.id && typeof sender.url === "string"
     && sender.url === chrome.runtime.getURL('popup.html'));
+}
+function isAddressPopup(sender) {
+  return isToolbarPopup(sender);
 }
 // The options page opens in a tab (open_in_tab), so its sender carries sender.tab. Only this
 // exact page qualifies, not other extension pages such as browser-check.html; the query and
@@ -1601,6 +1604,7 @@ const SOCIAL_SIGN_IN_PENDING_KEY = "socialSignInPending"; // Legacy key, removed
 const SOCIAL_SIGN_IN_ENABLED_KEY = "socialSignInEnabled";
 const SOCIAL_SIGN_IN_UNCONFIRMED_KEY = "socialSignInUnconfirmed";
 const SOCIAL_SIGN_IN_NEVER_ASK_KEY = "socialSignInNeverAsk";
+const SOCIAL_SIGN_IN_NEVER_ASK_MAX_HOSTS = 500;
 let socialSignInFlush = null;
 let socialSignInQueueChain = Promise.resolve();
 let socialSignInQueueEpoch = 0;
@@ -1660,16 +1664,31 @@ function clearUnconfirmedSocialSignIns() {
   });
 }
 
+function pruneSocialSignInNeverAsk(hosts) {
+  if (!Array.isArray(hosts)) return [];
+  // Walk newest first so a duplicate keeps its most recent position.
+  const newestHosts = new Set();
+  for (let i = hosts.length - 1; i >= 0 && newestHosts.size < SOCIAL_SIGN_IN_NEVER_ASK_MAX_HOSTS; i--) {
+    const host = hosts[i];
+    if (socialSignIn.isCanonicalHttpsHost(host)) newestHosts.add(host);
+  }
+  return [...newestHosts].reverse();
+}
+
 function updateUnconfirmedSocialSignIns(step) {
   return withSocialSignInProfile(async () => {
     const stored = await readSocialSignInProfile([SOCIAL_SIGN_IN_UNCONFIRMED_KEY, SOCIAL_SIGN_IN_NEVER_ASK_KEY]);
     const previous = stored[SOCIAL_SIGN_IN_UNCONFIRMED_KEY];
     const storedNeverAsk = stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY];
-    const neverAsk = Array.isArray(storedNeverAsk) ? storedNeverAsk : [];
+    const neverAsk = pruneSocialSignInNeverAsk(storedNeverAsk);
+    const neverAskNeedsCleanup = storedNeverAsk !== undefined && (
+      !Array.isArray(storedNeverAsk) || storedNeverAsk.length !== neverAsk.length
+      || neverAsk.some((host, index) => host !== storedNeverAsk[index])
+    );
     const now = Date.now();
     const profile = { now, records: socialSignIn.pruneUnconfirmed(previous, now), neverAsk };
     const result = step(profile);
-    if (profile.neverAsk !== neverAsk) {
+    if (profile.neverAsk !== neverAsk || neverAskNeedsCleanup) {
       await writeSocialSignInProfile({
         [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records,
         [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: profile.neverAsk,
@@ -1993,7 +2012,7 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
         return false;
       }
       delete profile.records[host];
-      if (action === "never") profile.neverAsk = [...new Set([...profile.neverAsk, host])];
+      if (action === "never") profile.neverAsk = pruneSocialSignInNeverAsk([...profile.neverAsk, host]);
       return true;
     });
     if (dismissed && fromPopup) return { type: "ok" };
@@ -2597,7 +2616,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   // The toolbar popup can look up and act on a site observation. Only the page's top
   // frame can report a click or frame signal. Confirm writes are constructed by the worker.
   if (message && ["getSocialSignIn", "recordSocialSignIn", "actOnSocialSignIn", "clearSocialSignInNeverAsk"].includes(message.type)) {
-    const fromPopup = !sender?.tab && isAddressPopup(sender);
+    const fromPopup = !sender?.tab && isToolbarPopup(sender);
     if (message.type === "recordSocialSignIn" && (fromPopup || message.source === "confirm")) return false;
     if (message.type === "clearSocialSignInNeverAsk" && !fromPopup) return false;
     if (!fromPopup && !isContentScriptSender(sender)) return false;
@@ -2822,7 +2841,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   // Keep the inline correlation id inside the extension and derive the browse audience here.
   const { inlineRequestId, forPopup, ...nativeMessage } = message;
   const isSiteLookup = message.type === "getCredentials";
-  if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isAddressPopup(sender)) {
+  if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isToolbarPopup(sender)) {
     nativeMessage.forPopup = true;
   }
   if (isSiteLookup && isContentScriptSender(sender)) {

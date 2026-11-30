@@ -63,7 +63,7 @@ const observation = (provider) => {
   return { provider, firstSeen: now, lastSeen: now };
 };
 
-test("only an exact-host same-provider click refreshes the vault", async () => {
+test("an exact-host confirmed provider click refreshes the vault and drops a different pending provider", async () => {
   local[unconfirmedKey] = { [shop]: observation("apple"), "accounts.shop.example": observation("google") };
   replies = [confirmed("google"), confirmed("google")];
   assert.deepEqual(await click(), confirmed("google"));
@@ -131,6 +131,22 @@ test("never-ask blocks a new observation on that exact host", async () => {
   assert.deepEqual(nativeCalls.map((m) => m.type), ["getSocialSignIn", "getSocialSignIn"]);
   assert.deepEqual(Object.keys(local[unconfirmedKey]), ["www.shop.example"]);
   assert.deepEqual(local[neverAskKey], [shop]);
+});
+
+test("reading never-ask ignores and drops invalid hosts", async () => {
+  local[neverAskKey] = [null, 42, "SHOP.EXAMPLE", "shop.example/login", "other.example"];
+  await click();
+  assert.equal(local[unconfirmedKey][shop].provider, "google");
+  assert.deepEqual(local[neverAskKey], ["other.example"]);
+});
+
+test("reading never-ask keeps the newest 500 distinct hosts", async () => {
+  const hosts = Array.from({ length: 501 }, (_, i) => `site-${i}.example`);
+  const newest = hosts[0];
+  local[neverAskKey] = [...hosts, newest];
+  await click("google", page(`https://${hosts[1]}/login`));
+  assert.equal(local[unconfirmedKey][hosts[1]].provider, "google");
+  assert.deepEqual(local[neverAskKey], [...hosts.slice(2), newest]);
 });
 
 test("frame signals only forward a native frame request and scope its reply", async () => {
@@ -283,6 +299,7 @@ test("credential hint scope comes from the sender", async () => {
     { ...popup, tab: { id: 8 } },
     { ...popup, url: extensionUrl("popup.html?other=1") },
     { ...popup, id: "other" },
+    { id: popup.id },
   ]) {
     await get(topUrl, sender);
     assert.deepEqual(nativeCalls.at(-1), { type: "getCredentials", url: topUrl, pairing: "proof" });
@@ -783,8 +800,9 @@ test("popup Never rejects a stale observation without changing storage", async (
 
 test("popup Never updates the exact observation and exception in one write and Reset clears only exceptions", async () => {
   const current = observation("x");
+  const previous = Array.from({ length: 500 }, (_, i) => `site-${i}.example`);
   local[unconfirmedKey] = { [shop]: current };
-  local[neverAskKey] = ["previous.example"];
+  local[neverAskKey] = previous;
   local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
   const writes = [];
   const set = chrome.storage.local.set;
@@ -794,7 +812,7 @@ test("popup Never updates the exact observation and exception in one write and R
   };
 
   assert.deepEqual(await act("never", current, { pageUrl: sender.url }, popup), { type: "ok" });
-  assert.deepEqual(writes, [{ [unconfirmedKey]: {}, [neverAskKey]: ["previous.example", shop] }]);
+  assert.deepEqual(writes, [{ [unconfirmedKey]: {}, [neverAskKey]: [...previous.slice(1), shop] }]);
   await click("x");
   assert.equal(local[unconfirmedKey]?.[shop], undefined);
   await click("x", page("https://www.shop.example/login"));
