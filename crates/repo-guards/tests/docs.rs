@@ -458,6 +458,32 @@ fn run_md_has_extension_popup_unlock_section() {
 }
 
 #[test]
+fn run_md_pins_social_sign_in_v2_checks() {
+    let run = read("RUN.md");
+    let range = "(SG1\u{2013}SG10)";
+    assert_eq!(
+        run.matches(range).count(),
+        1,
+        "missing or duplicate {range}"
+    );
+    for number in 1..=10 {
+        let heading = format!("\n### SG{number} ");
+        assert_eq!(
+            run.matches(&heading).count(),
+            1,
+            "missing or duplicate SG{number}"
+        );
+        let (_, rest) = run.split_once(&heading).unwrap();
+        let section = rest.split("\n##").next().unwrap();
+        assert!(
+            section.contains("\n- [ ] "),
+            "SG{number} needs an unchecked box"
+        );
+    }
+    assert!(read("AGENTS.md").contains("SG1 to SG10"));
+}
+
+#[test]
 fn run_md_pins_tray_extension_and_duplicate_regressions() {
     let run = read("RUN.md");
     assert_eq!(run.matches("**P14 ").count(), 1);

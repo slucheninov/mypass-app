@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG6) the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG10), the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -443,30 +443,34 @@ change is done.
   change (off removes the ring and stops reporting, on looks up again), and while it is known off
   page lookups are answered locally for at most a minute before the bridge is asked again. The
   extension (`shared/social-sign-in.js`) records only trusted clicks in the https top frame.
-  Clicks without an exact-host match for the same provider stay in plaintext in the browser
-  profile as the host, provider and observation timestamps. Records expire after 90 days from
+  Clicks without an exact-host match for the same provider stay in the browser profile as
+  unconfirmed observations across locks and vault switches. Records expire after 90 days from
   the last click and are capped at 200 hosts. The worker skips hosts on the per-browser never-ask
-  list. Turning the setting off clears the observations. An enabled, unlocked lookup reply carries
-  any remaining unconfirmed observation for the page's own host as `unconfirmed`.
+  list. Turning the setting off clears the observations. An enabled, unlocked lookup drops an
+  observation that already matches the confirmed provider on the exact host and returns any
+  remaining observation for that host as `unconfirmed`.
   The extension draws a dashed ring for that observation, with trusted-click controls to confirm
   or dismiss it. A confirmed method gets a solid ring. Both rings use a closed shadow root under
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
   Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
   after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
+  The bridge exposes no vault identity. A switch within one continuous locked period can replay
+  a queued confirmation into the vault that is unlocked next.
   The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
   also adds the exact host to the never-ask list. More actions can clear sign-in prompt exceptions.
-  Credential rows in the popup and inline dropdown show provider marks from the credential summary.
+  Popup credential summaries carry the provider mark for any listed login with a method. Inline
+  summaries carry the mark only when the login's recorded host matches the page host.
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
     dashed ring and its controls. The same host can learn which provider was used there last time.
     Page CSS can restyle or hide the dashed ring's controls and lure the user into a trusted click on ✓ (clickjacking).
     The spec deliberately omits a visibility gate because the worst outcome is confirming the provider the user
     actually clicked on that exact host (possibly creating the site's root Login) or dropping that observation,
     with the provider and host fixed by the observation.
-    Sibling hosts and methods picked in the app are never revealed to a page. Content scripts
-    can read the observation map in
-    `chrome.storage.local`, so a compromised renderer on any site could read every host's
-    observations (ordinary page scripts cannot), under the same threat model as passkey residual risk 6.
+  - **Browser-profile plaintext.** Unconfirmed observations store the host, provider and timestamps
+    in `chrome.storage.local`. Content scripts can read the map, so a compromised renderer on
+    any site could read every host's observations (ordinary page scripts cannot), under the same
+    threat model as passkey residual risk 6.
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,
   the rpId must be a registrable suffix of the origin host through the Public Suffix List, no IP literals, no
   localhost exception, so passkeys never work on `localhost`), the ES256 ceremonies (`perform_create`,
