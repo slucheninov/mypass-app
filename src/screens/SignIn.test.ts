@@ -6,7 +6,7 @@ import { formatDate } from "../lib/i18n/format";
 import { setLanguage, t } from "../lib/i18n/index.svelte";
 import { navigation } from "../lib/stores/navigation.svelte";
 import { backendWith, openEdit, user } from "../test/editorHelpers";
-import type { EntrySpec } from "../test/fixtures";
+import { BIN_GROUP_ID, makeEntry, type EntrySpec } from "../test/fixtures";
 import { calls, renderMainApp } from "../test/mainApp";
 import { renderSettingsApp } from "../test/settingsApp";
 
@@ -34,6 +34,39 @@ async function openDetail(spec: EntrySpec) {
 }
 
 const pane = () => screen.getByRole("region", { name: t("Details") });
+
+describe("Sign-in methods category", () => {
+  it("lists_and_counts_only_live_logins_with_a_recognised_provider", async () => {
+    const manual = makeEntry({ id: "e-manual", title: "Manual login", modified: 2, signIn: { provider: "github" } });
+    const plain = makeEntry({ id: "e-plain", title: "Plain login", modified: 3 });
+    plain.history.push({ modified: 1, model: { ...plain.model, title: "Earlier login", signInProvider: "apple" } });
+    const fake = backendWith();
+    fake.state.entries = [
+      makeEntry({ ...SIGN_IN_ONLY, title: "Alias login", signIn: { provider: "x", lastUsed: LAST_USED } }),
+      manual,
+      plain,
+      makeEntry({ id: "e-card", title: "Card", modified: 4, entryType: "card", signIn: { provider: "apple" } }),
+      makeEntry({ id: "e-deleted", title: "Deleted login", modified: 5, groupId: BIN_GROUP_ID, inRecycleBin: true, signIn: { provider: "facebook" } }),
+    ];
+    await renderMainApp(fake);
+    await user().click(await screen.findByRole("treeitem", { name: "Sign-in methods 2" }));
+    expect(navigation.scope).toEqual({ kind: "category", category: "signIn" });
+    await waitFor(() => {
+      const list = within(screen.getByRole("listbox"));
+      const titles = list.getAllByRole("option").map((row) => row.querySelector('[data-part="title"]')?.textContent);
+      expect(titles.sort()).toEqual(["Alias login", "Manual login"]);
+    });
+  });
+
+  it("shows_the_category_empty_state_when_no_logins_have_a_method", async () => {
+    const fake = backendWith();
+    fake.state.entries = [];
+    await renderMainApp(fake);
+    await user().click(await screen.findByRole("treeitem", { name: "Sign-in methods 0" }));
+    expect(await screen.findByText("No sign-in methods")).toBeTruthy();
+    expect(within(screen.getByTestId("detail-empty")).getByText("Sign-in methods")).toBeTruthy();
+  });
+});
 
 describe("sign-in method", () => {
   it("detail_shows_the_provider_and_the_last_use", async () => {

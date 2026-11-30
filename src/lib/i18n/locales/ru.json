@@ -580,6 +580,8 @@
   "Choose the form fields to keep with the new login.": "Выберите поля формы, которые сохранить с новым логином.",
   "Also create an Address entry": "Также создать запись «Адрес»",
   "Sign-in method": "Способ входа",
+  "Sign-in methods": "Способы входа",
+  "No sign-in methods": "Нет способов входа",
   "Last used %@": "Последний вход: {0}",
   "None": "Нет",
   "Sign in with %@": "Вход через {0}",

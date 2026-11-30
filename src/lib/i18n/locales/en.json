@@ -580,6 +580,8 @@
   "Choose the form fields to keep with the new login.": "Choose the form fields to keep with the new login.",
   "Also create an Address entry": "Also create an Address entry",
   "Sign-in method": "Sign-in method",
+  "Sign-in methods": "Sign-in methods",
+  "No sign-in methods": "No sign-in methods",
   "Last used %@": "Last used {0}",
   "None": "None",
   "Sign in with %@": "Sign in with {0}",

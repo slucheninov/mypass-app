@@ -580,6 +580,8 @@
   "Choose the form fields to keep with the new login.": "Wähle die Formularfelder, die mit der neuen Anmeldung gespeichert werden.",
   "Also create an Address entry": "Auch einen Adresseintrag anlegen",
   "Sign-in method": "Anmeldemethode",
+  "Sign-in methods": "Anmeldemethoden",
+  "No sign-in methods": "Keine Anmeldemethoden",
   "Last used %@": "Zuletzt verwendet: {0}",
   "None": "Keine",
   "Sign in with %@": "Anmelden mit {0}",

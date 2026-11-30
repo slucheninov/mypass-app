@@ -433,7 +433,7 @@ export type CardEdit = {
 	cvv: string,
 };
 
-export type Category = "all" | "favorites" | "codes" | "passkeys" | "addresses" | "people" | "cards" | "notes" | "files" | "security" | "deleted";
+export type Category = "all" | "favorites" | "codes" | "passkeys" | "signIn" | "addresses" | "people" | "cards" | "notes" | "files" | "security" | "deleted";
 
 /**  `count` is `None` for `Security`: the sidebar shows an em dash instead of a number. */
 export type CategoryCount = CategoryCount_Serialize | CategoryCount_Deserialize;

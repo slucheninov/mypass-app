@@ -72,6 +72,7 @@ pub enum Category {
     Favorites,
     Codes,
     Passkeys,
+    SignIn,
     Addresses,
     People,
     Cards,

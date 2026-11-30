@@ -267,6 +267,8 @@ function inScope(e: EntrySummary_Serialize, scope: Scope): boolean {
       return !e.inRecycleBin && e.hasTotp;
     case "passkeys":
       return !e.inRecycleBin && e.hasPasskey;
+    case "signIn":
+      return !e.inRecycleBin && e.entryType === "login" && e.signInProvider !== undefined;
     case "security":
       return !e.inRecycleBin && e.flags.length > 0;
     case "all":
@@ -368,6 +370,7 @@ const CATEGORIES: Category[] = [
   "favorites",
   "codes",
   "passkeys",
+  "signIn",
   "addresses",
   "people",
   "cards",
