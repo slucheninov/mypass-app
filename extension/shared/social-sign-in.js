@@ -4,7 +4,7 @@
 // the app. Three signals name a provider, strongest first:
 //   1. an SDK marker (`.g_id_signin`, `.fb-login-button`, `#appleid-signin`, `data-provider`);
 //   2. a link or form target on the provider's OAuth host (accounts.google.com,
-//      facebook.com/dialog/oauth, appleid.apple.com, login.microsoftonline.com, login.live.com,
+//      facebook.com/dialog/oauth, appleid.apple.com, login.microsoftonline.com, login.microsoft.com, login.live.com,
 //      github.com/login/oauth, x.com/i/oauth2) or a site path such as /auth/google;
 //   3. the button text, aria-label or title ("Sign in with Google", "Увійти через Google",
 //      "Войти через Google", "Mit Google anmelden").
@@ -124,7 +124,7 @@ var mypassSocialSignIn = (function () {
         return 'facebook';
       }
       if (host === 'appleid.apple.com') return 'apple';
-      if (host === 'login.microsoftonline.com' || host === 'login.live.com') return 'microsoft';
+      if (host === 'login.microsoftonline.com' || host === 'login.microsoft.com' || host === 'login.live.com') return 'microsoft';
       if (host === 'github.com' && /^\/login\/oauth(\/|$)/.test(path)) return 'github';
       if ((host === 'x.com' || host === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(path)) return 'x';
       if (/^(?:api\.)?(?:x|twitter)\.com$/.test(host) && /^\/oauth\/(?:authenticate|authorize)(\/|$)/.test(path)) return 'x';
@@ -132,7 +132,7 @@ var mypassSocialSignIn = (function () {
       if (PUBLIC_PROVIDER_HOST.test(host) && !isSameOrigin(url, base)) return PUBLIC_PROVIDER_LINK;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(?:(google|facebook|apple|microsoft|github)(?:[\/._-]|$)|(x|twitter)(?:\/|$|[?#]))/);
+    var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(?:(google|facebook|apple|microsoft|github)(?:[\/._-]|$)|(x|twitter)(?:\/|$))/);
     if (!own) return null;
     if (own[2]) return isSameOrigin(url, base) ? 'x' : null;
     return own[1];

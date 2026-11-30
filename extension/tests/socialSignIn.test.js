@@ -196,6 +196,7 @@ const HREFS = [
   ['https://appleid.apple.com/auth/authorize?client_id=x', 'apple'],
   ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'microsoft'],
   ['https://login.live.com/oauth20_authorize.srf', 'microsoft'],
+  ['https://login.microsoft.com/common/oauth2/v2.0/authorize', 'microsoft'],
   ['https://github.com/login/oauth/authorize?client_id=x', 'github'],
   ['https://x.com/i/oauth2/authorize?client_id=1', 'x'],
   ['/auth/google?next=/', 'google'],
