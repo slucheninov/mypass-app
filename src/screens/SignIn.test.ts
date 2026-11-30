@@ -39,7 +39,7 @@ describe("Sign-in methods category", () => {
   it("lists_and_counts_only_live_logins_with_a_recognised_provider", async () => {
     const manual = makeEntry({ id: "e-manual", title: "Manual login", modified: 2, signIn: { provider: "github" } });
     const plain = makeEntry({ id: "e-plain", title: "Plain login", modified: 3 });
-    // History exclusion is covered by the Rust test category_sign_in_counts_only_live_logins_with_recognised_methods.
+    // Bin and generator-history exclusion is covered by the Rust test category_sign_in_counts_only_live_logins_with_recognised_methods; entry revisions never reach the list.
     const fake = backendWith();
     fake.state.entries = [
       makeEntry({ ...SIGN_IN_ONLY, title: "Alias login", signIn: { provider: "x", lastUsed: LAST_USED } }),
