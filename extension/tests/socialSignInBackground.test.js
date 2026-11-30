@@ -756,6 +756,31 @@ test("only the tabless popup with an exact extension URL can act for a supplied 
   assert.deepEqual(nativeCalls, []);
 });
 
+for (const action of ["never", "dismiss"]) {
+  test(`popup ${action} rejects an entryId without changing storage`, async () => {
+    const current = observation("x");
+    local[unconfirmedKey] = { [shop]: current };
+    local[neverAskKey] = ["previous.example"];
+    const before = structuredClone({ local, session });
+
+    assert.deepEqual(await act(action, current, { pageUrl: sender.url, entryId: "selected-login" }, popup),
+      { type: "error", message: "invalid_request" });
+    assert.deepEqual({ local, session }, before);
+  });
+}
+
+test("popup Never rejects a stale observation without changing storage", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  local[neverAskKey] = ["previous.example"];
+  const before = structuredClone({ local, session });
+  const stale = { ...current, lastSeen: current.lastSeen + 1 };
+
+  assert.deepEqual(await act("never", stale, { pageUrl: sender.url }, popup),
+    { type: "error", message: "invalid_request" });
+  assert.deepEqual({ local, session }, before);
+});
+
 test("popup Never updates the exact observation and exception in one write and Reset clears only exceptions", async () => {
   const current = observation("x");
   local[unconfirmedKey] = { [shop]: current };

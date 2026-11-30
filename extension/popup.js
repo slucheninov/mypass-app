@@ -1662,6 +1662,7 @@ if (typeof document !== 'undefined') {
       const message = { type: 'actOnSocialSignIn', pageUrl: url, observation, action };
       if (entryId !== undefined) message.entryId = entryId;
       const response = await sendPopupMessage(message);
+      // The next repaint re-enables the controls when the popup context changes.
       if (!stillOnSite() || socialRow.hidden) return;
       submitting = false;
       for (const button of buttons) button.disabled = false;
