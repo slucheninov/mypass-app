@@ -3604,7 +3604,9 @@ mod tests {
     fn sign_in_method_round_trips_through_the_editor_detail_and_list() {
         use crate::dto::{Category, EntryQuery, Scope, SortKey, SortOrder};
         use crate::queries::{entry_detail, list_entries, SearchScope};
-        use crate::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
+        use crate::sign_in::{
+            record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+        };
         let f = fx();
         let id = f.create(|m| {
             m.title = "example.com".into();
@@ -3661,14 +3663,16 @@ mod tests {
         assert_eq!(row.sign_in_provider, Some(SignInProvider::Google));
         assert!(row.flags.is_empty(), "{:?}", row.flags);
 
-        // Another provider drops the date; none removes both fields.
+        // Changing the provider in the editor also clears the browser-recorded host and date.
         f.edit(id, |m| {
             m.sign_in_edit = SignInEdit::Set {
-                provider: SignInProvider::Github,
+                provider: SignInProvider::Apple,
             }
         });
-        assert_eq!(f.entry(id).field(SIGN_IN_PROVIDER), Some("github"));
-        assert_eq!(f.entry(id).field(SIGN_IN_LAST_USED), None);
+        let edited = f.entry(id);
+        assert_eq!(edited.field(SIGN_IN_PROVIDER), Some("apple"));
+        assert_eq!(edited.field(SIGN_IN_LAST_USED), None);
+        assert_eq!(edited.field(SIGN_IN_HOST), None);
         f.edit(id, |m| m.sign_in_edit = SignInEdit::Clear);
         let e = f.entry(id);
         assert_eq!(e.field(SIGN_IN_PROVIDER), None);

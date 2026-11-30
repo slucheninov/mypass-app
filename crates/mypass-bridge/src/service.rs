@@ -309,8 +309,11 @@ impl BridgeService {
                 page_url,
                 provider,
                 source,
+                entry_id,
                 ..
-            } => social::record_social_sign_in(ctx, page_url, provider, *source),
+            } => {
+                social::record_social_sign_in(ctx, page_url, provider, *source, entry_id.as_deref())
+            }
             Request::GetSocialSignIn { url, .. } => social::get_social_sign_in(ctx, url),
         }
     }

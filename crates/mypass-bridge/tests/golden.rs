@@ -338,10 +338,11 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 token: t(),
                 page_url: "https://example.com/login".into(),
                 provider: "google".into(),
-                source: SocialSignInSource::Click,
+                source: SocialSignInSource::Confirm,
+                entry_id: Some("0f1e2d3c4b5a69788796a5b4c3d2e1f0".into()),
                 pairing: None,
             },
-            r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"click"}"#,
+            r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"confirm","entryId":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#,
         ),
         (
             Request::GetSocialSignIn {

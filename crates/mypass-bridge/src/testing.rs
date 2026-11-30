@@ -495,7 +495,8 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             token: t(),
             page_url: "https://a.example/login".into(),
             provider: "google".into(),
-            source: crate::protocol::SocialSignInSource::Click,
+            source: crate::protocol::SocialSignInSource::Confirm,
+            entry_id: None,
             pairing: p(),
         },
         Request::GetSocialSignIn {

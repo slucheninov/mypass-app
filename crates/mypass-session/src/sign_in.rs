@@ -103,15 +103,20 @@ pub fn sign_in_host(entry: &Entry) -> Option<&str> {
 /// The host is stored lowercase.
 pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, now: Timestamp) {
     entry.set_field(SIGN_IN_PROVIDER, provider.as_str(), false);
-    match now.to_iso8601() {
-        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
-        None => entry.remove_field(SIGN_IN_LAST_USED),
-    }
+    refresh_sign_in_last_used(entry, now);
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         entry.remove_field(SIGN_IN_HOST);
     } else {
         entry.set_field(SIGN_IN_HOST, &host, false);
+    }
+}
+
+/// Updates the last-use field while preserving the stored provider spelling and host.
+pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) {
+    match now.to_iso8601() {
+        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
+        None => entry.remove_field(SIGN_IN_LAST_USED),
     }
 }
 
