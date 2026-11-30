@@ -303,20 +303,24 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
         Request::GetCredentials {
             token: t(),
             url: "https://a.example".into(),
+            for_popup: false,
             pairing: p(),
         },
         Request::GetFavorites {
             token: t(),
+            for_popup: false,
             pairing: p(),
         },
         Request::ListEntries {
             token: t(),
             category: "all".into(),
+            for_popup: false,
             pairing: p(),
         },
         Request::SearchEntries {
             token: t(),
             query: s(),
+            for_popup: false,
             pairing: p(),
         },
         Request::CreateEntry {

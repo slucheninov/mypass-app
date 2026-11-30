@@ -116,6 +116,10 @@ pub enum SocialSignInSource {
     Confirm,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// A request from the extension. Every variant carries the endpoint `token`; the ones the Swift app
 /// accepts a pairing secret on end with `pairing`.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -128,23 +132,31 @@ pub enum Request {
     GetCredentials {
         token: String,
         url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     GetFavorites {
         token: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     ListEntries {
         token: String,
         category: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     SearchEntries {
         token: String,
         query: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -564,6 +576,9 @@ pub struct ExtensionCredentialSummary {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_type: Option<String>,
+    /// Canonical provider id, scoped to the requesting page or toolbar popup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identifiers: Vec<String>,
     /// A person's linked Address entries as wire ids, in the person's order (the first is the

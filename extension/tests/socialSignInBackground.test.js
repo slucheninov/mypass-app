@@ -152,6 +152,69 @@ test("a page learns only a method recorded on its own exact host", async () => {
   assert.equal(reply.provider, "google");
 });
 
+test("credential hint scope comes from the sender", async () => {
+  const topUrl = "https://shop.example.com/login?next=/cart";
+  const childUrl = "https://accounts.example.com/form?embedded=1";
+  const siblingUrl = "https://accounts.example.com/login";
+  const get = (url, sender) => request({ type: "getCredentials", url, forPopup: true }, sender);
+  // Model the bridge's exact-host result from the request the worker actually sends.
+  chrome.runtime.sendNativeMessage = (_, message, callback) => {
+    nativeCalls.push(message);
+    const provider = message.forPopup || (message.url && new URL(message.url).hostname === "accounts.example.com")
+      ? { signInProvider: "google" } : {};
+    callback({ type: "credentialList", credentials: [{ id: "sibling", ...provider }] });
+  };
+
+  const top = page(topUrl);
+  const topReply = await get("https://shop.example.com/", top);
+  assert.deepEqual(topReply.credentials, [{ id: "sibling" }]);
+  assert.deepEqual(nativeCalls.at(-1), { type: "getCredentials", url: topUrl, pairing: "proof" });
+
+  const child = page(childUrl, { frameId: 3, documentId: "child", tab: { id: 7, url: topUrl } });
+  const childReply = await get(siblingUrl, child);
+  assert.deepEqual(childReply.credentials, [{ id: "sibling", signInProvider: "google" }]);
+  assert.deepEqual(nativeCalls.at(-1), { type: "getCredentials", url: childUrl, pairing: "proof" });
+
+  const beforeMismatch = nativeCalls.length;
+  assert.deepEqual(await get(siblingUrl, top), { type: "error", message: "invalid_request" });
+  assert.deepEqual(await get(topUrl, child), { type: "error", message: "invalid_request" });
+  assert.equal(nativeCalls.length, beforeMismatch);
+
+  await request({ type: "getCredentials", url: topUrl }, popup);
+  assert.deepEqual(nativeCalls.at(-1), { type: "getCredentials", url: topUrl, forPopup: true, pairing: "proof" });
+
+  for (const sender of [
+    { ...popup, tab: { id: 8 } },
+    { ...popup, url: extensionUrl("popup.html?other=1") },
+    { ...popup, id: "other" },
+  ]) {
+    await get(topUrl, sender);
+    assert.deepEqual(nativeCalls.at(-1), { type: "getCredentials", url: topUrl, pairing: "proof" });
+  }
+
+  for (const message of [
+    { type: "getFavorites" },
+    { type: "listEntries", category: "logins" },
+    { type: "searchEntries", query: "account" },
+  ]) {
+    await request(message, popup);
+    assert.deepEqual(nativeCalls.at(-1), { ...message, forPopup: true, pairing: "proof" });
+    const beforePage = nativeCalls.length;
+    assert.equal(await request({ ...message, forPopup: true }, top), "refused");
+    assert.equal(nativeCalls.length, beforePage);
+  }
+});
+
+test("HTTP credential requests preserve empty matching", async () => {
+  const httpUrl = "http://shop.example.com/form";
+  const empty = { type: "credentialList", credentials: [] };
+  replies = [empty];
+  assert.deepEqual(await request({ type: "getCredentials", url: httpUrl }, page(httpUrl)), empty);
+  assert.deepEqual(nativeCalls, [{ type: "getCredentials", url: httpUrl, pairing: "proof" }]);
+  assert.deepEqual(await request({ type: "getCredentials", url: httpUrl }, page("https://shop.example.com/form")), empty);
+  assert.equal(nativeCalls.length, 1);
+});
+
 // ---- the pending queue: one promise chain, exact removal, lock transitions -----------------
 // Storage whose callbacks land on a later turn, like chrome.storage: an unserialized
 // read-modify-write would lose records here.

@@ -451,6 +451,7 @@ mod tests {
         let r = send(&f, |token, pairing| Request::GetCredentials {
             token,
             url: "https://example.com/login".into(),
+            for_popup: false,
             pairing,
         });
         assert!(crate::testing::credential_rows(&r).is_empty());

@@ -1280,7 +1280,7 @@ const ADDRESS_TARGET_TTL_MS = 120000;
 
 function addressError(code) { return { type: 'error', code }; }
 function isAddressPopup(sender) {
-  return !!(sender && sender.id === chrome.runtime.id
+  return !!(sender && sender.id === chrome.runtime.id && typeof sender.url === "string"
     && sender.url === chrome.runtime.getURL('popup.html'));
 }
 // The options page opens in a tab (open_in_tab), so its sender carries sender.tab. Only this
@@ -2497,8 +2497,9 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   if (!message || !knownTypes.includes(message.type)) {
     return false;
   }
+  const isVaultBrowse = ["listEntries", "searchEntries", "getFavorites"].includes(message.type);
   // These popup-only vault views can include address summaries independent of the site.
-  if (['listEntries', 'searchEntries', 'getFavorites'].includes(message.type) && !isAddressPopup(sender)) {
+  if (isVaultBrowse && !isAddressPopup(sender)) {
     return false;
   }
 
@@ -2520,8 +2521,25 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  // Keep the inline correlation id inside the extension.
-  const { inlineRequestId, ...nativeMessage } = message;
+  // Keep the inline correlation id inside the extension and derive the browse audience here.
+  const { inlineRequestId, forPopup, ...nativeMessage } = message;
+  const isSiteLookup = message.type === "getCredentials";
+  if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isAddressPopup(sender)) {
+    nativeMessage.forPopup = true;
+  }
+  if (isSiteLookup && isContentScriptSender(sender)) {
+    const wantsHttps = socialSignIn.isHttpsUrl(message.url);
+    if (typeof sender.url !== "string" || (wantsHttps && !urlMatch.hostnameMatches(message.url, sender.url))) {
+      sendResponse({ type: "error", message: "invalid_request" });
+      return false;
+    }
+    if (!wantsHttps && socialSignIn.isHttpsUrl(sender.url)) {
+      // The sender URL must not turn a non-HTTPS request into a credential match.
+      sendResponse({ type: "credentialList", credentials: [] });
+      return false;
+    }
+    nativeMessage.url = sender.url;
+  }
   if (message.type === "generatePassword") {
     const preview = message.preview === true && !(sender && sender.tab);
     readGeneratorSettings().then((settings) => {
