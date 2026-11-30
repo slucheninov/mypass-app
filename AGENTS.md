@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 60 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 61 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -428,24 +428,24 @@ change is done.
     passwords at the bridge's throttled rate.
 - **Social sign-in.** `mypass_session::sign_in` stores the method on a login as the custom fields
   `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github), `MyPass.SignIn.lastUsed`
-  (RFC 3339) and `MyPass.SignIn.host` (the page host the click was recorded on). The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
-  are paired and refused while locked; https only and PSL-matched like credentials. A record goes on
-  the most recently used matching login, or creates a root Login titled with the registrable domain;
-  a host is written at most once a day whatever the provider, except by a direct click naming
-  another provider. A `source: frame` record (a trusted pointer over a provider's own button frame,
-  e.g. `accounts.google.com`, within 1.5 s before the page lost focus to it) never creates an entry
-  or overrides that limit. With `rememberSocialSignIn` off both answer
+  (RFC 3339) and `MyPass.SignIn.host` (the page host, when recorded). The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
+  are paired and refused while locked; https only and PSL-matched like credentials. The bridge
+  requires explicit confirmation to set or change the recorded method or create a root Login titled with the
+  registrable domain. Click and frame records can refresh the existing method for the same provider
+  on the exact host at most once a day. A `source: frame` record follows a trusted pointer over a
+  provider's own button frame, e.g. `accounts.google.com`, within 1.5 s before the page lost focus
+  to it. With `rememberSocialSignIn` off both answer
   `enabled: false` and nothing is written. The setting reaches the extension in every
   `socialSignIn` reply and in `passkeyProxyStatus.rememberSocialSignIn` while unlocked (the status poll a popup
   open triggers). While locked or vault-less the field is absent and the service worker keeps its cached mirror.
   The service worker mirrors reported values into `chrome.storage.local`, and open pages follow the
   change (off removes the ring and stops reporting, on looks up again), and while it is known off
-  page lookups are answered locally for at most a minute before the bridge is asked again. The extension (`shared/social-sign-in.js`) records only
-  trusted clicks in the https top frame, keeps clicks made while locked in `chrome.storage.session`
-  for ten minutes and sends them after unlock (every queue read and write runs on one promise
-  chain; a flush removes only what it delivered; the bridge exposes no vault identity, so an
-  unlocked-to-locked change clears the queue and only a vault switched within one locked spell
-  can receive its clicks), and draws the remembered button's ring in a closed
+  page lookups are answered locally for at most a minute before the bridge is asked again. The
+  extension (`shared/social-sign-in.js`) records only trusted clicks in the https top frame.
+  Clicks without an exact-host match for the same provider stay in plaintext in the browser
+  profile as the host, provider and observation timestamps. Records expire after 90 days from
+  the last click and are capped at 200 hosts. Turning the setting off clears the observations.
+  The extension draws the remembered button's ring in a closed
   shadow root under `<html>`, only on exactly the recorded host (the service worker strips any
   other method from a page's lookup; the popup still shows it).
   - **Residual risk (owner-accepted).** The page owns the DOM, so the ring is observable: the same

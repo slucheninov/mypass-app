@@ -383,6 +383,49 @@ var mypassSocialSignIn = (function () {
     return { type: 'socialSignIn', enabled: response.enabled !== false };
   }
 
+  // ---- profile observations (the service worker) ---------------------------------------------
+  var UNCONFIRMED_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+  var UNCONFIRMED_MAX_HOSTS = 200;
+
+  function isCanonicalHttpsHost(host) {
+    return typeof host === 'string' && httpsHost('https://' + host) === host;
+  }
+
+  function pruneUnconfirmed(records, now) {
+    if (!records || typeof records !== 'object' || !Number.isFinite(now)) return {};
+    var live = [];
+    Object.entries(records).forEach(function (entry) {
+      var host = entry[0];
+      var record = entry[1];
+      if (!isCanonicalHttpsHost(host) || !record || !isProvider(record.provider)) return;
+      var firstSeen = record.firstSeen;
+      var lastSeen = record.lastSeen;
+      if (!Number.isFinite(firstSeen) || !Number.isFinite(lastSeen) || firstSeen < 0
+          || firstSeen > lastSeen || lastSeen > now || now - lastSeen >= UNCONFIRMED_TTL_MS) return;
+      live.push([host, { provider: record.provider, firstSeen: firstSeen, lastSeen: lastSeen }]);
+    });
+    live.sort(function (a, b) {
+      var timeOrder = a[1].lastSeen - b[1].lastSeen;
+      if (timeOrder !== 0) return timeOrder;
+      if (a[0] < b[0]) return -1;
+      if (a[0] > b[0]) return 1;
+      return 0;
+    });
+    return Object.fromEntries(live.slice(-UNCONFIRMED_MAX_HOSTS));
+  }
+
+  function addUnconfirmed(records, host, provider, now) {
+    var next = pruneUnconfirmed(records, now);
+    if (!isCanonicalHttpsHost(host) || !isProvider(provider) || !Number.isFinite(now) || now < 0) return next;
+    var previous = Object.hasOwn(next, host) ? next[host] : null;
+    var firstSeen = previous && previous.provider === provider ? previous.firstSeen : now;
+    return pruneUnconfirmed({ ...next, [host]: { provider: provider, firstSeen: firstSeen, lastSeen: now } }, now);
+  }
+
+  function sameObservation(a, b) {
+    return !!a && !!b && a.provider === b.provider && a.firstSeen === b.firstSeen && a.lastSeen === b.lastSeen;
+  }
+
   // ---- the page (content.js, the top frame of an https page) --------------------------------
   // The service worker mirrors the app's "Remember social sign-in" setting into storage.local
   // under this key and answers lookups; the page reads the mirror and follows its changes.
@@ -635,6 +678,9 @@ var mypassSocialSignIn = (function () {
     isHttpsUrl: isHttpsUrl,
     httpsHost: httpsHost,
     responseForPage: responseForPage,
+    pruneUnconfirmed: pruneUnconfirmed,
+    addUnconfirmed: addUnconfirmed,
+    sameObservation: sameObservation,
     providerFromText: providerFromText,
     providerFromHref: providerFromHref,
     providerFromMarkers: providerFromMarkers,

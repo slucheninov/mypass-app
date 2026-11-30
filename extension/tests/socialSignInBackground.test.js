@@ -1,6 +1,4 @@
-// The service-worker side of social sign-in: which senders may record or look up, that the page
-// url sent on is sender.url, the locked queue in session storage and its flush after unlock, and
-// the "Remember social sign-in" mirror in storage.local.
+// Worker routing, exact-host observations in the browser profile, and the setting mirror.
 const assert = require("node:assert/strict");
 const { beforeEach, test } = require("node:test");
 
@@ -12,7 +10,7 @@ global.chrome = { runtime: { id: "test", getURL: extensionUrl, onMessage: { addL
 
 const background = require("../background.js");
 const {
-  handleRuntimeMessage, flushSocialSignInQueue, queueSocialSignIn, resetActionIconStateForTests,
+  handleRuntimeMessage, flushSocialSignInQueue, resetActionIconStateForTests,
   resetSocialSignInStateForTests,
   SOCIAL_SIGN_IN_PENDING_KEY, SOCIAL_SIGN_IN_ENABLED_KEY,
 } = background;
@@ -49,24 +47,89 @@ function request(message, sender) {
   });
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const unconfirmedKey = "socialSignInUnconfirmed";
+const neverAskKey = "socialSignInNeverAsk";
+const shop = "shop.example";
+const sender = page("https://shop.example/login?next=/cart");
+const enabled = { type: "socialSignIn", enabled: true };
+const confirmed = (provider, host = shop) => ({ ...enabled, provider, host });
+const click = (provider = "google", from = sender) => request({
+  type: "recordSocialSignIn", pageUrl: "https://different.example/pretend", provider, source: "click",
+}, from);
+const lookup = (from = sender, url = "https://different.example/pretend") =>
+  request({ type: "getSocialSignIn", url }, from);
+const observation = (provider) => {
+  const now = Date.now() - 1000;
+  return { provider, firstSeen: now, lastSeen: now };
+};
 
-test("a page records its own url, not the one the message names", async () => {
-  const sender = page("https://shop.example/login?next=/cart");
-  const reply = await request({ type: "recordSocialSignIn", pageUrl: "https://shop.example/", provider: "google", source: "click" }, sender);
-  assert.deepEqual(reply, { type: "socialSignIn", enabled: true });
-  assert.deepEqual(nativeCalls, [{
-    type: "recordSocialSignIn", pageUrl: "https://shop.example/login?next=/cart", provider: "google", source: "click", pairing: "proof",
-  }]);
+test("only an exact-host same-provider click refreshes the vault", async () => {
+  local[unconfirmedKey] = { [shop]: observation("apple"), "accounts.shop.example": observation("google") };
+  replies = [confirmed("google"), confirmed("google")];
+  assert.deepEqual(await click(), confirmed("google"));
+  assert.deepEqual(nativeCalls, [
+    { type: "getSocialSignIn", url: sender.url, pairing: "proof" },
+    { type: "recordSocialSignIn", pageUrl: sender.url, provider: "google", source: "click", pairing: "proof" },
+  ]);
+  assert.equal(local[unconfirmedKey][shop], undefined);
+  assert.equal(local[unconfirmedKey]["accounts.shop.example"].provider, "google");
   assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], true);
 });
 
-test("anything but an explicit click is sent on as the frame heuristic", async () => {
-  const sender = page("https://shop.example/");
-  for (const source of [undefined, "frame", "script", 1]) {
-    await request({ type: "recordSocialSignIn", pageUrl: sender.url, provider: "google", source }, sender);
+for (const [name, reply] of [
+  ["no method", enabled],
+  ["a sibling method", confirmed("google", "accounts.shop.example")],
+  ["an app-picked method", { ...enabled, provider: "google" }],
+  ["a different provider", confirmed("apple")],
+  ["a locked vault", { type: "locked" }],
+  ["an unreachable vault", { type: "error", code: "connection_unavailable" }],
+]) {
+  test(`a click with ${name} stays in the browser profile`, async () => {
+    replies = [reply];
+    await click();
+    assert.deepEqual(nativeCalls, [{ type: "getSocialSignIn", url: sender.url, pairing: "proof" }]);
+    assert.deepEqual(Object.keys(local[unconfirmedKey]), [shop]);
+    const { firstSeen, lastSeen } = local[unconfirmedKey][shop];
+    assert.ok(Number.isFinite(firstSeen));
+    assert.deepEqual(local[unconfirmedKey][shop], { provider: "google", firstSeen, lastSeen: firstSeen });
+    assert.deepEqual(session, {});
+  });
+}
+
+test("never-ask blocks a new observation on that exact host", async () => {
+  local[neverAskKey] = [shop];
+  await click();
+  const sibling = page("https://www.shop.example/login");
+  await click("google", sibling);
+  assert.deepEqual(nativeCalls.map((m) => m.type), ["getSocialSignIn", "getSocialSignIn"]);
+  assert.deepEqual(Object.keys(local[unconfirmedKey]), ["www.shop.example"]);
+  assert.deepEqual(local[neverAskKey], [shop]);
+});
+
+test("frame signals only forward a native frame request and scope its reply", async () => {
+  for (const [source, reply] of [
+    [undefined, confirmed("google", "accounts.shop.example")],
+    ["frame", { ...enabled, provider: "apple" }],
+    ["script", { type: "locked" }],
+    [1, confirmed("google")],
+  ]) {
+    replies = [reply];
+    const result = await request({ type: "recordSocialSignIn", provider: "google", source }, sender);
+    const expected = source === undefined || source === "frame" ? enabled : reply;
+    assert.deepEqual(result, expected);
   }
-  assert.deepEqual(nativeCalls.map((m) => m.source), ["frame", "frame", "frame", "frame"]);
+  assert.deepEqual(nativeCalls.map(({ type, pageUrl, source }) => ({ type, pageUrl, source })),
+    Array.from({ length: 4 }, () => ({ type: "recordSocialSignIn", pageUrl: sender.url, source: "frame" })));
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
+  assert.deepEqual(session, {});
+});
+
+test("a click refresh reply is also scoped to the sender's host", async () => {
+  for (const reply of [confirmed("apple", "accounts.shop.example"), { ...enabled, provider: "apple" }]) {
+    replies = [confirmed("google"), reply];
+    assert.deepEqual(await click(), enabled);
+  }
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
 });
 
 test("records from the wrong place never reach the app", async () => {
@@ -76,43 +139,49 @@ test("records from the wrong place never reach the app", async () => {
   for (const [message, sender] of [
     [good, page("https://shop.example/", { frameId: 3 })],
     [good, page("http://shop.example/")],
-    [good, page("https://other.example/")],
     [{ ...good, provider: "mastodon" }, page("https://shop.example/")],
   ]) assert.deepEqual(await request(message, sender), { type: "error", message: "invalid_request" });
   assert.deepEqual(nativeCalls, []);
 });
 
-test("a locked vault queues the click and the unlock sends it", async () => {
-  replies = [{ type: "locked" }];
-  const sender = page("https://shop.example/login");
-  assert.deepEqual(
-    await request({ type: "recordSocialSignIn", pageUrl: sender.url, provider: "github" }, sender),
-    { type: "queued" },
-  );
-  const queued = session[SOCIAL_SIGN_IN_PENDING_KEY];
-  assert.deepEqual(Object.keys(queued), ["7|https://shop.example"]);
-  assert.equal(queued["7|https://shop.example"].provider, "github");
+test("legacy queued clicks are retired without replay across a vault transition", async () => {
+  const kept = observation("github");
+  local[unconfirmedKey] = { [shop]: kept };
+  session[SOCIAL_SIGN_IN_PENDING_KEY] = {
+    "1|https://shop.example": { pageUrl: sender.url, provider: "apple", at: Date.now(), source: "click" },
+  };
 
-  // The popup unlocks: the unlocked reply flushes the queue once.
-  replies = [{ type: "unlocked" }, { type: "socialSignIn", enabled: true }];
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await lookup(), { type: "locked" });
+  replies = [{ type: "unlocked" }];
   await request({ type: "unlockWithPassword", password: "x" }, popup);
-  await settle();
   await flushSocialSignInQueue();
-  assert.deepEqual(nativeCalls.slice(1).map((m) => m.type), ["unlockWithPassword", "recordSocialSignIn"]);
-  assert.equal(nativeCalls[2].pageUrl, "https://shop.example/login");
-  assert.equal(SOCIAL_SIGN_IN_PENDING_KEY in session, false);
+  replies = [{ type: "locked" }];
+  await lookup();
+  assert.deepEqual(nativeCalls.map((m) => m.type), ["getSocialSignIn", "unlockWithPassword", "getSocialSignIn"]);
+  assert.equal(Object.hasOwn(session, SOCIAL_SIGN_IN_PENDING_KEY), false);
+  assert.deepEqual(local[unconfirmedKey], { [shop]: kept });
 });
 
-test("expired or still-locked records are handled on flush", async () => {
-  const now = Date.now();
-  session[SOCIAL_SIGN_IN_PENDING_KEY] = {
-    "1|https://old.example": { pageUrl: "https://old.example/", provider: "apple", at: now - 11 * 60 * 1000 },
-    "2|https://new.example": { pageUrl: "https://new.example/", provider: "apple", at: now - 1000 },
-  };
-  replies = [{ type: "locked" }];
-  await flushSocialSignInQueue();
-  assert.deepEqual(nativeCalls.map((m) => m.pageUrl), ["https://new.example/"], "the expired record is dropped");
-  assert.deepEqual(Object.keys(session[SOCIAL_SIGN_IN_PENDING_KEY]), ["2|https://new.example"]);
+test("enabled lookups reconcile equal exact-host observations and expose only the requested host", async () => {
+  const kept = observation("google");
+  const sibling = observation("apple");
+  local[unconfirmedKey] = { [shop]: kept, "accounts.shop.example": sibling };
+  for (const method of [confirmed("google", "accounts.shop.example"), confirmed("apple")]) {
+    replies = [method];
+    const reply = await lookup();
+    assert.deepEqual(reply.unconfirmed, { ...kept, host: shop });
+    assert.deepEqual(local[unconfirmedKey], { [shop]: kept, "accounts.shop.example": sibling });
+  }
+  assert.equal(nativeCalls[0].url, sender.url, "the supplied page URL is ignored");
+
+  replies = [confirmed("google", "accounts.shop.example")];
+  assert.deepEqual(await lookup(popup, sender.url), {
+    ...confirmed("google", "accounts.shop.example"), unconfirmed: { ...kept, host: shop },
+  });
+  replies = [confirmed("google")];
+  assert.deepEqual(await lookup(), confirmed("google"));
+  assert.deepEqual(local[unconfirmedKey], { "accounts.shop.example": sibling });
 });
 
 test("lookups come from the page or the popup and mirror the setting", async () => {
@@ -215,7 +284,7 @@ test("HTTP credential requests preserve empty matching", async () => {
   assert.equal(nativeCalls.length, 1);
 });
 
-// ---- the pending queue: one promise chain, exact removal, lock transitions -----------------
+// ---- profile storage serialization and click races ------------------------------------------
 // Storage whose callbacks land on a later turn, like chrome.storage: an unserialized
 // read-modify-write would lose records here.
 function asyncArea(store) {
@@ -231,61 +300,94 @@ function asyncArea(store) {
   };
 }
 
-test("concurrent clicks while locked are all queued", async () => {
-  chrome.storage.session = asyncArea(session);
+test("concurrent clicks while locked retain every host", async () => {
+  chrome.storage.local = asyncArea(local);
   replies = Array.from({ length: 6 }, () => ({ type: "locked" }));
-  const replied = await Promise.all([1, 2, 3, 4, 5, 6].map((tab) => {
-    const sender = page(`https://site${tab}.example/login`, { tab: { id: tab } });
-    return request({ type: "recordSocialSignIn", pageUrl: sender.url, provider: "github", source: "click" }, sender);
-  }));
-  assert.deepEqual(replied.map((r) => r.type), Array(6).fill("queued"));
-  assert.deepEqual(Object.keys(session[SOCIAL_SIGN_IN_PENDING_KEY]).sort(),
-    [1, 2, 3, 4, 5, 6].map((tab) => `${tab}|https://site${tab}.example`));
+  const results = await Promise.all([1, 2, 3, 4, 5, 6].map((tab) =>
+    click("github", page(`https://site${tab}.example/login`, { tab: { id: tab } }))));
+  assert.deepEqual(results, Array.from({ length: 6 }, () => ({ type: "locked" })));
+  assert.deepEqual(Object.keys(local[unconfirmedKey]).sort(),
+    [1, 2, 3, 4, 5, 6].map((tab) => `site${tab}.example`));
+  assert.deepEqual(session, {});
 });
 
-test("a flush removes only the records it delivered", async () => {
-  chrome.storage.session = asyncArea(session);
-  const now = Date.now();
-  session[SOCIAL_SIGN_IN_PENDING_KEY] = {
-    "1|https://a.example": { pageUrl: "https://a.example/", provider: "google", at: now - 1000, source: "click" },
-    "2|https://b.example": { pageUrl: "https://b.example/", provider: "apple", at: now - 1000, source: "click" },
-  };
-  // The app answers slowly; meanwhile tab 1 clicks again (another provider) and tab 3 clicks.
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  chrome.runtime.sendNativeMessage = (_, message, callback) => {
+function deferNative(type) {
+  let receive;
+  const received = new Promise((resolve) => { receive = resolve; });
+  const send = chrome.runtime.sendNativeMessage;
+  chrome.runtime.sendNativeMessage = (host, message, callback) => {
+    if (message.type !== type) return send(host, message, callback);
+    chrome.runtime.sendNativeMessage = send;
     nativeCalls.push(message);
-    gate.then(() => callback(message.pageUrl === "https://b.example/" ? { type: "error", message: "x" } : { type: "socialSignIn", enabled: true }));
+    receive(callback);
   };
-  const flushing = flushSocialSignInQueue();
-  await settle(); await settle(); await settle();
-  await queueSocialSignIn(1, "https://a.example/again", "github", "click");
-  await queueSocialSignIn(3, "https://c.example/", "facebook", "frame");
-  release();
-  await flushing;
-  const left = session[SOCIAL_SIGN_IN_PENDING_KEY];
-  assert.deepEqual(Object.keys(left).sort(), ["1|https://a.example", "2|https://b.example", "3|https://c.example"]);
-  assert.equal(left["1|https://a.example"].provider, "github", "the newer click of tab 1 survives the flush of the older one");
-  assert.equal(left["2|https://b.example"].provider, "apple", "the record the app did not take stays");
-  assert.deepEqual(nativeCalls.map((m) => m.pageUrl).sort(), ["https://a.example/", "https://b.example/"]);
+  return received;
+}
+
+test("a successful refresh preserves an observation written while the refresh was in flight", async () => {
+  local[unconfirmedKey] = { [shop]: observation("apple") };
+  replies = [confirmed("google")];
+  const received = deferNative("recordSocialSignIn");
+  const refreshing = click();
+  const reply = await Promise.race([received, refreshing]);
+  assert.equal(typeof reply, "function", "click reaches the native refresh");
+  replies = [confirmed("google")];
+  await click("x");
+  const newer = structuredClone(local[unconfirmedKey][shop]);
+  assert.equal(newer.provider, "x");
+  reply(confirmed("google"));
+  await refreshing;
+  assert.deepEqual(local[unconfirmedKey][shop], newer);
 });
 
-test("a lock after an unlock clears the queue; a first locked answer keeps it", async () => {
-  const now = Date.now();
-  const kept = { "1|https://a.example": { pageUrl: "https://a.example/", provider: "google", at: now - 1000, source: "click" } };
-  session[SOCIAL_SIGN_IN_PENDING_KEY] = structuredClone(kept);
-  // The service worker restarted while the vault was locked: the queue survives.
-  replies = [{ type: "locked" }];
-  await request({ type: "getSocialSignIn", url: "https://a.example/" }, popup);
-  await settle();
-  assert.deepEqual(session[SOCIAL_SIGN_IN_PENDING_KEY], kept);
+test("a late click cannot recreate records after disabling", async () => {
+  local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
+  local[unconfirmedKey] = { [shop]: observation("apple") };
+  local[neverAskKey] = ["another.example"];
+  const received = deferNative("getSocialSignIn");
+  const clicking = click();
+  const reply = await Promise.race([received, clicking]);
+  assert.equal(typeof reply, "function", "click reaches the native lookup");
+  const receivedMatch = deferNative("getSocialSignIn");
+  const matchingClick = click("google", page("https://match.example/"));
+  const replyMatch = await Promise.race([receivedMatch, matchingClick]);
+  assert.equal(typeof replyMatch, "function", "the second click reaches its lookup");
 
-  // Unlocked, then locked again without a flush getting through: the queue is dropped, so a
-  // later unlock (possibly of another vault) never replays it.
-  replies = [{ type: "unlocked" }, { type: "locked" }];
-  await request({ type: "unlockWithPassword", password: "x" }, popup);
-  await settle(); await settle();
-  assert.equal(SOCIAL_SIGN_IN_PENDING_KEY in session, false);
+  replies = [{ type: "passkeyProxyStatus", unlocked: true, paired: true, attachAllowed: true,
+    enabled: true, rememberSocialSignIn: false }, { type: "ok" }];
+  await request({ type: "getPasskeyProxyStatus" }, popup);
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
+  reply(enabled);
+  replyMatch(confirmed("google", "match.example"));
+  await Promise.all([clicking, matchingClick]);
+
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], false);
+  assert.deepEqual(local[neverAskKey], ["another.example"]);
+  assert.deepEqual(nativeCalls.map((m) => m.type),
+    ["getSocialSignIn", "getSocialSignIn", "getPasskeyProxyStatus", "reportBrowserDiagnostics"]);
+});
+
+test("a delayed off reply cannot turn a page off after a newer enabled lookup", async () => {
+  const received = deferNative("getSocialSignIn");
+  const olderLookup = lookup();
+  const reply = await received;
+  replies = [confirmed("google")];
+  assert.deepEqual(await lookup(popup, sender.url), confirmed("google"));
+
+  reply({ type: "socialSignIn", enabled: false });
+  assert.deepEqual(await olderLookup, { type: "error" });
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], true);
+});
+
+test("after a worker restart, a persisted off setting prevents observation on a locked reply", async () => {
+  local[SOCIAL_SIGN_IN_ENABLED_KEY] = false;
+  local[unconfirmedKey] = { [shop]: observation("apple") };
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await click(), { type: "socialSignIn", enabled: false });
+  assert.deepEqual(nativeCalls.map((m) => m.type), ["getSocialSignIn"]);
+  assert.equal(Object.hasOwn(local, unconfirmedKey), false);
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], false);
 });
 
 test("queue actions per lock change", () => {
