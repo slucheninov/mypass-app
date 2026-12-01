@@ -26,6 +26,21 @@ function area(store) {
   };
 }
 
+function failStorageOnce(storage, method, key) {
+  const original = storage[method];
+  storage[method] = (argument, callback) => {
+    const matches = method === "set" ? Object.hasOwn(argument, key) : [].concat(argument).includes(key);
+    if (!matches) return original(argument, callback);
+    storage[method] = original;
+    chrome.runtime.lastError = { message: "Storage operation failed" };
+    try {
+      callback();
+    } finally {
+      delete chrome.runtime.lastError;
+    }
+  };
+}
+
 beforeEach(() => {
   nativeCalls = [];
   local = { pairingSecret: "proof" };
@@ -120,6 +135,17 @@ test("a failed observation write returns an error and a later click can retry", 
   assert.ok(errorRead);
   assert.equal(Object.hasOwn(local, unconfirmedKey), false);
   assert.deepEqual(await click(), enabled);
+  assert.equal(local[unconfirmedKey][shop].provider, "google");
+});
+
+test("a failed profile read cannot replace observations from other hosts", async () => {
+  const other = observation("apple");
+  local[unconfirmedKey] = { "other.example": other };
+  failStorageOnce(chrome.storage.local, "get", unconfirmedKey);
+  assert.deepEqual(await click(), { type: "error" });
+  assert.deepEqual(local[unconfirmedKey], { "other.example": other });
+  assert.deepEqual(await click(), enabled);
+  assert.deepEqual(local[unconfirmedKey]["other.example"], other);
   assert.equal(local[unconfirmedKey][shop].provider, "google");
 });
 
@@ -384,6 +410,23 @@ test("a successful refresh preserves an observation written while the refresh wa
   assert.deepEqual(local[unconfirmedKey][shop], newer);
 });
 
+test("a delayed lookup cannot delete a new observation matching its old confirmed method", async () => {
+  const current = observation("google");
+  local[unconfirmedKey] = { [shop]: current };
+  const received = deferNative("getSocialSignIn");
+  const lookingUp = lookup();
+  const reply = await received;
+
+  replies = [confirmed("google"), confirmed("google")];
+  assert.deepEqual(await act("confirm", current), confirmed("google"));
+  await click("x");
+  const newer = structuredClone(local[unconfirmedKey][shop]);
+
+  reply(confirmed("x"));
+  assert.deepEqual((await lookingUp).unconfirmed, { ...newer, host: shop });
+  assert.deepEqual(local[unconfirmedKey][shop], newer);
+});
+
 test("a late click cannot recreate records after disabling", async () => {
   local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
   local[unconfirmedKey] = { [shop]: observation("apple") };
@@ -513,11 +556,67 @@ const act = (action, record, fields = {}, from = sender) => request({
   observation: { ...record, host: shop }, ...fields,
 }, from);
 const queuedConfirmations = () => session[confirmationsKey] ?? {};
+const disabled = { type: "socialSignIn", enabled: false };
+const locked = { type: "locked" };
+const credentialList = { type: "credentialList", credentials: [] };
+const fetchCredentials = () => request({ type: "getCredentials", url: sender.url }, popup);
 
 async function unlock() {
   replies.unshift({ type: "unlocked" });
   await request({ type: "unlockWithPassword", password: "x" }, popup);
 }
+
+test("a failed disable cleanup is retried by a later disabled reply", async () => {
+  local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
+  local[unconfirmedKey] = { [shop]: observation("google") };
+  failStorageOnce(chrome.storage.local, "remove", unconfirmedKey);
+
+  replies = [disabled, disabled];
+  assert.deepEqual(await lookup(popup, sender.url), disabled);
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], false);
+  assert.ok(local[unconfirmedKey], "the first removal failed");
+  assert.deepEqual(await lookup(popup, sender.url), disabled);
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+for (const [method, key] of [["remove", unconfirmedKey], ["set", SOCIAL_SIGN_IN_ENABLED_KEY], ["remove", confirmationsKey]]) {
+  test(`restart finishes a failed disable ${method} of ${key} before re-enabling`, async () => {
+    const current = observation("x");
+    local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
+    local[unconfirmedKey] = { [shop]: current };
+    local[neverAskKey] = ["other.example"];
+    replies = [locked];
+    assert.deepEqual(await act("confirm", current), { type: "queued" });
+    failStorageOnce(key === confirmationsKey ? chrome.storage.session : chrome.storage.local, method, key);
+
+    replies = [disabled];
+    assert.deepEqual(await lookup(popup, sender.url), disabled);
+    resetSocialSignInStateForTests();
+
+    replies = [enabled];
+    // A native frame record can report the new preference without first loading the mirror.
+    assert.deepEqual(await request({ type: "recordSocialSignIn", provider: "x", source: "frame" }, sender), enabled);
+    assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], true);
+    assert.equal(local[unconfirmedKey], undefined);
+    assert.deepEqual(local[neverAskKey], ["other.example"]);
+    assert.deepEqual(queuedConfirmations(), {});
+  });
+}
+
+test("a failed off mirror write survives restart and blocks new observations while locked", async () => {
+  local[SOCIAL_SIGN_IN_ENABLED_KEY] = true;
+  local[unconfirmedKey] = { [shop]: observation("google") };
+  failStorageOnce(chrome.storage.local, "set", SOCIAL_SIGN_IN_ENABLED_KEY);
+  replies = [disabled];
+  assert.deepEqual(await lookup(popup, sender.url), disabled);
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], true, "the mirror write failed");
+  resetSocialSignInStateForTests();
+
+  replies = [locked];
+  assert.deepEqual(await click("x"), disabled);
+  assert.equal(local[SOCIAL_SIGN_IN_ENABLED_KEY], false);
+  assert.equal(local[unconfirmedKey], undefined);
+});
 
 test("page actions require the current observation on the sender's exact host", async () => {
   const current = observation("x");
@@ -603,6 +702,197 @@ test("a locked confirmation queues once and replays only Confirm after unlock", 
   assert.equal(session[SOCIAL_SIGN_IN_PENDING_KEY], undefined);
   assert.equal(local[unconfirmedKey], undefined);
 });
+
+test("a transport failure pauses replay without clearing the queue", async () => {
+  const current = observation("x");
+  const other = observation("apple");
+  local[unconfirmedKey] = { [shop]: current, "other.example": other };
+  replies = [locked, locked];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  assert.deepEqual(await act("confirm", other, { observation: { ...other, host: "other.example" } },
+    page("https://other.example/login")), { type: "queued" });
+
+  const icons = [];
+  chrome.action.setIcon = async ({ path }) => icons.push(path[16]);
+  replies = [undefined]; // Chrome supplied no response, so the worker normalizes a transport error.
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 3);
+  assert.equal(Object.keys(queuedConfirmations()).length, 2);
+  assert.match(icons.at(-1), /-locked/);
+
+  replies = [credentialList, confirmed("x"), confirmed("apple", "other.example")];
+  await fetchCredentials();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 5);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a real relock after a transport pause clears the queue", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [locked];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+
+  replies = [undefined];
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(Object.keys(queuedConfirmations()).length, 1);
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+
+  replies = [locked];
+  assert.deepEqual(await lookup(), locked);
+  assert.deepEqual(queuedConfirmations(), {});
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+  assert.deepEqual(local[unconfirmedKey][shop], current);
+});
+
+test("an unlock signal requested before a transport pause cannot resume replay", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [locked];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+
+  const replayReceived = deferNative("recordSocialSignIn");
+  await unlock();
+  const flushed = flushSocialSignInQueue();
+  const deliverReplay = await Promise.race([replayReceived, flushed]);
+  assert.equal(typeof deliverReplay, "function");
+  const credentialsReceived = deferNative("getCredentials");
+  const credentials = fetchCredentials();
+  const deliverCredentials = await credentialsReceived;
+  deliverReplay(undefined);
+  await flushed;
+
+  deliverCredentials(credentialList);
+  assert.deepEqual(await credentials, credentialList);
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+  assert.equal(Object.keys(queuedConfirmations()).length, 1);
+});
+
+for (const [type, response] of [
+  ["getCredentials", credentialList],
+  ["getPasskeyProxyStatus", { type: "passkeyProxyStatus", unlocked: true, paired: true }],
+]) {
+  test(`an unlocked ${type} reply sent before the lock cannot start replay`, async () => {
+    const current = observation("x");
+    local[unconfirmedKey] = { [shop]: current };
+    const icons = [];
+    chrome.action.setIcon = async ({ path }) => icons.push(path[16]);
+    replies = [credentialList];
+    await fetchCredentials();
+
+    const received = deferNative(type);
+    const pending = request({ type, url: sender.url }, popup);
+    const reply = await received;
+    replies = [locked, locked];
+    assert.deepEqual(await lookup(), locked);
+    assert.deepEqual(await act("confirm", current), { type: "queued" });
+    replies = [locked];
+    reply(response);
+    assert.equal((await pending).type, response.type);
+    await flushSocialSignInQueue();
+    assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 1);
+    assert.equal(Object.keys(queuedConfirmations()).length, 1);
+    assert.match(icons.at(-1), /-locked/);
+
+    replies = [credentialList, confirmed("x")];
+    await fetchCredentials();
+    await flushSocialSignInQueue();
+    assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+    assert.deepEqual(queuedConfirmations(), {});
+  });
+}
+
+test("a profile read failure leaves confirmation and observation available for retry", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [locked];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+
+  failStorageOnce(chrome.storage.local, "get", unconfirmedKey);
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 1);
+  assert.equal(Object.keys(queuedConfirmations()).length, 1);
+  assert.deepEqual(local[unconfirmedKey][shop], current);
+
+  replies = [credentialList, confirmed("x")];
+  await fetchCredentials();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a locked re-click of the same provider preserves the queued confirmation", async () => {
+  const current = observation("x");
+  local[unconfirmedKey] = { [shop]: current };
+  replies = [locked, locked];
+  assert.deepEqual(await act("confirm", current), { type: "queued" });
+  assert.deepEqual(await click("x"), locked);
+  const refreshed = local[unconfirmedKey][shop];
+  assert.equal(refreshed.firstSeen, current.firstSeen);
+  assert.ok(refreshed.lastSeen > current.lastSeen);
+
+  replies = [confirmed("x")];
+  await unlock();
+  await flushSocialSignInQueue();
+  assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 2);
+  assert.deepEqual(queuedConfirmations(), {});
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a locked re-click does not extend the confirmation's ten-minute lifetime", async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const current = observation("x");
+    local[unconfirmedKey] = { [shop]: current };
+    replies = [locked, locked];
+    assert.deepEqual(await act("confirm", current), { type: "queued" });
+    const confirmedAt = now;
+    now += 9 * 60_000;
+    assert.deepEqual(await click("x"), locked);
+    assert.equal(Object.values(queuedConfirmations())[0].at, confirmedAt);
+    assert.equal(local[unconfirmedKey][shop].lastSeen, now);
+
+    now = confirmedAt + 10 * 60_000;
+    await unlock();
+    await flushSocialSignInQueue();
+    assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 1);
+    assert.deepEqual(queuedConfirmations(), {});
+    assert.equal(local[unconfirmedKey][shop].provider, "x");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+for (const dismiss of [false, true]) {
+  test(`a queued confirmation is discarded after ${dismiss ? "dismissal and a new click" : "a different-provider click"}`, async () => {
+    const current = observation("x");
+    const provider = dismiss ? "x" : "apple";
+    local[unconfirmedKey] = { [shop]: current };
+    replies = dismiss ? [locked, locked, locked] : [locked, locked];
+    assert.deepEqual(await act("confirm", current), { type: "queued" });
+    if (dismiss) await act("dismiss", current);
+    assert.deepEqual(await click(provider), locked);
+    const replacement = local[unconfirmedKey][shop];
+    assert.equal(replacement.provider, provider);
+    assert.ok(replacement.firstSeen > current.firstSeen);
+
+    await unlock();
+    await flushSocialSignInQueue();
+    assert.equal(nativeCalls.filter((message) => message.source === "confirm").length, 1);
+    assert.deepEqual(queuedConfirmations(), {});
+    assert.deepEqual(local[unconfirmedKey][shop], replacement);
+  });
+}
 
 test("a delivered confirmation preserves a newer observation", async () => {
   const google = observation("google");
