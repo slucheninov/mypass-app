@@ -162,22 +162,26 @@ fn refresh_sign_in(
     now: Timestamp,
 ) -> Result<(Response, bool), SessionError> {
     let candidates = matching_logins(db, page_url);
-    let Some(target) = lookup_target(&candidates, host) else {
-        return Ok((answer(None), false));
-    };
-    let can_refresh = sign_in_host(target) == Some(host)
-        && sign_in_of(target).is_some_and(|method| {
-            method.provider == provider
-                && method
+    // The write targets an exact-host login that already uses the observed provider, even when
+    // the lookup would display another login's method; without one the request stays read-only.
+    let target = most_recent(candidates.iter().copied().filter(|e| {
+        sign_in_host(e) == Some(host) && sign_in_of(e).is_some_and(|m| m.provider == provider)
+    }));
+    let due = target.and_then(|e| {
+        sign_in_of(e)
+            .is_some_and(|method| {
+                method
                     .last_used
                     .is_none_or(|when| now.0.saturating_sub(when.0) >= REFRESH_AFTER_SECS)
-        });
-    if !can_refresh {
-        return Ok((answer(Some(target)), false));
-    }
-    let id = target.uuid;
+            })
+            .then_some(e.uuid)
+    });
+    let Some(id) = due else {
+        return Ok((answer(lookup_target(&candidates, host)), false));
+    };
     let changed = db.update_entry(id, now, |entry| refresh_sign_in_last_used(entry, now))?;
-    Ok((answer(db.find_entry(id)), changed))
+    let reply = answer(lookup_target(&matching_logins(db, page_url), host));
+    Ok((reply, changed))
 }
 
 pub(crate) fn record_social_sign_in(
@@ -663,12 +667,13 @@ mod tests {
         f.session.flush().unwrap();
         let count_before = entry_count(&f);
 
-        // Lookup and refresh select the first exact-host method in document order on a tie.
+        // Lookup selects the first exact-host method in document order on a tie; a refresh for a
+        // provider no exact-host login uses writes nothing.
         let before = get(&f, url);
         assert_eq!(provider_of(&before).as_deref(), Some("google"));
         let timestamp_before = field(&f, ids.b, SIGN_IN_LAST_USED);
         for source in REFRESH_SOURCES {
-            assert_eq!(record_from(&f, url, "github", source), before);
+            assert_eq!(record_from(&f, url, "apple", source), before);
             assert_eq!(field(&f, ids.b, SIGN_IN_LAST_USED), timestamp_before);
             assert!(!dirty(&f));
         }
@@ -797,6 +802,78 @@ mod tests {
             assert_eq!(history_len(&f, ids.a), history_before + 1);
             assert_eq!(field(&f, newer, SIGN_IN_LAST_USED), newer_timestamp);
             assert!(dirty(&f));
+        }
+    }
+
+    #[test]
+    fn social_refresh_targets_the_exact_host_login_with_the_observed_provider() {
+        let url = "https://www.example.org/signin";
+        for source in REFRESH_SOURCES {
+            let (f, ids) = sample_fx();
+            let (github, plain) = f
+                .session
+                .mutate(|db, now| {
+                    let mut add = |provider: Option<SignInProvider>, time: i64| {
+                        let mut entry = Entry::new(now);
+                        entry.set_field("URL", "https://www.example.org", false);
+                        if let Some(provider) = provider {
+                            record_sign_in(
+                                &mut entry,
+                                provider,
+                                "www.example.org",
+                                Timestamp(time),
+                            );
+                        }
+                        entry.accessed = Timestamp(time);
+                        entry.modified = Timestamp(time);
+                        let id = entry.uuid;
+                        db.add_entry(db.root_id(), entry, now)?;
+                        Ok::<_, mypass_kdbx::KdbxError>(id)
+                    };
+                    let github = add(Some(SignInProvider::Github), 1_000)?;
+                    let plain = add(None, 1_000)?;
+                    // The newer Google login on the same host is what a lookup displays.
+                    let google = db.find_entry_mut(ids.b).unwrap();
+                    record_sign_in(
+                        google,
+                        SignInProvider::Google,
+                        "www.example.org",
+                        Timestamp(2_000_000_000),
+                    );
+                    google.accessed = Timestamp(2_000_000_000);
+                    Ok((github, plain))
+                })
+                .unwrap();
+            f.session.flush().unwrap();
+            let before = get(&f, url);
+            assert_eq!(provider_of(&before).as_deref(), Some("google"));
+            let google_before = field(&f, ids.b, SIGN_IN_LAST_USED);
+            let github_before = field(&f, github, SIGN_IN_LAST_USED);
+            let google_history = history_len(&f, ids.b);
+            let plain_history = history_len(&f, plain);
+
+            let reply = record_from(&f, url, "github", source);
+            assert_eq!(reply, get(&f, url));
+            assert_ne!(field(&f, github, SIGN_IN_LAST_USED), github_before);
+            assert_eq!(
+                field(&f, github, SIGN_IN_PROVIDER).as_deref(),
+                Some("github")
+            );
+            assert_eq!(field(&f, ids.b, SIGN_IN_LAST_USED), google_before);
+            assert_eq!(
+                field(&f, ids.b, SIGN_IN_PROVIDER).as_deref(),
+                Some("google")
+            );
+            assert_eq!(history_len(&f, ids.b), google_history);
+            assert_eq!(field(&f, plain, SIGN_IN_PROVIDER), None);
+            assert_eq!(history_len(&f, plain), plain_history);
+            assert!(dirty(&f));
+
+            // No exact-host login uses Apple: the request stays read-only.
+            f.session.flush().unwrap();
+            let before = get(&f, url);
+            assert_eq!(record_from(&f, url, "apple", source), before);
+            assert!(!dirty(&f));
         }
     }
 
