@@ -60,7 +60,7 @@ proptest = "1.12.0"
 ciborium = "=0.2.2"
 # keepass-rs is a test oracle only.
 keepass = "0.17.0"
-toml = "1.2.1"
+toml = "1.2.2"
 serde_yaml_ng = "0.10.0"
 
 # --- Declared now, first used from stage 2a (`=`-pinned) ---

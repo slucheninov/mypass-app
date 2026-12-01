@@ -494,13 +494,13 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
-| `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml` | 1.2.2+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 0.6.3 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.19.15 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.20.2 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.25.19+spec-1.1.0 | MIT OR Apache-2.0 |
-| `toml_parser` | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | `tower` | 0.5.3 | MIT |
 | `tower-http` | 0.6.11 | MIT |
