@@ -455,8 +455,10 @@ change is done.
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
   Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
   after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
-  The bridge exposes no vault identity. A switch within one continuous locked period can replay
-  a queued confirmation into the vault that is unlocked next.
+  The bridge exposes no vault identity, and the worker sees lock state only through bridge replies.
+  A vault switch that the worker does not observe as a transition from unlocked to locked (within
+  one continuous locked period, or while the app was unreachable or restarting) can replay an
+  unexpired queued confirmation into the vault that is unlocked next.
   The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
   also adds the exact host to the never-ask list. More actions can clear sign-in prompt exceptions.
