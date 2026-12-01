@@ -58,8 +58,13 @@ test('disabled, invalid and unrelated observations do not show a prompt', async 
 
 for (const credentials of [[], [login]]) {
   test(`${credentials.length === 0 ? 'an empty site list still offers Remember' : 'one Login takes the default path'}`, async () => {
-    const social = credentials.length ? pending : { ...socialReply, unconfirmed: observation };
-    const popup = sitePopup({ credentials, social, reply: () => confirmed('x') });
+    let social = credentials.length ? pending : { ...socialReply, unconfirmed: observation };
+    const popup = sitePopup({ credentials, social: () => social, reply: (message) => {
+      if (message.type !== 'actOnSocialSignIn') return { type: 'ok' };
+      // The worker drops the observation once confirmed, so the reload reads the saved method.
+      social = confirmed('x');
+      return social;
+    } });
     await popup.advance(0);
     assert.equal(row(popup).hidden, false);
     assert.equal(text(popup), 'Signed in with X last time');
@@ -198,4 +203,265 @@ test('site entryType controls Address and Person rows', async () => {
   assert.equal(http.el('list').children.length, 1);
   assert.equal(http.el('list').children[0].role, undefined);
   assert.equal(http.sent.some((message) => message.type === 'getSocialSignIn'), false);
+});
+
+test('a successful confirmation reloads the site list so the credential marks follow', async () => {
+  let credentials = [{ ...login, signInProvider: 'github' }];
+  let social = pending;
+  const popup = openPopup({ reply(message) {
+    switch (message.type) {
+      case 'getCredentials': return { type: 'credentialList', credentials };
+      case 'getSocialSignIn': return social;
+      case 'actOnSocialSignIn':
+        credentials = [{ ...login, signInProvider: 'x' }];
+        social = confirmed('x');
+        return confirmed('x');
+      default: return { type: 'ok' };
+    }
+  } });
+  await popup.advance(0);
+  const mark = () => markIn(popup.el('list').children[0])?.['aria-label'];
+  const loads = () => popup.sent.filter((message) => message.type === 'getCredentials').length;
+  assert.equal(mark(), 'Sign in with GitHub');
+  const loadsBefore = loads();
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  assert.equal(loads(), loadsBefore + 1);
+  assert.equal(mark(), 'Sign in with X');
+  assert.equal(text(popup), 'Signed in with X last time');
+  assert.equal(popup.el('site-social-sign-in-actions').hidden, true);
+});
+
+test('the confirmed header stays visible while the site list reloads after Remember', async () => {
+  let credentials = [{ ...login, signInProvider: 'github' }];
+  let social = pending;
+  let hold = false;
+  let finishCredentials;
+  let finishLookup;
+  const popup = openPopup({ reply(message, done) {
+    switch (message.type) {
+      case 'getCredentials':
+        if (hold) { finishCredentials = done; return undefined; }
+        return { type: 'credentialList', credentials };
+      case 'getSocialSignIn':
+        if (hold) { finishLookup = done; return undefined; }
+        return social;
+      case 'actOnSocialSignIn':
+        credentials = [{ ...login, signInProvider: 'x' }];
+        social = confirmed('x');
+        hold = true;
+        return confirmed('x');
+      default: return { type: 'ok' };
+    }
+  } });
+  await popup.advance(0);
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  // The reload is in flight: the credential reply is held.
+  assert.equal(typeof finishCredentials, 'function');
+  assert.equal(row(popup).hidden, false);
+  assert.equal(text(popup), 'Signed in with X last time');
+  assert.equal(popup.el('site-social-sign-in-actions').hidden, true);
+  // The credential reply repaints the kept header before the fresh lookup answers.
+  finishCredentials({ type: 'credentialList', credentials });
+  await popup.advance(0);
+  assert.equal(typeof finishLookup, 'function');
+  assert.equal(row(popup).hidden, false);
+  assert.equal(text(popup), 'Signed in with X last time');
+  assert.equal(markIn(popup.el('list').children[0])?.['aria-label'], 'Sign in with X');
+  finishLookup(confirmed('x'));
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, false);
+  assert.equal(text(popup), 'Signed in with X last time');
+  assert.equal(popup.el('site-social-sign-in-actions').hidden, true);
+});
+
+test('a context change during the reload drops the kept header', async () => {
+  let hold = false;
+  let finishCredentials;
+  const popup = openPopup({ reply(message, done) {
+    switch (message.type) {
+      case 'getCredentials':
+        if (hold) { finishCredentials = done; return undefined; }
+        return { type: 'credentialList', credentials: [login] };
+      case 'getSocialSignIn': return hold ? confirmed('x') : pending;
+      case 'actOnSocialSignIn': hold = true; return confirmed('x');
+      case 'searchEntries': return { type: 'credentialList', credentials: [login] };
+      default: return { type: 'ok' };
+    }
+  } });
+  await popup.advance(0);
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, false);
+  popup.el('vault-search').value = 'shop';
+  popup.fire('vault-search', 'input');
+  await popup.advance(0);
+  finishCredentials({ type: 'credentialList', credentials: [login] });
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, true);
+});
+
+// A popup whose getCredentials and getSocialSignIn replies are held once Remember succeeded.
+function heldReloadPopup(holdOther = () => false) {
+  const held = { credentials: [], lookups: [] };
+  let hold = false;
+  const popup = openPopup({ reply(message, done) {
+    switch (message.type) {
+      case 'getCredentials':
+        if (hold) { held.credentials.push(done); return undefined; }
+        return { type: 'credentialList', credentials: [login] };
+      case 'getSocialSignIn':
+        if (hold) { held.lookups.push(done); return undefined; }
+        return pending;
+      case 'actOnSocialSignIn': hold = true; return confirmed('x');
+      default: return holdOther(message, done) ? undefined : { type: 'ok' };
+    }
+  } });
+  return { popup, held };
+}
+
+test('a credential reply from before a lock never reopens the site list or the kept header', async () => {
+  const { popup, held } = heldReloadPopup();
+  await popup.advance(0);
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  assert.equal(held.credentials.length, 1);
+  popup.notifyStorage({ vaultLockedNotice: { newValue: 200_000 } }, 'session');
+  await popup.advance(0);
+  assert.equal(popup.el('locked-panel').hidden, false);
+  assert.equal(row(popup).hidden, true);
+  held.credentials[0]({ type: 'credentialList', credentials: [login] });
+  await popup.advance(0);
+  assert.equal(popup.el('locked-panel').hidden, false);
+  assert.equal(popup.el('list-panel').hidden, true);
+  assert.equal(row(popup).hidden, true);
+  for (const finish of held.lookups) finish({ type: 'locked' });
+  await popup.advance(0);
+  assert.equal(popup.el('list-panel').hidden, true);
+  assert.equal(row(popup).hidden, true);
+});
+
+test('a first site lookup answered after a lock leaves the locked panel up', async () => {
+  let finish;
+  const popup = openPopup({ reply(message, done) {
+    if (message.type === 'getCredentials' && !finish) { finish = done; return undefined; }
+    if (message.type === 'getCredentials') return { type: 'locked' };
+    return { type: 'ok' };
+  } });
+  await popup.advance(0);
+  assert.equal(typeof finish, 'function');
+  popup.notifyStorage({ vaultLockedNotice: { newValue: 200_000 } }, 'session');
+  await popup.advance(0);
+  assert.equal(popup.el('locked-panel').hidden, false);
+  finish({ type: 'credentialList', credentials: [login] });
+  await popup.advance(0);
+  assert.equal(popup.el('locked-panel').hidden, false);
+  assert.equal(popup.el('list-panel').hidden, true);
+  assert.equal(popup.sent.some((message) => message.type === 'getSocialSignIn'), false);
+});
+
+test('entering People and addresses drops the kept header', async () => {
+  const identity = [];
+  const { popup, held } = heldReloadPopup((message, done) => {
+    if (message.type !== 'getIdentityList') return false;
+    identity.push(done);
+    return true;
+  });
+  const choose = (title) => popup.el('category-menu').children
+    .find((child) => child.textContent.replace('✓ ', '') === title).events.click[0]();
+  await popup.advance(0);
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, false);
+  choose('People and addresses');
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, true);
+  assert.equal(identity.length, 1);
+  choose('This site');
+  await popup.advance(0);
+  assert.equal(held.credentials.length, 2);
+  held.credentials[1]({ type: 'credentialList', credentials: [login] });
+  await popup.advance(0);
+  assert.equal(popup.el('list-panel').hidden, false);
+  // The fresh lookup is still pending, so no cached header is painted.
+  assert.equal(held.lookups.length, 1);
+  assert.equal(row(popup).hidden, true);
+  held.lookups[0](confirmed('x'));
+  await popup.advance(0);
+  assert.equal(row(popup).hidden, false);
+  assert.equal(text(popup), 'Signed in with X last time');
+});
+
+test('opening the 2FA picker during the Remember reload keeps the picker', async () => {
+  const second = { ...login, id: 'shop-2', title: 'Shop 2' };
+  let hold = false;
+  let finishCredentials;
+  const popup = openPopup({ reply(message, done) {
+    switch (message.type) {
+      case 'getCredentials':
+        if (!hold) return { type: 'credentialList', credentials: [login] };
+        if (!finishCredentials) { finishCredentials = done; return undefined; }
+        // The 2FA lookup sees two logins, so it opens the picker.
+        return { type: 'credentialList', credentials: [login, second] };
+      case 'getSocialSignIn': return hold ? confirmed('x') : pending;
+      case 'actOnSocialSignIn': hold = true; return confirmed('x');
+      default: return { type: 'ok' };
+    }
+  } });
+  await popup.advance(0);
+  activate(popup, 'social-sign-in-remember');
+  await popup.advance(0);
+  assert.equal(typeof finishCredentials, 'function');
+  popup.el('totp-paste-input').value = 'JBSWY3DPEHPK3PXP';
+  popup.api.handleAddTotpClick('https://example.com/');
+  await popup.advance(0);
+  const list = popup.el('list');
+  assert.equal(list.children.length, 2);
+  const pickerRows = list.children.slice();
+  finishCredentials({ type: 'credentialList', credentials: [login, second] });
+  await popup.advance(0);
+  assert.deepEqual(list.children, pickerRows);
+  popup.sent.length = 0;
+  list.children[0].events.click[0]();
+  await popup.advance(0);
+  assert.equal(popup.sent.some((message) => message.type === 'fillCredential'), false);
+  assert.equal(popup.sent.some((message) => message.type === 'proposeSaveTotp' && message.entryId === 'shop'), true);
+});
+
+test('a late 2FA lookup does not replace a search started after Add 2FA', async () => {
+  const second = { ...login, id: 'shop-2', title: 'Shop 2' };
+  const found = { ...login, id: 'found', title: 'Found' };
+  let finishTotpLookup;
+  let lookups = 0;
+  const popup = openPopup({ reply(message, done) {
+    switch (message.type) {
+      case 'getCredentials':
+        // The second lookup is the Add 2FA one; it answers after the search.
+        if (++lookups === 2) { finishTotpLookup = done; return undefined; }
+        return { type: 'credentialList', credentials: [login] };
+      case 'getSocialSignIn': return pending;
+      case 'searchEntries': return { type: 'credentialList', credentials: [found] };
+      default: return { type: 'ok' };
+    }
+  } });
+  await popup.advance(0);
+  popup.el('totp-paste-input').value = 'JBSWY3DPEHPK3PXP';
+  popup.api.handleAddTotpClick('https://example.com/');
+  await popup.advance(0);
+  assert.equal(typeof finishTotpLookup, 'function');
+  popup.el('vault-search').value = 'found';
+  popup.fire('vault-search', 'input');
+  await popup.advance(0);
+  const list = popup.el('list');
+  // The search shows its one result; the 2FA picker would show two rows.
+  assert.equal(list.children.length, 1);
+  const searchRows = list.children.slice();
+  finishTotpLookup({ type: 'credentialList', credentials: [login, second] });
+  await popup.advance(0);
+  assert.deepEqual(list.children, searchRows);
+  popup.sent.length = 0;
+  list.children[0].events.click?.[0]?.();
+  await popup.advance(0);
+  assert.equal(popup.sent.some((message) => message.type === 'proposeSaveTotp'), false);
 });

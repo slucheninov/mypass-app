@@ -700,6 +700,8 @@ if (typeof document !== 'undefined') {
   let listOwnedByTotpPicker = false;
   let selectedCategory = 'favorites';
   let browseRequestId = 0;
+  // A confirmed sign-in header kept on screen while the same site list reloads after Remember.
+  let keptSocialSignIn = null;
 
   // Status and site lookup arrive independently. Recompute from current context
   // at either callback, including when switching into search or global browsing.
@@ -1333,6 +1335,10 @@ if (typeof document !== 'undefined') {
 
   presentLockedPanel = function (mode = 'locked', options = {}) {
     if (mode === lockedMode || !showPanel('locked')) return;
+    // A list or sign-in reply still in flight predates the lock and must not reopen the list.
+    browseRequestId += 1;
+    keptSocialSignIn = null;
+    hideSocialSignIn();
     clearUnlockPanel();
     lockedMode = mode;
     const model = lockedPanelModel(mode, options);
@@ -1551,6 +1557,8 @@ if (typeof document !== 'undefined') {
   };
 
   function handleCredentialsResponse(response, url) {
+    const kept = keptSocialSignIn;
+    keptSocialSignIn = null;
     if (pendingPasskeyOwnsPopup || promptOwnsPopup) return;
     const kind = bridgeStatus.classifyGetCredentialsResponse(response);
     matchedSiteCredentials = kind === 'credentialList' && popupContext.kind === 'site'
@@ -1583,7 +1591,7 @@ if (typeof document !== 'undefined') {
         listEl.innerHTML = '';
         showPanel('empty');
         hideIdentifierOffer();
-        if (!browsing) paintSocialSignIn(popupContext.url, credentials);
+        if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
         return;
       }
       showPanel('credential-list');
@@ -1592,7 +1600,7 @@ if (typeof document !== 'undefined') {
       renderCredentials(credentials, url, browsing ? { openSavedUrl: true, passkeyOnly } : { identifierOffer: identifierOffer });
       if (identifierOffer) paintIdentifierOffer(identifierOffer);
       else hideIdentifierOffer();
-      if (!browsing) paintSocialSignIn(popupContext.url, credentials);
+      if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
       const hint = document.getElementById('site-passkey-hint');
       if (hint) {
         hint.hidden = !passkeyOnly && (browsing || !credentials.some((entry) => entry.hasPasskey));
@@ -1617,7 +1625,7 @@ if (typeof document !== 'undefined') {
     for (const button of [rememberSignIn, dismissSignIn, neverAskSignIn]) button.onclick = null;
   }
 
-  function paintSocialSignIn(url, credentials) {
+  function paintSocialSignIn(url, credentials, kept = null) {
     const host = popupSocialSignIn.httpsHost(url);
     if (!host) return;
     const requestId = browseRequestId;
@@ -1640,6 +1648,8 @@ if (typeof document !== 'undefined') {
       if (observation) showSocialSignInActions(observation, response, render, stillOnSite, url, credentials);
     }
 
+    // Repaint the header kept across a reload at once; the lookup below then refreshes it.
+    if (kept?.url === url && stillOnSite()) render(kept.response);
     void sendPopupMessage({ type: 'getSocialSignIn', url }).then((response) => {
       if (stillOnSite()) render(response);
     });
@@ -1673,9 +1683,16 @@ if (typeof document !== 'undefined') {
       } else if (response?.type === 'ok' && action !== 'confirm') {
         const { unconfirmed, ...confirmed } = fallback;
         render(confirmed);
-      } else if (response?.type === 'socialSignIn' && (response.enabled === false
-        || (action === 'confirm' && response.provider === observation.provider && response.host === observation.host))) {
+      } else if (response?.type === 'socialSignIn' && response.enabled === false) {
         render(response);
+      } else if (response?.type === 'socialSignIn' && action === 'confirm'
+        && response.provider === observation.provider && response.host === observation.host) {
+        render(response);
+        // Reload the list so the credential rows show the saved provider mark too, keeping the
+        // confirmed header visible until the refreshed lookup replaces it.
+        const { unconfirmed, ...saved } = response;
+        keptSocialSignIn = { url, response: saved };
+        reloadCurrentContext();
       } else {
         socialError.textContent = i18n.t('socialSignInActionFailed');
         socialError.hidden = false;
@@ -1731,7 +1748,11 @@ if (typeof document !== 'undefined') {
 
   function sendBrowse(message, url) {
     const requestId = ++browseRequestId;
-    hideSocialSignIn();
+    const keepSocial = message.type === 'getCredentials' && keptSocialSignIn?.url === url;
+    if (!keepSocial) {
+      keptSocialSignIn = null;
+      hideSocialSignIn();
+    }
     matchedSiteCredentials = [];
     renderPasskeyProxyStatus();
     chrome.runtime.sendMessage(message, (response) => {
@@ -1752,6 +1773,7 @@ if (typeof document !== 'undefined') {
     if (category === 'addresses') {
       // People first, then the addresses no person links (background identityList).
       const requestId = ++browseRequestId;
+      keptSocialSignIn = null;
       hideSocialSignIn();
       matchedSiteCredentials = [];
       renderPasskeyProxyStatus();
@@ -1909,6 +1931,10 @@ if (typeof document !== 'undefined') {
   }
 
   renderTotpPicker = function (credentials, url, otpauthOrSecret) {
+    // The picker owns the list now: a pending browse reply (e.g. the reload after Remember)
+    // must not replace it with ordinary login rows, and its kept header is dropped.
+    browseRequestId += 1;
+    keptSocialSignIn = null;
     listOwnedByTotpPicker = true;
     hideIdentifierOffer();
     showPanel('credential-list');
@@ -1969,7 +1995,11 @@ if (typeof document !== 'undefined') {
       return;
     }
     addTotpErrorEl.hidden = true;
+    // A search, category change or other browse started before this reply owns the list:
+    // a late reply then must not open the picker over it.
+    const requestId = browseRequestId;
     chrome.runtime.sendMessage({ type: 'getCredentials', url: activeTabUrl }, (response) => {
+      if (requestId !== browseRequestId) return;
       // Same trust model as the password-save flow: never fire a save/picker proposal
       // unless the vault is actually unlocked and paired. A locked/pairingRequired/error
       // response must surface a status here, not silently fall through to a blind
