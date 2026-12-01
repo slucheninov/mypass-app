@@ -318,8 +318,8 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `ndk-context` | 0.1.1 | MIT OR Apache-2.0 |
 | `ndk-sys` | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | `new_debug_unreachable` | 1.0.6 | MIT |
-| `notify` | 8.2.2 | CC0-1.0 |
-| `notify-types` | 2.3.0 | MIT OR Apache-2.0 |
+| `notify` | 9.0.0 | CC0-1.0 |
+| `notify-types` | 2.3.1 | MIT OR Apache-2.0 |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
 | `num_enum` | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
@@ -592,6 +592,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `x11rb` | 0.13.2 | MIT OR Apache-2.0 |
 | `x11rb-protocol` | 0.13.2 | MIT OR Apache-2.0 |
 | `xkeysym` | 0.2.1 | MIT OR Apache-2.0 OR Zlib |
+| `xxhash-rust` | 0.8.21 | BSL-1.0 |
 | `yoke` | 0.8.4 | Unicode-3.0 |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 |
 | `zbus` | 5.19.0 | MIT |
