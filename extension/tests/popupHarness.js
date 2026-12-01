@@ -22,9 +22,11 @@ function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.
 
   function element(id) {
     return {
-      id, hidden: false, disabled: false, value: '', textContent: '', className: '',
+      id, hidden: false, disabled: false, value: '', className: '',
       style: {}, dataset: {}, children: [], events: {},
       appendChild(child) { this.children.push(child); },
+      set textContent(value) { this.children = []; this.text = value; },
+      get textContent() { return this.text || ''; },
       addEventListener(name, fn) { (this.events[name] ??= []).push(fn); },
       setAttribute(name, value) { this[name] = value; },
       getAttribute(name) { return this[name]; },

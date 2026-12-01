@@ -1,5 +1,6 @@
 // Social sign-in detection, trusted-click recording, highlight selection and the pending queue.
 const assert = require('node:assert');
+const { test } = require('node:test');
 const social = require('../shared/social-sign-in.js');
 
 // ---- a tiny DOM: enough for closest(), querySelectorAll() and contains() ---------------------
@@ -66,6 +67,73 @@ function el(tag, attrs = {}, children = []) {
 const PAGE = 'https://shop.example/login';
 const click = (target, isTrusted = true) => ({ isTrusted, target });
 
+// X links must match the complete host and an OAuth path segment over HTTPS.
+for (const target of ['x.com/i/oauth2', 'twitter.com/i/oauth2', 'api.twitter.com/oauth', 'api.x.com/oauth']) {
+  const authorize = 'https://' + target + '/authorize';
+  assert.strictEqual(social.providerFromHref(authorize, PAGE), 'x', authorize);
+  assert.strictEqual(social.providerFromHref('https://' + target + '?client_id=1', PAGE), 'x', target);
+  assert.strictEqual(social.providerFromHref('https://' + target + 'fake', PAGE), null, target);
+  assert.strictEqual(social.providerFromHref('http://' + target + '/authorize', PAGE), null, target);
+  assert.strictEqual(social.providerFromFrameSrc(authorize, PAGE), null, authorize);
+}
+for (const href of ['https://x.com.evil.example/i/oauth2/authorize', 'https://login.twitter.com/i/oauth2/authorize',
+  'https://twitter.com@evil.example/i/oauth2/authorize', 'https://not-api.x.com/oauth/authorize',
+  'https://api.twitter.com/i/oauth2/authorize', 'https://www.x.com/i/oauth2/authorize',
+  'https://mobile.twitter.com/i/oauth2/authorize']) {
+  assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+}
+
+for (const host of ['twitter.com', 'api.twitter.com', 'x.com']) {
+  for (const action of ['authenticate', 'authorize']) {
+    const endpoint = `https://${host}/oauth/${action}`;
+    test(`recognizes the X OAuth 1.0a target ${endpoint}`, () => {
+      const href = endpoint + '?oauth_token=example';
+      assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+      const link = el('a', { href }, ['Sign in with Twitter']);
+      assert.deepStrictEqual(social.detect(link, PAGE), { provider: 'x', score: 2 });
+    });
+    test(`requires a path boundary after ${endpoint}`, () => {
+      const href = endpoint + '-extra';
+      assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+      assert.strictEqual(social.detect(el('a', { href }, ['Sign in with Twitter']), PAGE), null, href);
+    });
+  }
+}
+
+test('X OAuth targets use the normalized host and path', () => {
+  for (const href of ['https://x.com./i/oauth2/authorize', 'https://api.twitter.com./OAuth/Authorize']) {
+    assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+  }
+});
+
+test('X matches same-origin auth paths ending at a segment boundary', () => {
+  for (const href of ['/auth/twitter', '/users/auth/twitter', '/auth/x', '/auth/x/callback', '/oauth2/x/start',
+    '/auth/x?next=/', '/auth/twitter#login']) {
+    assert.strictEqual(social.providerFromHref(href, PAGE), 'x', href);
+    assert.strictEqual(social.detect(el('a', { href }), PAGE)?.provider, 'x', href);
+  }
+});
+
+for (const href of ['/auth/twitterish', '/auth/xero', '/auth/x-ray', '/auth/x_y', '/auth/twitter.callback',
+  'https://unrelated.example/auth/twitter', 'https://x.com/auth/twitter']) {
+  test(`X ignores the auth path ${href}`, () => {
+    assert.strictEqual(social.providerFromHref(href, PAGE), null, href);
+    assert.strictEqual(social.detect(el('a', { href }), PAGE), null, href);
+  });
+}
+
+test('X ignores an auth path on a sibling origin', () => {
+  assert.strictEqual(social.providerFromHref('https://auth.example.com/auth/x', 'https://www.example.com/login'), null);
+});
+
+for (const label of ['Continue with X.', 'Log in with X →', 'Sign in with X (Twitter)', 'Sign in with X / Twitter',
+  'Login with X account', 'with X account', 'Sign in with 𝕏', 'Увійти через Х', 'Войти через х']) {
+  test(`recognizes the X sign-in label ${label}`, () => {
+    assert.strictEqual(social.providerFromText(label), 'x');
+    assert.deepStrictEqual(social.detect(el('button', { 'aria-label': label }), PAGE), { provider: 'x', score: 1 });
+  });
+}
+
 // ---- text in every language ------------------------------------------------------------------
 const TEXTS = [
   ['Sign in with Google', 'google'],
@@ -82,6 +150,19 @@ const TEXTS = [
   ['Войти через GitHub', 'github'],
   ['Войти с помощью Microsoft', 'microsoft'],
   ['Продолжить с Google', 'google'],
+  ['with X', 'x'],
+  ['with Twitter', 'x'],
+  ['via X', 'x'],
+  ['  Continue   with X ', 'x'],
+  ['Sign in via X', 'x'],
+  ['mit X', 'x'],
+  ['Mit X anmelden', 'x'],
+  ['Weiter mit Twitter', 'x'],
+  ['через X', 'x'],
+  ['Увійти через X', 'x'],
+  ['Продовжити з Twitter', 'x'],
+  ['Войти с помощью X', 'x'],
+  ['Продолжить через Twitter', 'x'],
 ];
 for (const [text, provider] of TEXTS) {
   assert.strictEqual(social.providerFromText(text), provider, text);
@@ -89,13 +170,23 @@ for (const [text, provider] of TEXTS) {
   assert.strictEqual(social.providerForClickTarget(button.children[0], PAGE), provider, 'button: ' + text);
 }
 for (const text of ['Sign in', 'Google', 'We use Google Analytics', 'Continue', 'Войти', 'Sign in with email',
-  'x'.repeat(130) + ' sign in with Google']) {
+  'x'.repeat(130) + ' sign in with Google', 'X', '×', '𝕏', 'Х', 'Twitter', 'Close X', 'Share with X',
+  'Share on X', 'Follow us on X', 'mit Xing', 'Sign in with Xero', 'X-ray', 'Sign in without X',
+  'Sign in with Xylophone', 'Sign in with X-ray', 'Sign in with TwitterBot', 'Sign in with X_2',
+  'увійти через Xя', 'mit XXL anmelden']) {
   assert.strictEqual(social.providerFromText(text), null, text);
 }
 // A bare provider name counts in an aria-label or title (icon-only buttons), never as body text.
 assert.strictEqual(social.providerForClickTarget(el('button', { 'aria-label': 'GitHub' }), PAGE), 'github');
 assert.strictEqual(social.providerForClickTarget(el('a', { href: '#', title: 'Apple' }), PAGE), 'apple');
 assert.strictEqual(social.providerForClickTarget(el('a', { href: '/about' }, ['Apple']), PAGE), null);
+for (const attribute of ['aria-label', 'title']) {
+  assert.strictEqual(social.providerForClickTarget(el('button', { [attribute]: 'Twitter' }), PAGE), 'x');
+  assert.strictEqual(social.providerForClickTarget(el('button', { [attribute]: 'X' }), PAGE), null);
+}
+for (const text of ['X', 'Twitter']) {
+  assert.strictEqual(social.providerForClickTarget(el('button', {}, [text]), PAGE), null);
+}
 
 // ---- OAuth hosts and site paths --------------------------------------------------------------
 const HREFS = [
@@ -105,8 +196,11 @@ const HREFS = [
   ['https://appleid.apple.com/auth/authorize?client_id=x', 'apple'],
   ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'microsoft'],
   ['https://login.live.com/oauth20_authorize.srf', 'microsoft'],
+  ['https://login.microsoft.com/common/oauth2/v2.0/authorize', 'microsoft'],
   ['https://github.com/login/oauth/authorize?client_id=x', 'github'],
+  ['https://x.com/i/oauth2/authorize?client_id=1', 'x'],
   ['/auth/google?next=/', 'google'],
+  ['/auth/google.callback', 'google'],
   ['/users/auth/github', 'github'],
   ['/oauth2/microsoft/start', 'microsoft'],
 ];
@@ -122,6 +216,67 @@ for (const href of ['https://www.facebook.com/somepage', 'https://github.com/oct
 const form = el('form', { action: 'https://github.com/login/oauth/authorize' }, [el('button', { type: 'submit' }, ['Go'])]);
 assert.strictEqual(social.providerForClickTarget(form.children[0], PAGE), 'github');
 
+for (const [attrs, provider] of [
+  [{ href: 'https://x.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://www.x.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://www.twitter.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://mobile.twitter.com/acme', 'aria-label': 'Twitter' }, 'x'],
+  [{ href: 'https://twitter.com/intent/tweet', title: 'Twitter' }, 'x'],
+  [{ href: 'https://github.com/acme', 'aria-label': 'GitHub' }, 'github'],
+  [{ href: 'https://www.facebook.com/acme', 'aria-label': 'Facebook' }, 'facebook'],
+  [{ href: 'https://m.facebook.com/acme', 'aria-label': 'Facebook' }, 'facebook'],
+  [{ href: 'https://profile.live.com./acme', 'aria-label': 'Microsoft' }, 'microsoft'],
+  [{ href: 'https://profile.microsoftonline.com/acme', 'aria-label': 'Microsoft' }, 'microsoft'],
+  [{ href: 'https://x.com/acme', 'data-provider': 'twitter' }, 'x'],
+]) {
+  test(`ignores ${attrs.href} with ${attrs['data-provider'] ? 'a marker' : 'a provider label'}`, () => {
+    const link = el('a', attrs);
+    assert.strictEqual(social.detect(link, PAGE), null);
+    assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [link]), provider, null, PAGE), []);
+  });
+}
+
+test('keeps same-origin links and non-provider domains eligible for label detection', () => {
+  const sameOrigin = el('a', { href: 'https://github.com/acme', 'aria-label': 'GitHub' });
+  assert.deepStrictEqual(social.detect(sameOrigin, 'https://github.com/login'), { provider: 'github', score: 1 });
+  const otherDomain = el('a', { href: 'https://not-twitter.com/start', 'aria-label': 'Twitter' });
+  assert.deepStrictEqual(social.detect(otherDomain, PAGE), { provider: 'x', score: 1 });
+});
+
+test('ignores a labeled control inside a provider profile link', () => {
+  const icon = el('span', { 'data-provider': 'twitter' });
+  const footer = el('footer', {}, [el('a', { href: 'https://x.com/acme' }, [icon])]);
+  assert.strictEqual(social.detect(icon, PAGE), null);
+  assert.strictEqual(social.providerForClickTarget(icon, PAGE), null);
+  assert.deepStrictEqual(social.findProviderButtons(footer, 'x', null, PAGE), []);
+});
+
+test('ignores provider profile links over http as well as https', () => {
+  const twitter = el('a', { href: 'http://x.com/acme', 'aria-label': 'Twitter' });
+  assert.strictEqual(social.detect(twitter, PAGE), null);
+  assert.strictEqual(social.providerForClickTarget(twitter, PAGE), null);
+  const icon = el('span', { 'data-provider': 'github' });
+  el('a', { href: 'http://github.com/acme' }, [icon]);
+  assert.strictEqual(social.detect(icon, PAGE), null);
+  assert.strictEqual(social.providerFromHref('http://accounts.google.com/o/oauth2/auth', PAGE), null,
+    'OAuth targets stay https only');
+});
+
+test('ignores sign-in text on controls that submit to a provider profile', () => {
+  const submit = el('button', { 'aria-label': 'Sign in with X' });
+  el('form', { action: 'https://x.com/acme' }, [submit]);
+  assert.strictEqual(social.detect(submit, PAGE), null);
+  assert.strictEqual(social.detect(el('button', { formaction: 'https://x.com/acme' }, ['Sign in with X']), PAGE), null);
+});
+
+test('keeps OAuth links and site-local sign-in controls eligible for highlighting', () => {
+  const oauth = el('a', { href: 'https://x.com/i/oauth2/authorize', title: 'Twitter' });
+  const signIn = el('button', { 'aria-label': 'Sign in with X' });
+  const sameSite = el('a', { href: '/start', title: 'Twitter' });
+  assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [signIn, oauth, sameSite]), 'x', null, PAGE),
+    [oauth, signIn, sameSite]);
+});
+
 // ---- SDK markers -----------------------------------------------------------------------------
 const gsi = el('div', { class: 'g_id_signin', 'data-type': 'standard' }, [el('div', { role: 'button' }, ['Weiter'])]);
 assert.strictEqual(social.providerForClickTarget(gsi.children[0], PAGE), 'google', 'g_id_signin container');
@@ -130,12 +285,28 @@ assert.strictEqual(social.providerForClickTarget(el('div', { id: 'appleid-signin
 assert.strictEqual(social.providerForClickTarget(el('button', { 'data-provider': 'microsoft' }, ['Work account']), PAGE), 'microsoft');
 assert.strictEqual(social.providerForClickTarget(el('button', { 'data-provider': 'GitHub' }), PAGE), 'github');
 assert.strictEqual(social.providerForClickTarget(el('div', {}, ['Sign in with Google'])), null, 'not clickable');
+for (const declared of ['x', 'twitter']) {
+  assert.deepStrictEqual(social.detect(el('button', { 'data-provider': declared }), PAGE), { provider: 'x', score: 3 });
+}
+for (const declared of ['example', 'x-login', 'twitterish']) {
+  assert.strictEqual(social.detect(el('button', { 'data-provider': declared }), PAGE), null, declared);
+}
+assert.strictEqual(social.isProvider('x'), true);
+assert.strictEqual(social.PROVIDER_NAMES.x, 'X');
+assert.deepStrictEqual(social.PROVIDER_COLORS, {
+  google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
+});
 
 // ---- trusted-click-only recording ------------------------------------------------------------
 const google = el('button', {}, ['Continue with Google']);
 assert.deepStrictEqual(social.recordMessageForClick(click(google), { pageUrl: PAGE }), {
   type: 'recordSocialSignIn', pageUrl: PAGE, provider: 'google', source: 'click'
 });
+const xButton = el('button', { 'data-provider': 'twitter' }, ['Sign in with X']);
+assert.deepStrictEqual(social.recordMessageForClick(click(xButton), { pageUrl: PAGE }), {
+  type: 'recordSocialSignIn', pageUrl: PAGE, provider: 'x', source: 'click'
+});
+assert.strictEqual(social.recordMessageForClick(click(xButton, false), { pageUrl: PAGE }), null);
 assert.strictEqual(social.recordMessageForClick(click(google, false), { pageUrl: PAGE }), null, 'a script click() never records');
 assert.strictEqual(social.recordMessageForClick({ target: google }, { pageUrl: PAGE }), null, 'isTrusted must be exactly true');
 assert.strictEqual(social.recordMessageForClick(click(google), { pageUrl: 'http://shop.example/login' }), null, 'https only');
@@ -204,7 +375,7 @@ assert.deepStrictEqual(
   'marker first, then link, then text; hidden ones and the button inside a marker are left out'
 );
 assert.deepStrictEqual(social.findProviderButtons(root, 'apple', visible, PAGE), []);
-assert.deepStrictEqual(social.findProviderButtons(root, 'twitter', visible, PAGE), []);
+assert.deepStrictEqual(social.findProviderButtons(root, 'mastodon', visible, PAGE), []);
 assert.deepStrictEqual(social.findProviderButtons(el('body', {}, [frame]), 'google', null, PAGE), [frame]);
 
 assert.deepStrictEqual(
@@ -239,23 +410,34 @@ assert.deepStrictEqual(
   ['6px', '16px', '108px', '48px']
 );
 
-// ---- the pending queue ------------------------------------------------------------------------
+// ---- the confirmation queue -------------------------------------------------------------------
 const T0 = 1_800_000_000_000;
-let queue = social.addPending({}, 7, 'https://shop.example/login?a=1', 'google', T0);
-queue = social.addPending(queue, 7, 'https://shop.example/other', 'apple', T0 + 1000);
-queue = social.addPending(queue, 8, 'https://shop.example/login', 'github', T0 + 2000);
+const observed = (provider) => ({ provider, firstSeen: T0 - 2000, lastSeen: T0 - 1000 });
+let queue = social.addPending({}, 7, 'https://shop.example/login?a=1', observed('google'), T0);
+queue = social.addPending(queue, 7, 'https://shop.example/other', observed('apple'), T0 + 1000);
+queue = social.addPending(queue, 8, 'https://shop.example/login', observed('github'), T0 + 2000, 'login-id');
 assert.deepStrictEqual(Object.keys(queue).sort(), ['7|https://shop.example', '8|https://shop.example']);
-assert.strictEqual(queue['7|https://shop.example'].provider, 'apple', 'the newest click of a tab and site wins');
-assert.strictEqual(queue['7|https://shop.example'].source, 'frame', 'no source is the weaker frame heuristic');
-assert.strictEqual(social.addPending({}, 7, PAGE, 'google', T0, 'click')['7|https://shop.example'].source, 'click');
-assert.deepStrictEqual(social.addPending({}, 7, 'http://shop.example/', 'google', T0), {}, 'https only');
-assert.deepStrictEqual(social.addPending({}, 7, 'https://shop.example/', 'myspace', T0), {});
+assert.strictEqual(queue['7|https://shop.example'].observation.provider, 'apple', 'the latest confirmation for the tab and origin wins');
+assert.strictEqual(queue['8|https://shop.example'].entryId, 'login-id');
+assert.deepStrictEqual(social.addPending({}, 7, 'http://shop.example/', observed('google'), T0), {}, 'https only');
+assert.deepStrictEqual(social.addPending({}, 7, 'https://shop.example/', observed('myspace'), T0), {});
+const TEN_MINUTES = 10 * 60 * 1000;
+// Records stored at T0 + 1000 and T0 + 2000: one just past ten minutes, one just short of it.
 assert.deepStrictEqual(
-  Object.keys(social.prunePending(queue, T0 + social.PENDING_TTL_MS + 1500)),
+  Object.keys(social.prunePending(queue, T0 + 1000 + TEN_MINUTES + 1)),
   ['8|https://shop.example'],
-  'records older than ten minutes are dropped'
+  'records expire after ten minutes'
 );
-assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, provider: 'google', at: T0 + 5 } }, T0), {}, 'a future time is malformed');
+assert.deepStrictEqual(
+  Object.keys(social.prunePending(queue, T0 + 2000 + TEN_MINUTES - 1)),
+  ['8|https://shop.example'],
+  'a record just short of ten minutes is kept'
+);
+assert.deepStrictEqual(social.prunePending(queue, T0 + 2000 + TEN_MINUTES), {}, 'at ten minutes every record expired');
+assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, observation: observed('google'), at: T0 + 5 } }, T0),
+  {}, 'a future time is malformed');
+assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, provider: 'google', source: 'confirm', at: T0 } }, T0),
+  {}, 'old records do not carry authorization');
 assert.deepStrictEqual(social.prunePending('nope', T0), {});
 
 // ---- what a page may learn: only a method recorded on its own exact host ----------------------
@@ -269,7 +451,7 @@ assert.deepStrictEqual(social.prunePending('nope', T0), {});
     [reply({ host: 'a.example' }), 'https://b.a.example/'],
     [reply({ host: 'a.example' }), 'http://a.example/'],
     [reply({}), 'https://a.example/'],
-    [reply({ host: 'a.example', provider: 'twitter' }), 'https://a.example/'],
+    [reply({ host: 'a.example', provider: 'mastodon' }), 'https://a.example/'],
   ]) assert.deepEqual(s.responseForPage(response, url), { type: 'socialSignIn', enabled: true });
   assert.deepEqual(s.responseForPage({ type: 'socialSignIn', enabled: false, provider: 'github', host: 'a.example' }, 'https://a.example/'),
     { type: 'socialSignIn', enabled: false });

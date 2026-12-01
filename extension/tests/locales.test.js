@@ -176,4 +176,8 @@ assert.strictEqual(
   'Cost $5 for x'
 );
 
+assert.strictEqual(i18n.t('socialSignInRememberQuestion', ['X']), 'Signed in with X last time — remember?');
+assert.strictEqual(i18n.t('socialSignInRemember'), 'Remember');
+assert.strictEqual(i18n.t('socialSignInDismiss'), 'Dismiss');
+
 console.log(`locales.test.js: ${englishKeys.length} messages x ${LANGUAGES.length} languages OK`);

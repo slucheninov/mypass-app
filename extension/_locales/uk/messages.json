@@ -1182,6 +1182,50 @@
       }
     }
   },
+  "socialSignInRememberQuestion": {
+    "message": "Минулого разу ви увійшли через $PROVIDER$ — запам’ятати?",
+    "placeholders": {
+      "provider": {
+        "content": "$1",
+        "example": "Google"
+      }
+    }
+  },
+  "socialSignInRemember": {
+    "message": "Запам’ятати"
+  },
+  "socialSignInDismiss": {
+    "message": "Відхилити"
+  },
+  "socialSignInProviderMark": {
+    "message": "Увійти через $PROVIDER$",
+    "placeholders": {
+      "provider": {
+        "content": "$1"
+      }
+    }
+  },
+  "socialSignInChooseLogin": {
+    "message": "Виберіть запис, у якому зберегти цей спосіб входу"
+  },
+  "socialSignInNotNow": {
+    "message": "Не зараз"
+  },
+  "socialSignInNever": {
+    "message": "Ніколи на цьому сайті"
+  },
+  "socialSignInActionFailed": {
+    "message": "Не вдалося оновити цей запит про вхід."
+  },
+  "clearSocialSignInNeverAsk": {
+    "message": "Очистити винятки для запитів про вхід"
+  },
+  "socialSignInExceptionsCleared": {
+    "message": "Винятки для запитів про вхід очищено."
+  },
+  "socialSignInExceptionsClearFailed": {
+    "message": "Не вдалося очистити винятки для запитів про вхід."
+  },
   "socialSignInPopupRow": {
     "message": "Минулого разу вхід через $PROVIDER$",
     "placeholders": {

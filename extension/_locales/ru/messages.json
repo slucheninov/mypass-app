@@ -1182,6 +1182,50 @@
       }
     }
   },
+  "socialSignInRememberQuestion": {
+    "message": "В прошлый раз вы вошли через $PROVIDER$ — запомнить?",
+    "placeholders": {
+      "provider": {
+        "content": "$1",
+        "example": "Google"
+      }
+    }
+  },
+  "socialSignInRemember": {
+    "message": "Запомнить"
+  },
+  "socialSignInDismiss": {
+    "message": "Отклонить"
+  },
+  "socialSignInProviderMark": {
+    "message": "Войти через $PROVIDER$",
+    "placeholders": {
+      "provider": {
+        "content": "$1"
+      }
+    }
+  },
+  "socialSignInChooseLogin": {
+    "message": "Выберите запись, в которой сохранить этот способ входа"
+  },
+  "socialSignInNotNow": {
+    "message": "Не сейчас"
+  },
+  "socialSignInNever": {
+    "message": "Никогда на этом сайте"
+  },
+  "socialSignInActionFailed": {
+    "message": "Не удалось обновить этот запрос о входе."
+  },
+  "clearSocialSignInNeverAsk": {
+    "message": "Очистить исключения для запросов о входе"
+  },
+  "socialSignInExceptionsCleared": {
+    "message": "Исключения для запросов о входе очищены."
+  },
+  "socialSignInExceptionsClearFailed": {
+    "message": "Не удалось очистить исключения для запросов о входе."
+  },
   "socialSignInPopupRow": {
     "message": "В прошлый раз вход через $PROVIDER$",
     "placeholders": {

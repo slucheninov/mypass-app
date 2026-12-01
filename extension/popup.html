@@ -42,7 +42,7 @@
       margin: 0 0 12px;
       line-height: 1.35;
     }
-    p.social-sign-in-row {
+    .social-sign-in-row > p:first-child {
       display: flex;
       align-items: center;
       gap: 8px;
@@ -50,7 +50,13 @@
       margin: 0 0 10px;
       line-height: 1.35;
     }
-    p.social-sign-in-row[hidden] { display: none; }
+    .social-sign-in-row { margin-bottom: 10px; }
+    .social-sign-in-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+    .social-sign-in-actions[hidden] { display: none; }
+    .social-sign-in-actions button { margin: 0; }
+    .social-sign-in-picker { border: 0; padding: 0; margin: 0 0 8px; min-width: 0; }
+    .social-sign-in-picker label { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; }
+    #site-social-sign-in-error { color: var(--mp-danger, #c33434); margin: 8px 0 0; }
     .social-sign-in-mark {
       flex: none;
       width: 18px;
@@ -62,13 +68,7 @@
       font-size: 11px;
       font-weight: 700;
       color: #fff;
-      background: #73b359;
     }
-    .social-sign-in-mark[data-provider="google"] { background: #4285f4; }
-    .social-sign-in-mark[data-provider="facebook"] { background: #1877f2; }
-    .social-sign-in-mark[data-provider="apple"] { background: #1d1d1f; }
-    .social-sign-in-mark[data-provider="microsoft"] { background: #00a4ef; }
-    .social-sign-in-mark[data-provider="github"] { background: #24292f; }
     p.list-header {
       font-size: 13px;
       font-weight: 600;
@@ -369,6 +369,7 @@
     #panel-shell:has(.mp-menu:not([hidden])) {
       min-height: 230px;
     }
+    #lock-vault-error[data-success="true"] { color: var(--mp-secondary); }
     #lock-vault-error {
       color: var(--mp-danger, #c33434);
       font-size: 12px;
@@ -647,6 +648,7 @@
           <button id="password-generator-menu-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="passwordGenerator"></span></button>
           <hr class="mp-menu-separator">
           <button id="lock-vault-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="lockMyPass"></span><span id="lock-shortcut-hint" class="mp-menu-shortcut" aria-hidden="true" hidden></span></button>
+          <button id="clear-social-sign-in-never-ask" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="clearSocialSignInNeverAsk"></span></button>
           <button id="help-menu-btn" type="button" class="mp-menu-item" role="menuitem" tabindex="-1"><span class="mp-menu-label" data-i18n="help"></span></button>
         </div>
         <div id="help-popover" class="mp-menu mp-help" role="dialog" data-i18n-aria-label="help" hidden>
@@ -695,6 +697,23 @@
       <button id="launch-app-btn" type="button" class="btn-primary" data-i18n="openMyPass" hidden></button>
     </section>
 
+    <div id="site-social-sign-in" class="social-sign-in-row" hidden>
+      <p>
+        <span id="site-social-sign-in-mark" aria-hidden="true"></span>
+        <span id="site-social-sign-in-text"></span>
+      </p>
+      <fieldset id="site-social-sign-in-picker" class="social-sign-in-picker" hidden>
+        <legend data-i18n="socialSignInChooseLogin"></legend>
+        <div id="site-social-sign-in-choices"></div>
+      </fieldset>
+      <div id="site-social-sign-in-actions" class="social-sign-in-actions" hidden>
+        <button id="social-sign-in-remember" type="button" class="btn-primary" data-i18n="socialSignInRemember"></button>
+        <button id="social-sign-in-dismiss" type="button" class="btn-secondary" data-i18n="socialSignInNotNow"></button>
+        <button id="social-sign-in-never" type="button" class="btn-secondary" data-i18n="socialSignInNever"></button>
+      </div>
+      <p id="site-social-sign-in-error" role="alert" hidden></p>
+    </div>
+
     <section id="empty-panel" hidden>
       <h1 class="panel-title" id="empty-title"></h1>
     </section>
@@ -702,10 +721,6 @@
     <section id="list-panel" hidden>
       <p class="list-header" id="list-header" hidden></p>
       <p id="site-passkey-hint" class="panel-helper" hidden></p>
-      <p id="site-social-sign-in" class="social-sign-in-row" hidden>
-        <span id="site-social-sign-in-mark" class="social-sign-in-mark" aria-hidden="true"></span>
-        <span id="site-social-sign-in-text"></span>
-      </p>
       <div id="identifier-offer" class="identifier-offer" hidden>
         <p id="identifier-offer-text"></p>
         <div id="identifier-offer-actions" class="identifier-offer-actions"></div>

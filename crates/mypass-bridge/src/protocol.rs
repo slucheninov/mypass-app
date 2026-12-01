@@ -102,17 +102,22 @@ impl<'de> Deserialize<'de> for WirePassword {
     }
 }
 
-/// How the extension saw a social sign-in click.
+/// How the extension observed or confirmed a social sign-in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SocialSignInSource {
-    /// A trusted click on the button in the page's own top frame.
+    /// A trusted click on the button in the page's own top frame. Refresh only.
     Click,
     /// The heuristic for a provider's cross-origin button frame (a trusted pointer over the frame
-    /// right before the page lost focus to it). Weaker: it never creates an entry and never
-    /// overrides the once-a-day limit.
+    /// right before the page lost focus to it). Refresh only.
     #[default]
     Frame,
+    /// The user chose to remember this provider for the site.
+    Confirm,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A request from the extension. Every variant carries the endpoint `token`; the ones the Swift app
@@ -127,23 +132,31 @@ pub enum Request {
     GetCredentials {
         token: String,
         url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     GetFavorites {
         token: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     ListEntries {
         token: String,
         category: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     SearchEntries {
         token: String,
         query: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_popup: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -383,15 +396,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
-    /// The user clicked a social sign-in button (`provider`: `google`, `facebook`, `apple`,
-    /// `microsoft` or `github`) on the https page `pageUrl`: remember it on the matching login.
-    /// `source` says how the extension saw it; a missing value is the weaker `frame`.
+    /// Record a social sign-in method on the HTTPS page `pageUrl`. Only `confirm` can add or
+    /// change a method or target a specific matching login with `entryId`. Missing `source`
+    /// defaults to the refresh-only `frame`.
     RecordSocialSignIn {
         token: String,
         page_url: String,
         provider: String,
         #[serde(default)]
         source: SocialSignInSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -561,6 +576,9 @@ pub struct ExtensionCredentialSummary {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_type: Option<String>,
+    /// Canonical provider id, scoped to the requesting page or toolbar popup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identifiers: Vec<String>,
     /// A person's linked Address entries as wire ids, in the person's order (the first is the
@@ -997,7 +1015,7 @@ mod unlock_protocol_tests {
     }
 
     #[test]
-    fn request_types_lists_34_names_ending_with_the_social_sign_in_requests() {
+    fn request_types_lists_35_names_ending_with_the_social_sign_in_requests() {
         assert_eq!(REQUEST_TYPES.len(), 35);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
@@ -1011,11 +1029,23 @@ mod unlock_protocol_tests {
     #[test]
     fn social_sign_in_messages_use_the_spec_shapes() {
         let wire = json!({"type": "recordSocialSignIn", "token": "t",
-            "pageUrl": "https://example.com/login", "provider": "google", "source": "click",
-            "pairing": "p"});
+            "pageUrl": "https://example.com/login", "provider": "google", "source": "confirm",
+            "entryId": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "pairing": "p"});
         let request: Request = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(request.name(), "recordSocialSignIn");
+        assert!(matches!(
+            &request,
+            Request::RecordSocialSignIn {
+                source: SocialSignInSource::Confirm,
+                entry_id: Some(id),
+                ..
+            } if id == "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+        ));
         assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        let without_id = json!({"type": "recordSocialSignIn", "token": "t",
+            "pageUrl": "https://example.com/login", "provider": "google", "source": "confirm"});
+        let request: Request = serde_json::from_value(without_id.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), without_id);
         // A missing source is the weaker frame heuristic; an unknown one is malformed.
         let request: Request = serde_json::from_value(json!({"type": "recordSocialSignIn",
             "token": "t", "pageUrl": "https://example.com/", "provider": "google"}))
@@ -1024,6 +1054,7 @@ mod unlock_protocol_tests {
             request,
             Request::RecordSocialSignIn {
                 source: SocialSignInSource::Frame,
+                entry_id: None,
                 ..
             }
         ));

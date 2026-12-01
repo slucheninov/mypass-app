@@ -32,11 +32,12 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The sidebar order of the smart categories.
-const CATEGORY_ORDER: [Category; 11] = [
+const CATEGORY_ORDER: [Category; 12] = [
     Category::All,
     Category::Favorites,
     Category::Codes,
     Category::Passkeys,
+    Category::SignIn,
     Category::Addresses,
     Category::People,
     Category::Cards,
@@ -208,6 +209,7 @@ fn in_category(category: Category, item: &Item<'_>, audit: &Audit) -> bool {
         Category::Favorites => e.is_favorite(),
         Category::Codes => e.otp_source().is_some(),
         Category::Passkeys => e.has_passkey(),
+        Category::SignIn => e.entry_type() == EntryType::Login && sign_in_of(e).is_some(),
         Category::Addresses => e.entry_type() == EntryType::Address,
         Category::People => e.entry_type() == EntryType::Person,
         Category::Cards => e.entry_type() == EntryType::Card,
@@ -939,6 +941,7 @@ mod tests {
         assert_eq!(get(Category::Favorites), Some(1));
         assert_eq!(get(Category::Codes), Some(1));
         assert_eq!(get(Category::Passkeys), Some(1));
+        assert_eq!(get(Category::SignIn), Some(0));
         assert_eq!(get(Category::Addresses), Some(1));
         assert_eq!(get(Category::Cards), Some(1));
         assert_eq!(get(Category::Notes), Some(1));
@@ -946,7 +949,7 @@ mod tests {
         assert_eq!(get(Category::Deleted), Some(1));
         assert_eq!(get(Category::Security), None);
         assert_eq!(get(Category::People), Some(0));
-        assert_eq!(counts.len(), 11);
+        assert_eq!(counts.len(), 12);
     }
 
     /// The sample vault plus a person linking, in order: a missing id, the live Home Address, a
@@ -1288,6 +1291,62 @@ mod tests {
         // Search narrows the category.
         let only = list_entries(&db, &cat(Category::Passkeys, "only"), SearchScope::App);
         assert_eq!(ids(&only), [simple(expected[0])]);
+    }
+
+    #[test]
+    fn category_sign_in_counts_only_live_logins_with_recognised_methods() {
+        use crate::sign_in::{set_sign_in_provider, SignInProvider, SIGN_IN_PROVIDER};
+
+        let mut db = fast_database("Sign-in methods");
+        let root = db.root_id();
+        let with_provider = |title: &str, provider: &str| {
+            let mut e = entry(title);
+            e.set_field(SIGN_IN_PROVIDER, provider, false);
+            e
+        };
+        let alias = with_provider("Alias login", "twitter");
+        let alias_login_id = simple(alias.uuid);
+        let mut manual = entry("Manual login");
+        set_sign_in_provider(&mut manual, Some(SignInProvider::Google));
+        let manual_login_id = simple(manual.uuid);
+        let deleted = with_provider("Deleted login", "github");
+        let deleted_id = deleted.uuid;
+        for e in [
+            alias,
+            manual,
+            with_provider("Unknown login", "unknown"),
+            typed(with_provider("Card", "apple"), "Card"),
+            deleted,
+        ] {
+            db.add_entry(root, e, NOW).unwrap();
+        }
+        db.delete_entry(deleted_id, NOW).unwrap();
+        let mut history = Group::new("Password Generator History", NOW);
+        history.uuid = GENERATOR_HISTORY_GROUP_UUID;
+        db.add_group(root, history, NOW).unwrap();
+        db.add_entry(
+            GENERATOR_HISTORY_GROUP_UUID,
+            with_provider("History login", "facebook"),
+            NOW,
+        )
+        .unwrap();
+
+        let category: Category = serde_json::from_value(serde_json::json!("signIn")).unwrap();
+        let listed_ids = ids(&list_entries(&db, &cat(category, ""), SearchScope::App));
+        assert_eq!(listed_ids, [alias_login_id, manual_login_id]);
+
+        let categories = sidebar(&db).categories;
+        let passkeys_index = categories
+            .iter()
+            .position(|c| c.category == Category::Passkeys)
+            .unwrap();
+        let count = categories
+            .iter()
+            .find(|c| c.category == category)
+            .unwrap()
+            .count;
+        assert_eq!(count, Some(2));
+        assert_eq!(categories[passkeys_index + 1].category, Category::SignIn);
     }
 
     #[test]

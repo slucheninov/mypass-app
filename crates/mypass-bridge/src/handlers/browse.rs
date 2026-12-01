@@ -5,14 +5,15 @@
 //! gate's `is_unlocked` snapshot is never relied on for this.
 
 use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode};
-use mypass_core::matcher::credential_candidates;
+use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::{bin_id, is_history_group, EntryFields};
 use mypass_session::queries::{entry_matches, SearchScope};
+use url::Url;
 
 use crate::protocol::{ExtensionCredentialSummary, Response};
 use crate::service::Ctx;
-use crate::views::{browse_summary, error, summary};
+use crate::views::{browse_summary, credential_summary, error};
 
 /// The answer for a failed `with_db`: the vault is not unlocked any more.
 fn rows(
@@ -84,36 +85,47 @@ fn category<'a>(db: &'a Database, name: &str) -> Option<Vec<&'a Entry>> {
     Some(v)
 }
 
-pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str) -> Response {
+pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str, for_popup: bool) -> Response {
+    let url = url.trim();
+    // Matching also accepts scheme-less input. A hint requires an actual HTTPS page host.
+    let page = (url.len() <= MAX_MATCH_URL_BYTES)
+        .then(|| Url::parse(url).ok())
+        .flatten()
+        .filter(|url| url.scheme() == "https");
+    let page_host = page.as_ref().and_then(Url::host_str);
     rows(ctx.deps.session.with_db(|db| {
         credential_candidates(db, url)
             .into_iter()
-            .map(summary)
+            .map(|entry| credential_summary(entry, page_host, for_popup))
             .collect()
     }))
 }
 
-pub(crate) fn get_favorites(ctx: &Ctx<'_>) -> Response {
-    rows(
-        ctx.deps
-            .session
-            .with_db(|db| favorites(db).into_iter().map(browse_summary).collect()),
-    )
+pub(crate) fn get_favorites(ctx: &Ctx<'_>, for_popup: bool) -> Response {
+    rows(ctx.deps.session.with_db(|db| {
+        favorites(db)
+            .into_iter()
+            .map(|entry| browse_summary(entry, for_popup))
+            .collect()
+    }))
 }
 
-pub(crate) fn list_entries(ctx: &Ctx<'_>, name: &str) -> Response {
-    match ctx
-        .deps
-        .session
-        .with_db(|db| category(db, name).map(|v| v.into_iter().map(browse_summary).collect()))
-    {
+pub(crate) fn list_entries(ctx: &Ctx<'_>, name: &str, for_popup: bool) -> Response {
+    match ctx.deps.session.with_db(|db| {
+        category(db, name).map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| browse_summary(entry, for_popup))
+                .collect()
+        })
+    }) {
         Ok(Some(credentials)) => Response::CredentialList { credentials },
         Ok(None) => error("unknown category"),
         Err(_) => Response::Locked,
     }
 }
 
-pub(crate) fn search_entries(ctx: &Ctx<'_>, query: &str) -> Response {
+pub(crate) fn search_entries(ctx: &Ctx<'_>, query: &str, for_popup: bool) -> Response {
     let q = query.trim();
     rows(ctx.deps.session.with_db(|db| {
         if q.is_empty() {
@@ -125,7 +137,9 @@ pub(crate) fn search_entries(ctx: &Ctx<'_>, query: &str) -> Response {
             .map(|(e, _)| e)
             .collect();
         sort_by_title(&mut hits);
-        hits.into_iter().map(browse_summary).collect()
+        hits.into_iter()
+            .map(|entry| browse_summary(entry, for_popup))
+            .collect()
     }))
 }
 
@@ -143,6 +157,7 @@ mod tests {
         move |token, pairing| Request::GetCredentials {
             token,
             url: url.into(),
+            for_popup: false,
             pairing,
         }
     }
@@ -151,6 +166,7 @@ mod tests {
         move |token, pairing| Request::ListEntries {
             token,
             category: category.into(),
+            for_popup: false,
             pairing,
         }
     }
@@ -159,12 +175,17 @@ mod tests {
         move |token, pairing| Request::SearchEntries {
             token,
             query: query.into(),
+            for_popup: false,
             pairing,
         }
     }
 
     fn favorites() -> impl FnOnce(String, Option<String>) -> Request {
-        |token, pairing| Request::GetFavorites { token, pairing }
+        |token, pairing| Request::GetFavorites {
+            token,
+            for_popup: false,
+            pairing,
+        }
     }
 
     fn titles(r: &Response) -> Vec<String> {
@@ -284,6 +305,133 @@ mod tests {
         let (f, _) = sample_fx();
         let r = send(&f, creds("http://github.com/login"));
         assert!(credential_rows(&r).is_empty());
+    }
+
+    #[test]
+    fn social_provider_summary_follows_credential_audience() {
+        use mypass_core::entry_ext::ENTRY_TYPE_FIELD;
+        use mypass_core::passkey::record::{PASSKEY_CREDENTIAL_ID, PASSKEY_PRIVATE_KEY_PEM};
+        use mypass_kdbx::Timestamp;
+        use mypass_session::sign_in::{SIGN_IN_HOST, SIGN_IN_PROVIDER};
+        use mypass_session::testing::fast_database;
+        use serde_json::{json, Value};
+
+        let mut db = fast_database("Social sign-in");
+        let root = db.root_id();
+        let now = Timestamp(1_700_000_000);
+        let mut add = |name, host, provider, recorded_host, kind| {
+            let mut entry = Entry::new(now);
+            entry.set_field("Title", &format!("Account {name}"), false);
+            entry.set_field("URL", &format!("https://{host}/"), false);
+            entry.set_field("Favorite", "1", false);
+            entry.set_field(SIGN_IN_PROVIDER, provider, false);
+            if let Some(recorded_host) = recorded_host {
+                entry.set_field(SIGN_IN_HOST, recorded_host, false);
+            }
+            if let Some(kind) = kind {
+                entry.set_field(ENTRY_TYPE_FIELD, kind, false);
+            }
+            let id = wire_id(entry.uuid);
+            db.add_entry(root, entry, now).unwrap();
+            id
+        };
+        let shop = "shop.example.com";
+        let accounts = "accounts.example.com";
+        let exact = add("exact", shop, "twitter", Some(shop), None);
+        let sibling = add("sibling", accounts, "google", Some(accounts), None);
+        let editor = add("editor", shop, "apple", None, None);
+        let card = add("card", shop, "apple", Some(shop), Some("Card"));
+        let unknown = add("unknown", shop, "unknown", Some(shop), None);
+
+        let passkey_entry = db
+            .find_entry_mut(crate::views::parse_wire_id(&exact).unwrap())
+            .unwrap();
+        passkey_entry.set_field(PASSKEY_CREDENTIAL_ID, "cred", true);
+        passkey_entry.set_field(PASSKEY_PRIVATE_KEY_PEM, "fixture-pem", true);
+        let value = serde_json::to_value(crate::views::summary(passkey_entry)).unwrap();
+        assert_eq!(value["hasPasskey"], true);
+        assert!(value.get("signInProvider").is_none());
+
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let wire_rows = |mut request: Value| {
+            let response = send(&f, |token, pairing| {
+                request["token"] = json!(token);
+                request["pairing"] = json!(pairing);
+                serde_json::from_value(request).unwrap()
+            });
+            assert!(matches!(response, Response::CredentialList { .. }));
+            serde_json::to_value(response).unwrap()["credentials"].clone()
+        };
+        fn row<'a>(rows: &'a Value, id: &str) -> &'a Value {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+        }
+
+        let page =
+            wire_rows(json!({"type":"getCredentials","url":"https://shop.example.com/login"}));
+        let page_exact = row(&page, &exact);
+        let page_sibling = row(&page, &sibling);
+        let page_editor = row(&page, &editor);
+        assert_eq!(page_exact["signInProvider"], "x");
+        assert!(page_sibling.get("signInProvider").is_none());
+        assert!(page_editor.get("signInProvider").is_none());
+        for id in [&exact, &sibling, &editor, &card, &unknown] {
+            assert!(row(&page, id).get("entryType").is_none());
+            assert!(row(&page, id).get("identifiers").is_none());
+        }
+        for id in [&card, &unknown] {
+            assert!(row(&page, id).get("signInProvider").is_none());
+        }
+        let sibling_page =
+            wire_rows(json!({"type":"getCredentials","url":"https://accounts.example.com/login"}));
+        assert_eq!(row(&sibling_page, &sibling)["signInProvider"], "google");
+        assert!(row(&sibling_page, &exact).get("signInProvider").is_none());
+
+        let popup = wire_rows(json!({
+            "type":"getCredentials","url":"https://shop.example.com/login","forPopup":true
+        }));
+        let popup_exact = row(&popup, &exact);
+        let popup_sibling = row(&popup, &sibling);
+        let popup_editor = row(&popup, &editor);
+        assert_eq!(popup_sibling["signInProvider"], "google");
+        assert_eq!(popup_editor["signInProvider"], "apple");
+        assert_eq!(popup_exact["signInProvider"], "x");
+        assert_eq!(popup_exact["entryType"], "Login");
+        assert_eq!(row(&popup, &card)["entryType"], "Card");
+        for id in [&card, &unknown] {
+            assert!(row(&popup, id).get("signInProvider").is_none());
+        }
+
+        for request in [
+            json!({"type":"getFavorites"}),
+            json!({"type":"listEntries","category":"all"}),
+            json!({"type":"searchEntries","query":"Account"}),
+        ] {
+            let unscoped = wire_rows(request.clone());
+            for id in [&exact, &sibling, &editor, &card, &unknown] {
+                assert!(row(&unscoped, id).get("signInProvider").is_none());
+            }
+            let mut request = request;
+            request["forPopup"] = json!(true);
+            let popup_browse = wire_rows(request);
+            for (id, provider) in [(&exact, "x"), (&sibling, "google"), (&editor, "apple")] {
+                assert_eq!(row(&popup_browse, id)["signInProvider"], provider);
+            }
+            for id in [&card, &unknown] {
+                assert!(row(&popup_browse, id).get("signInProvider").is_none());
+            }
+        }
+        for for_popup in [false, true] {
+            let http = wire_rows(json!({
+                "type":"getCredentials","url":"http://shop.example.com/login","forPopup":for_popup
+            }));
+            assert_eq!(http, json!([]));
+        }
+        let inferred_https = wire_rows(json!({"type":"getCredentials","url":"shop.example.com"}));
+        assert!(row(&inferred_https, &exact).get("signInProvider").is_none());
     }
 
     #[test]
@@ -474,11 +622,11 @@ mod tests {
         f.session.lock(LockReason::Manual);
         let ctx = f.svc.ctx_for_test();
         assert_eq!(
-            get_credentials(&ctx, "https://github.com"),
+            get_credentials(&ctx, "https://github.com", false),
             Response::Locked
         );
-        assert_eq!(get_favorites(&ctx), Response::Locked);
-        assert_eq!(list_entries(&ctx, "all"), Response::Locked);
-        assert_eq!(search_entries(&ctx, "git"), Response::Locked);
+        assert_eq!(get_favorites(&ctx, false), Response::Locked);
+        assert_eq!(list_entries(&ctx, "all", false), Response::Locked);
+        assert_eq!(search_entries(&ctx, "git", false), Response::Locked);
     }
 }

@@ -47,6 +47,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             Request::GetCredentials {
                 token: t(),
                 url: s("https://example.com"),
+                for_popup: false,
                 pairing: None,
             },
             r#"{"type":"getCredentials","token":"tok-1","url":"https://example.com"}"#,
@@ -54,6 +55,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
         (
             Request::GetFavorites {
                 token: t(),
+                for_popup: false,
                 pairing: so("pair"),
             },
             r#"{"type":"getFavorites","token":"tok-1","pairing":"pair"}"#,
@@ -62,6 +64,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             Request::ListEntries {
                 token: t(),
                 category: s("addresses"),
+                for_popup: false,
                 pairing: None,
             },
             r#"{"type":"listEntries","token":"tok-1","category":"addresses"}"#,
@@ -70,6 +73,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             Request::SearchEntries {
                 token: t(),
                 query: s("bank"),
+                for_popup: false,
                 pairing: None,
             },
             r#"{"type":"searchEntries","token":"tok-1","query":"bank"}"#,
@@ -338,10 +342,11 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 token: t(),
                 page_url: "https://example.com/login".into(),
                 provider: "google".into(),
-                source: SocialSignInSource::Click,
+                source: SocialSignInSource::Confirm,
+                entry_id: Some("0f1e2d3c4b5a69788796a5b4c3d2e1f0".into()),
                 pairing: None,
             },
-            r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"click"}"#,
+            r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"confirm","entryId":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#,
         ),
         (
             Request::GetSocialSignIn {
@@ -372,6 +377,36 @@ fn every_request_case_has_golden_json() {
         let decoded: Request = serde_json::from_str(golden).unwrap();
         assert_eq!(decoded, request, "decode {golden}");
     }
+}
+
+#[test]
+fn popup_credential_requests_carry_the_audience_flag() {
+    for golden in [
+        r#"{"type":"getCredentials","token":"tok-1","url":"https://example.com","forPopup":true}"#,
+        r#"{"type":"getFavorites","token":"tok-1","forPopup":true}"#,
+        r#"{"type":"listEntries","token":"tok-1","category":"logins","forPopup":true}"#,
+        r#"{"type":"searchEntries","token":"tok-1","query":"bank","forPopup":true}"#,
+    ] {
+        let request: Request = serde_json::from_str(golden).unwrap();
+        let encoded = serde_json::to_value(&request).unwrap();
+        assert!(json_eq(&encoded, &serde_json::from_str(golden).unwrap()));
+    }
+}
+
+#[test]
+fn social_sign_in_click_has_golden_json() {
+    let golden = r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"click"}"#;
+    let request = Request::RecordSocialSignIn {
+        token: s("tok-1"),
+        page_url: s("https://example.com/login"),
+        provider: s("google"),
+        source: SocialSignInSource::Click,
+        entry_id: None,
+        pairing: None,
+    };
+    assert_eq!(serde_json::from_str::<Request>(golden).unwrap(), request);
+    let encoded = serde_json::to_value(&request).unwrap();
+    assert!(json_eq(&encoded, &serde_json::from_str(golden).unwrap()));
 }
 
 #[test]
@@ -565,6 +600,7 @@ fn optional_fields_are_omitted_not_null() {
             has_passkey: false,
             url: None,
             entry_type: None,
+            sign_in_provider: None,
             identifiers: vec![],
             address_ids: vec![],
         })
@@ -669,11 +705,18 @@ fn optional_fields_are_omitted_not_null() {
         has_passkey: false,
         url: None,
         entry_type: None,
+        sign_in_provider: None,
         identifiers: vec![],
         address_ids: vec![],
     })
     .unwrap();
-    for key in ["url", "entryType", "identifiers", "addressIds"] {
+    for key in [
+        "url",
+        "entryType",
+        "signInProvider",
+        "identifiers",
+        "addressIds",
+    ] {
         assert!(summary.get(key).is_none(), "{key} must be omitted");
     }
 }
@@ -748,6 +791,7 @@ fn summary(identifiers: Vec<String>) -> ExtensionCredentialSummary {
         has_passkey: false,
         url: so("https://example.com"),
         entry_type: so("Login"),
+        sign_in_provider: None,
         identifiers,
         address_ids: vec![],
     }
@@ -806,6 +850,20 @@ fn variant_count(name: &str) -> usize {
 }
 
 fn response_cases() -> Vec<(Response, Value)> {
+    let page = ExtensionCredentialSummary {
+        url: None,
+        entry_type: None,
+        sign_in_provider: so("x"),
+        ..summary(vec![])
+    };
+    let popup = ExtensionCredentialSummary {
+        entry_type: so("Login"),
+        ..page.clone()
+    };
+    let no_hint = ExtensionCredentialSummary {
+        sign_in_provider: None,
+        ..page.clone()
+    };
     vec![
         (Response::Locked, json!({"type":"locked"})),
         (Response::PairingRequired, json!({"type":"pairingRequired"})),
@@ -821,6 +879,15 @@ fn response_cases() -> Vec<(Response, Value)> {
             json!({"type":"credentialList","credentials":[
                 {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false,"url":"https://example.com","entryType":"Login"},
                 {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false,"url":"https://example.com","entryType":"Login","identifiers":["+1"]}]}),
+        ),
+        (
+            Response::CredentialList {
+                credentials: vec![page, popup, no_hint],
+            },
+            json!({"type":"credentialList","credentials":[
+                {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false,"signInProvider":"x"},
+                {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false,"entryType":"Login","signInProvider":"x"},
+                {"id":"e1","title":"Example","username":"u","hasTotp":true,"hasPasskey":false}]}),
         ),
         (
             Response::Address {

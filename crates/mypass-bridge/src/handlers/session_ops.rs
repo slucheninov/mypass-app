@@ -1116,6 +1116,7 @@ mod tests {
             f.svc.handle(Request::GetCredentials {
                 token: "tok".into(),
                 url: GITHUB.into(),
+                for_popup: false,
                 pairing,
             })
         };

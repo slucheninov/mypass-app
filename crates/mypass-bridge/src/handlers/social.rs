@@ -5,37 +5,33 @@
 //! a host; anything else is refused before the vault is touched (the matcher would never match
 //! it anyway, and a record must never create an entry for a plain-HTTP page).
 //!
-//! A record goes through one `session.mutate_tracked` call (all or nothing, refused while
-//! quitting, autosaved). The target is the most recently used matching login (the
-//! `credential_candidates` rules: PSL-aware, https only, no bin, generator history or `never`
-//! mode). A host is written at most once a day, whatever the provider: a record on the host the
-//! target's method was recorded on less than a day ago writes nothing (no history snapshot per
-//! click, and a page cannot churn the entry), except a direct `click` naming another provider
-//! than the stored one. With no matching login a `click` creates a new one in the root group:
-//! title the registrable domain, URL the page origin, no user name or password. A `frame` record
-//! (the heuristic for a provider's cross-origin button frame) never creates an entry.
+//! A record resolves its target within `session.mutate_tracked`. Confirmation can change the
+//! method on a matching Login, preferring the exact recorded host unless the user picked an
+//! entry. With no matching login, an untargeted confirmation creates one in the root group.
+//! Click and frame signals only refresh the `lastUsed` value of the exact-host login with the
+//! same provider, at most once a day.
 //!
-//! Every record stores the page host (`MyPass.SignIn.host`). A lookup prefers the matching login
-//! recorded on exactly the page host and answers that host as `host`; the extension draws its
-//! ring on a page only when `host` equals the page's own host (a sibling site under the same
-//! registrable domain sees nothing), while its popup, which the page cannot observe, shows the
-//! method for any matching login.
+//! A lookup prefers the login with a method recorded on the exact page host. The extension
+//! draws its ring only on that host. The popup can show a method for a sibling host or a method
+//! without a recorded host.
 
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::{credential_candidates, registrable_domain_of};
 use mypass_kdbx::{Database, Entry, Timestamp};
 use mypass_session::fields::is_valid_user_target;
+use mypass_session::session::SessionError;
 use mypass_session::sign_in::{
-    last_used_rank, record_sign_in, sign_in_host, sign_in_of, SignIn, SignInProvider,
+    last_used_rank, record_sign_in, refresh_sign_in_last_used, sign_in_host, sign_in_of,
+    SignInProvider,
 };
 use url::Url;
 
 use super::text::{is_clean_line, MAX_URL_CHARS};
 use crate::protocol::{Response, SocialSignInSource};
 use crate::service::Ctx;
-use crate::views::{error, session_error_response};
+use crate::views::{error, parse_wire_id, session_error_response};
 
-/// A host recorded less than this many seconds ago is not written again (see the module doc).
+/// Minimum time between click or frame refreshes.
 const REFRESH_AFTER_SECS: i64 = 24 * 60 * 60;
 
 /// An https page: its origin (`https://host[:port]`) and its lowercase host.
@@ -77,14 +73,35 @@ fn most_recent<'a>(entries: impl DoubleEndedIterator<Item = &'a Entry>) -> Optio
     entries.rev().max_by_key(|e| last_used_rank(e).0)
 }
 
-fn answer(sign_in: Option<SignIn>, host: Option<String>) -> Response {
+fn exact_host_login<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
+    most_recent(
+        candidates
+            .iter()
+            .copied()
+            .filter(|e| sign_in_host(e) == Some(host)),
+    )
+}
+
+fn lookup_target<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
+    exact_host_login(candidates, host).or_else(|| {
+        most_recent(
+            candidates
+                .iter()
+                .copied()
+                .filter(|e| sign_in_of(e).is_some()),
+        )
+    })
+}
+
+fn answer(entry: Option<&Entry>) -> Response {
+    let sign_in = entry.and_then(sign_in_of);
     Response::SocialSignIn {
         enabled: true,
         provider: sign_in.map(|s| s.provider.as_str().to_owned()),
         last_used: sign_in
             .and_then(|s| s.last_used)
             .and_then(Timestamp::to_iso8601),
-        host: sign_in.and(host),
+        host: entry.and_then(sign_in_host).map(str::to_owned),
     }
 }
 
@@ -97,9 +114,74 @@ fn disabled() -> Response {
     }
 }
 
-/// The method of `entry` with its recorded host.
-fn method_of(entry: &Entry) -> (Option<SignIn>, Option<String>) {
-    (sign_in_of(entry), sign_in_host(entry).map(str::to_owned))
+fn confirm_sign_in(
+    db: &mut Database,
+    page_url: &str,
+    page: &HttpsPage,
+    provider: SignInProvider,
+    entry_id: Option<&str>,
+    now: Timestamp,
+) -> Result<(Response, bool), SessionError> {
+    let candidates = matching_logins(db, page_url);
+    let target = match entry_id {
+        Some(raw) => {
+            let id = parse_wire_id(raw).ok_or(SessionError::NotFound)?;
+            Some(
+                candidates
+                    .into_iter()
+                    .find(|entry| entry.uuid == id)
+                    .ok_or(SessionError::NotFound)?,
+            )
+        }
+        None => exact_host_login(&candidates, &page.host)
+            .or_else(|| most_recent(candidates.into_iter())),
+    };
+    if let Some(id) = target.map(|entry| entry.uuid) {
+        let changed = db.update_entry(id, now, |e| record_sign_in(e, provider, &page.host, now))?;
+        return Ok((answer(db.find_entry(id)), changed));
+    }
+
+    let root = db.root_id();
+    // The root is never the bin or a history group; the check keeps that true by construction.
+    is_valid_user_target(db, root)?;
+    let mut entry = Entry::new(now);
+    let title = registrable_domain_of(&page.origin).unwrap_or_else(|| page.origin.clone());
+    entry.set_field("Title", &title, false);
+    entry.set_field("URL", &page.origin, false);
+    record_sign_in(&mut entry, provider, &page.host, now);
+    let reply = answer(Some(&entry));
+    db.add_entry(root, entry, now)?;
+    Ok((reply, true))
+}
+
+fn refresh_sign_in(
+    db: &mut Database,
+    page_url: &str,
+    host: &str,
+    provider: SignInProvider,
+    now: Timestamp,
+) -> Result<(Response, bool), SessionError> {
+    let candidates = matching_logins(db, page_url);
+    // The write targets an exact-host login that already uses the observed provider, even when
+    // the lookup would display another login's method; without one the request stays read-only.
+    let target = most_recent(candidates.iter().copied().filter(|e| {
+        sign_in_host(e) == Some(host) && sign_in_of(e).is_some_and(|m| m.provider == provider)
+    }));
+    let due = target.and_then(|e| {
+        sign_in_of(e)
+            .is_some_and(|method| {
+                method
+                    .last_used
+                    .is_none_or(|when| now.0.saturating_sub(when.0) >= REFRESH_AFTER_SECS)
+            })
+            .then_some(e.uuid)
+    });
+    let Some(id) = due else {
+        return Ok((answer(lookup_target(&candidates, host)), false));
+    };
+    let changed = db.update_entry(id, now, |entry| refresh_sign_in_last_used(entry, now))?;
+    let reply = answer(lookup_target(&matching_logins(db, page_url), host));
+    Ok((reply, changed))
 }
 
 pub(crate) fn record_social_sign_in(
@@ -107,57 +189,32 @@ pub(crate) fn record_social_sign_in(
     page_url: &str,
     provider: &str,
     source: SocialSignInSource,
+    entry_id: Option<&str>,
 ) -> Response {
     if !ctx.deps.settings.get().remember_social_sign_in {
         return disabled();
     }
-    let Some(HttpsPage { origin, host }) = https_page(page_url) else {
+    let Some(page) = https_page(page_url) else {
         return error("social sign-in needs an https page");
     };
     let Some(provider) = SignInProvider::parse(provider) else {
         return error("unknown sign-in provider");
     };
     let page_url = page_url.trim();
-    let result = ctx.deps.session.mutate_tracked(|db, now| {
-        let target = most_recent(matching_logins(db, page_url).into_iter()).map(|e| e.uuid);
-        if let Some(id) = target {
-            let current = db.find_entry(id).and_then(sign_in_of);
-            if let Some(SignIn {
-                provider: stored,
-                last_used: Some(when),
-            }) = current
-            {
-                let same_host = db.find_entry(id).and_then(sign_in_host) == Some(host.as_str());
-                let written_today = same_host && now.0.saturating_sub(when.0) < REFRESH_AFTER_SECS;
-                let direct_change = source == SocialSignInSource::Click && stored != provider;
-                if written_today && !direct_change {
-                    return Ok((db.find_entry(id).map(method_of), false));
-                }
+    let result = ctx.deps.session.mutate_tracked(|db, now| match source {
+        SocialSignInSource::Confirm => {
+            confirm_sign_in(db, page_url, &page, provider, entry_id, now)
+        }
+        SocialSignInSource::Click | SocialSignInSource::Frame => {
+            if entry_id.is_some() {
+                return Err(SessionError::InvalidInput(
+                    "entryId requires confirmation".into(),
+                ));
             }
-            let changed = db.update_entry(id, now, |e| record_sign_in(e, provider, &host, now))?;
-            return Ok((db.find_entry(id).map(method_of), changed));
+            refresh_sign_in(db, page_url, &page.host, provider, now)
         }
-        // The frame heuristic only ever updates a login that already exists.
-        if source != SocialSignInSource::Click {
-            return Ok((None, false));
-        }
-        let root = db.root_id();
-        // The root is never the bin or a history group; the check keeps that true by construction.
-        is_valid_user_target(db, root)?;
-        let mut entry = Entry::new(now);
-        let title = registrable_domain_of(&origin).unwrap_or_else(|| origin.clone());
-        entry.set_field("Title", &title, false);
-        entry.set_field("URL", &origin, false);
-        record_sign_in(&mut entry, provider, &host, now);
-        let stored = method_of(&entry);
-        db.add_entry(root, entry, now)?;
-        Ok((Some(stored), true))
     });
-    match result {
-        Ok(Some((stored, host))) => answer(stored, host),
-        Ok(None) => answer(None, None),
-        Err(e) => session_error_response(&e),
-    }
+    result.unwrap_or_else(|e| session_error_response(&e))
 }
 
 pub(crate) fn get_social_sign_in(ctx: &Ctx<'_>, url: &str) -> Response {
@@ -167,28 +224,10 @@ pub(crate) fn get_social_sign_in(ctx: &Ctx<'_>, url: &str) -> Response {
     let Some(page) = https_page(url) else {
         return error("social sign-in needs an https page");
     };
-    let url = url.trim();
-    let found = ctx.deps.session.with_db(|db| {
-        let with_method: Vec<&Entry> = matching_logins(db, url)
-            .into_iter()
-            .filter(|e| sign_in_of(e).is_some())
-            .collect();
-        // The method recorded on exactly this host wins: it is the only one the page may see.
-        let on_this_host = most_recent(
-            with_method
-                .iter()
-                .copied()
-                .filter(|e| sign_in_host(e) == Some(page.host.as_str())),
-        );
-        on_this_host
-            .or_else(|| most_recent(with_method.iter().copied()))
-            .map(method_of)
-    });
-    match found {
-        Ok(Some((sign_in, host))) => answer(sign_in, host),
-        Ok(None) => answer(None, None),
-        Err(_) => Response::Locked,
-    }
+    ctx.deps
+        .session
+        .with_db(|db| answer(lookup_target(&matching_logins(db, url.trim()), &page.host)))
+        .unwrap_or(Response::Locked)
 }
 
 #[cfg(test)]
@@ -197,24 +236,42 @@ mod tests {
     use super::*;
     use crate::protocol::Request;
     use crate::testing::{error_message, fx, resets_timer, sample_fx, send, Fx};
+    use crate::views::wire_id;
+    use mypass_core::entry_ext::ENTRY_TYPE_FIELD;
+    use mypass_session::dto::SignInEdit;
+    use mypass_session::editing::{edit_model, save_entry};
     use mypass_session::session::{LockReason, SaveState};
     use mypass_session::settings::SettingsPatch;
     use mypass_session::sign_in::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
     use std::time::Duration;
     use uuid::Uuid;
 
-    fn record(f: &Fx, url: &str, provider: &str) -> Response {
-        record_from(f, url, provider, SocialSignInSource::Click)
+    fn confirm(f: &Fx, url: &str, provider: &str) -> Response {
+        record_from(f, url, provider, SocialSignInSource::Confirm)
     }
 
     fn record_from(f: &Fx, url: &str, provider: &str, source: SocialSignInSource) -> Response {
-        send(f, |token, pairing| Request::RecordSocialSignIn {
+        send(f, |token, pairing| {
+            record_request(token, pairing, url, provider, source, None)
+        })
+    }
+
+    fn record_request(
+        token: String,
+        pairing: Option<String>,
+        url: &str,
+        provider: &str,
+        source: SocialSignInSource,
+        entry_id: Option<&str>,
+    ) -> Request {
+        Request::RecordSocialSignIn {
             token,
             page_url: url.to_owned(),
             provider: provider.to_owned(),
             source,
+            entry_id: entry_id.map(str::to_owned),
             pairing,
-        })
+        }
     }
 
     fn get(f: &Fx, url: &str) -> Response {
@@ -271,7 +328,7 @@ mod tests {
             "https://github.com/\u{202e}x",
             "",
         ] {
-            let r = record(&f, url, "github");
+            let r = confirm(&f, url, "github");
             assert_eq!(
                 error_message(&r),
                 "social sign-in needs an https page",
@@ -291,8 +348,8 @@ mod tests {
     #[test]
     fn unknown_providers_are_refused() {
         let (f, _) = sample_fx();
-        for p in ["twitter", "Google", ""] {
-            let r = record(&f, "https://github.com/login", p);
+        for p in ["mastodon", "Google", ""] {
+            let r = confirm(&f, "https://github.com/login", p);
             assert_eq!(error_message(&r), "unknown sign-in provider", "{p}");
         }
         assert!(!dirty(&f));
@@ -303,7 +360,7 @@ mod tests {
         let (f, ids) = sample_fx();
         let before = entry_count(&f);
         // A subdomain of the stored https://github.com matches through the registrable domain.
-        let r = record(&f, "https://docs.github.com/en/login?next=/", "github");
+        let r = confirm(&f, "https://docs.github.com/en/login?next=/", "github");
         assert_eq!(provider_of(&r).as_deref(), Some("github"));
         assert_eq!(entry_count(&f), before, "an existing login is updated");
         assert_eq!(
@@ -340,7 +397,7 @@ mod tests {
     #[test]
     fn a_record_stores_the_page_host_and_a_lookup_answers_it() {
         let (f, ids) = sample_fx();
-        let r = record(&f, "https://Docs.GitHub.com/en/login", "github");
+        let r = confirm(&f, "https://Docs.GitHub.com/en/login", "github");
         assert_eq!(host_of(&r).as_deref(), Some("docs.github.com"));
         assert_eq!(
             field(&f, ids.a, SIGN_IN_HOST).as_deref(),
@@ -408,7 +465,7 @@ mod tests {
     fn with_no_matching_login_a_new_login_is_created_in_the_root() {
         let (f, _) = sample_fx();
         let before = entry_count(&f);
-        let r = record(&f, "https://login.shop.example.co.uk:8443/start", "apple");
+        let r = confirm(&f, "https://login.shop.example.co.uk:8443/start", "apple");
         assert_eq!(provider_of(&r).as_deref(), Some("apple"));
         assert_eq!(entry_count(&f), before + 1);
         let (title, url, user, pass, parent_is_root) = f
@@ -465,7 +522,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        record(&f, "https://example.org/signin", "facebook");
+        confirm(&f, "https://example.org/signin", "facebook");
         assert_eq!(
             field(&f, newer, SIGN_IN_PROVIDER).as_deref(),
             Some("facebook")
@@ -473,96 +530,377 @@ mod tests {
         assert_eq!(field(&f, ids.b, SIGN_IN_PROVIDER), None);
     }
 
+    const REFRESH_SOURCES: [SocialSignInSource; 2] =
+        [SocialSignInSource::Click, SocialSignInSource::Frame];
+
     #[test]
-    fn a_host_is_written_once_a_day_unless_a_click_changes_the_provider() {
+    fn social_provider_changes_only_via_confirm_or_editor() {
         let (f, ids) = sample_fx();
-        record(&f, "https://github.com/login", "github");
-        let snapshots = history_len(&f, ids.a);
-        f.session.flush().unwrap();
+        let url = "https://github.com/login";
+        let sibling = "https://gist.github.com/";
+        let count_before = entry_count(&f);
+        for source in REFRESH_SOURCES {
+            assert_eq!(
+                provider_of(&record_from(
+                    &f,
+                    "https://new.example/login",
+                    "google",
+                    source
+                )),
+                None
+            );
+            assert_eq!(provider_of(&record_from(&f, url, "google", source)), None);
+        }
+        let count_after_click_and_frame_on_empty_site = entry_count(&f);
+        assert_eq!(count_after_click_and_frame_on_empty_site, count_before);
         assert!(!dirty(&f));
-        f.sched.advance(Duration::from_secs(30));
-        // The same provider again, by click or frame: nothing is written.
-        record(&f, "https://github.com/login", "github");
-        record_from(
-            &f,
-            "https://github.com/login",
-            "github",
-            SocialSignInSource::Frame,
-        );
-        assert!(!dirty(&f), "a repeat within a day is a no-op");
-        assert_eq!(history_len(&f, ids.a), snapshots);
-        // Another provider through the frame heuristic: the daily limit holds.
-        let r = record_from(
-            &f,
-            "https://github.com/login",
-            "google",
-            SocialSignInSource::Frame,
-        );
-        assert_eq!(provider_of(&r).as_deref(), Some("github"));
+        assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER), None);
+
         assert_eq!(
-            field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(),
-            Some("github")
-        );
-        assert!(!dirty(&f));
-        // Another provider through a direct click is written at once.
-        record(&f, "https://github.com/login", "google");
-        assert_eq!(
-            field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(),
+            provider_of(&confirm(&f, url, "google")).as_deref(),
             Some("google")
         );
-        assert_eq!(history_len(&f, ids.a), snapshots + 1);
-        // A day later the frame heuristic may refresh the entry.
         f.session.flush().unwrap();
-        f.sched
-            .advance(Duration::from_secs(REFRESH_AFTER_SECS.unsigned_abs() + 1));
-        // The idle timer locked the vault meanwhile.
-        if f.session.with_db(|_| ()).is_err() {
+        let host_before = field(&f, ids.a, SIGN_IN_HOST);
+        let history_before = history_len(&f, ids.a);
+        let timestamp_before = field(&f, ids.a, SIGN_IN_LAST_USED);
+        f.sched.advance(Duration::from_secs(30));
+        let exact_reply = get(&f, url);
+        let sibling_reply = get(&f, sibling);
+        for source in REFRESH_SOURCES {
+            assert_eq!(record_from(&f, url, "x", source), exact_reply);
+            assert_eq!(record_from(&f, sibling, "google", source), sibling_reply);
+        }
+        let provider_after_conflicting_click_and_frame = field(&f, ids.a, SIGN_IN_PROVIDER);
+        let timestamp_after_conflicting_click_and_frame = field(&f, ids.a, SIGN_IN_LAST_USED);
+        let host_after_sibling_click_and_frame = field(&f, ids.a, SIGN_IN_HOST);
+        let history_after_refused_write = history_len(&f, ids.a);
+        let dirty_after_refused_write = dirty(&f);
+        assert_eq!(
+            provider_after_conflicting_click_and_frame.as_deref(),
+            Some("google")
+        );
+        assert_eq!(
+            timestamp_after_conflicting_click_and_frame,
+            timestamp_before
+        );
+        assert_eq!(host_after_sibling_click_and_frame, host_before);
+        assert_eq!(history_after_refused_write, history_before);
+        assert!(!dirty_after_refused_write);
+
+        assert_eq!(provider_of(&confirm(&f, url, "x")).as_deref(), Some("x"));
+        let provider_after_same_day_confirm = field(&f, ids.a, SIGN_IN_PROVIDER);
+        assert_eq!(provider_after_same_day_confirm.as_deref(), Some("x"));
+        assert_eq!(
+            field(&f, ids.a, SIGN_IN_LAST_USED).as_deref(),
+            Some("2023-11-14T22:13:50Z")
+        );
+
+        let mut model = f
+            .session
+            .with_db(|db| edit_model(db, ids.a))
+            .unwrap()
+            .unwrap();
+        model.sign_in_edit = SignInEdit::Set {
+            provider: SignInProvider::Apple,
+        };
+        save_entry(&f.session, model).unwrap();
+        let provider_after_editor_set = field(&f, ids.a, SIGN_IN_PROVIDER);
+        assert_eq!(provider_after_editor_set.as_deref(), Some("apple"));
+    }
+
+    #[test]
+    fn social_confirm_targets_only_matching_logins() {
+        let (f, ids) = sample_fx();
+        let url = "https://www.example.org/signin";
+        let (sibling, tied, deleted, notes) = f
+            .session
+            .mutate(|db, now| {
+                let mut add = |url, host, kind: Option<&str>, time| {
+                    let mut entry = Entry::new(time);
+                    entry.set_field("URL", url, false);
+                    if let Some(kind) = kind {
+                        entry.set_field(ENTRY_TYPE_FIELD, kind, false);
+                    }
+                    record_sign_in(&mut entry, SignInProvider::Github, host, time);
+                    let id = entry.uuid;
+                    db.add_entry(db.root_id(), entry, now)?;
+                    Ok::<_, mypass_kdbx::KdbxError>(id)
+                };
+                let sibling = add(
+                    "https://login.example.org",
+                    "login.example.org",
+                    None,
+                    Timestamp(2_000),
+                )?;
+                let tied = add(
+                    "https://www.example.org",
+                    "www.example.org",
+                    None,
+                    Timestamp(1_000),
+                )?;
+                let deleted = add(
+                    "https://www.example.org",
+                    "www.example.org",
+                    None,
+                    Timestamp(3_000),
+                )?;
+                let notes = add(
+                    "https://www.example.org",
+                    "www.example.org",
+                    Some("Notes"),
+                    Timestamp(4_000),
+                )?;
+                db.delete_entry(deleted, now)?;
+                let exact = db.find_entry_mut(ids.b).unwrap();
+                exact.accessed = Timestamp(1_000);
+                exact.modified = Timestamp(1_000);
+                record_sign_in(
+                    exact,
+                    SignInProvider::Google,
+                    "www.example.org",
+                    Timestamp(1_000),
+                );
+                Ok((sibling, tied, deleted, notes))
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        let count_before = entry_count(&f);
+
+        // Lookup selects the first exact-host method in document order on a tie; a refresh for a
+        // provider no exact-host login uses writes nothing.
+        let before = get(&f, url);
+        assert_eq!(provider_of(&before).as_deref(), Some("google"));
+        let timestamp_before = field(&f, ids.b, SIGN_IN_LAST_USED);
+        for source in REFRESH_SOURCES {
+            assert_eq!(record_from(&f, url, "apple", source), before);
+            assert_eq!(field(&f, ids.b, SIGN_IN_LAST_USED), timestamp_before);
+            assert!(!dirty(&f));
+        }
+
+        assert_eq!(provider_of(&confirm(&f, url, "x")).as_deref(), Some("x"));
+        assert_eq!(field(&f, ids.b, SIGN_IN_PROVIDER).as_deref(), Some("x"));
+        assert_eq!(
+            field(&f, sibling, SIGN_IN_PROVIDER).as_deref(),
+            Some("github")
+        );
+        assert_eq!(field(&f, tied, SIGN_IN_PROVIDER).as_deref(), Some("github"));
+        assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER), None);
+        f.session.flush().unwrap();
+
+        let send_record = |url: &str, provider: &str, source, entry_id: &str| {
+            send(&f, |token, pairing| {
+                record_request(token, pairing, url, provider, source, Some(entry_id))
+            })
+        };
+        let sibling_id = wire_id(sibling);
+        let reply = send_record(url, "apple", SocialSignInSource::Confirm, &sibling_id);
+        assert_eq!(provider_of(&reply).as_deref(), Some("apple"));
+        assert_eq!(host_of(&reply).as_deref(), Some("www.example.org"));
+        assert_eq!(
+            field(&f, sibling, SIGN_IN_PROVIDER).as_deref(),
+            Some("apple")
+        );
+        assert_eq!(
+            field(&f, sibling, SIGN_IN_HOST).as_deref(),
+            Some("www.example.org")
+        );
+        assert_eq!(field(&f, ids.b, SIGN_IN_PROVIDER).as_deref(), Some("x"));
+        f.session.flush().unwrap();
+
+        let history_before = history_len(&f, ids.b);
+        let before = get(&f, url);
+        for bad_id in [
+            wire_id(ids.a),
+            "malformed".to_owned(),
+            wire_id(deleted),
+            wire_id(notes),
+        ] {
+            assert!(matches!(
+                send_record(url, "facebook", SocialSignInSource::Confirm, &bad_id),
+                Response::Error { .. }
+            ));
+        }
+        assert!(matches!(
+            send_record(
+                "https://new.example/login",
+                "facebook",
+                SocialSignInSource::Confirm,
+                &sibling_id
+            ),
+            Response::Error { .. }
+        ));
+        for source in REFRESH_SOURCES {
+            assert!(matches!(
+                send_record(url, "apple", source, &sibling_id),
+                Response::Error { .. }
+            ));
+        }
+        assert_eq!(entry_count(&f), count_before);
+        assert_eq!(get(&f, url), before);
+        assert_eq!(history_len(&f, ids.b), history_before);
+        assert!(!dirty(&f));
+    }
+
+    #[test]
+    fn social_click_and_frame_refresh_only_at_the_daily_boundary_and_preserve_the_alias() {
+        let url = "https://github.com/login";
+        for source in REFRESH_SOURCES {
+            let (f, ids) = sample_fx();
+            let newer = f
+                .session
+                .mutate(|db, now| {
+                    db.update_entry(ids.a, now, |entry| {
+                        record_sign_in(entry, SignInProvider::X, "github.com", now);
+                        entry.set_field(SIGN_IN_PROVIDER, "twitter", false);
+                        entry.accessed = now;
+                    })?;
+                    let mut sibling = Entry::new(now);
+                    sibling.set_field("URL", "https://login.github.com", false);
+                    record_sign_in(&mut sibling, SignInProvider::X, "login.github.com", now);
+                    sibling.accessed = Timestamp(now.0 + 1);
+                    let id = sibling.uuid;
+                    db.add_entry(db.root_id(), sibling, now)?;
+                    Ok(id)
+                })
+                .unwrap();
+            f.session.flush().unwrap();
+            let history_before = history_len(&f, ids.a);
+            let newer_timestamp = field(&f, newer, SIGN_IN_LAST_USED);
+
+            f.sched.advance(Duration::from_secs(86_399));
             f.session
                 .unlock(secrecy::SecretString::from("pw".to_owned()))
                 .unwrap();
+            let before = get(&f, url);
+            assert_eq!(record_from(&f, url, "x", source), before);
+            assert_eq!(history_len(&f, ids.a), history_before);
+            assert!(!dirty(&f));
+
+            f.sched.advance(Duration::from_secs(1));
+            let sibling = "https://gist.github.com/";
+            let sibling_reply = get(&f, sibling);
+            assert_eq!(host_of(&sibling_reply).as_deref(), Some("login.github.com"));
+            assert_eq!(record_from(&f, sibling, "x", source), sibling_reply);
+            assert_eq!(record_from(&f, url, "google", source), before);
+            assert!(!dirty(&f));
+            let refreshed = record_from(&f, url, "x", source);
+            assert_eq!(refreshed, get(&f, url));
+            assert_ne!(refreshed, before);
+            assert_eq!(
+                field(&f, ids.a, SIGN_IN_LAST_USED).as_deref(),
+                Some("2023-11-15T22:13:20Z")
+            );
+            assert_eq!(
+                field(&f, ids.a, SIGN_IN_HOST).as_deref(),
+                Some("github.com")
+            );
+            assert_eq!(
+                field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(),
+                Some("twitter")
+            );
+            assert_eq!(history_len(&f, ids.a), history_before + 1);
+            assert_eq!(field(&f, newer, SIGN_IN_LAST_USED), newer_timestamp);
+            assert!(dirty(&f));
         }
-        record_from(
-            &f,
-            "https://github.com/login",
-            "apple",
-            SocialSignInSource::Frame,
-        );
-        assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(), Some("apple"));
     }
 
     #[test]
-    fn another_host_of_the_site_is_not_limited_by_this_hosts_write() {
+    fn social_refresh_targets_the_exact_host_login_with_the_observed_provider() {
+        let url = "https://www.example.org/signin";
+        for source in REFRESH_SOURCES {
+            let (f, ids) = sample_fx();
+            let (github, plain) = f
+                .session
+                .mutate(|db, now| {
+                    let mut add = |provider: Option<SignInProvider>, time: i64| {
+                        let mut entry = Entry::new(now);
+                        entry.set_field("URL", "https://www.example.org", false);
+                        if let Some(provider) = provider {
+                            record_sign_in(
+                                &mut entry,
+                                provider,
+                                "www.example.org",
+                                Timestamp(time),
+                            );
+                        }
+                        entry.accessed = Timestamp(time);
+                        entry.modified = Timestamp(time);
+                        let id = entry.uuid;
+                        db.add_entry(db.root_id(), entry, now)?;
+                        Ok::<_, mypass_kdbx::KdbxError>(id)
+                    };
+                    let github = add(Some(SignInProvider::Github), 1_000)?;
+                    let plain = add(None, 1_000)?;
+                    // The newer Google login on the same host is what a lookup displays.
+                    let google = db.find_entry_mut(ids.b).unwrap();
+                    record_sign_in(
+                        google,
+                        SignInProvider::Google,
+                        "www.example.org",
+                        Timestamp(2_000_000_000),
+                    );
+                    google.accessed = Timestamp(2_000_000_000);
+                    Ok((github, plain))
+                })
+                .unwrap();
+            f.session.flush().unwrap();
+            let before = get(&f, url);
+            assert_eq!(provider_of(&before).as_deref(), Some("google"));
+            let google_before = field(&f, ids.b, SIGN_IN_LAST_USED);
+            let github_before = field(&f, github, SIGN_IN_LAST_USED);
+            let google_history = history_len(&f, ids.b);
+            let plain_history = history_len(&f, plain);
+
+            let reply = record_from(&f, url, "github", source);
+            assert_eq!(reply, get(&f, url));
+            assert_ne!(field(&f, github, SIGN_IN_LAST_USED), github_before);
+            assert_eq!(
+                field(&f, github, SIGN_IN_PROVIDER).as_deref(),
+                Some("github")
+            );
+            assert_eq!(field(&f, ids.b, SIGN_IN_LAST_USED), google_before);
+            assert_eq!(
+                field(&f, ids.b, SIGN_IN_PROVIDER).as_deref(),
+                Some("google")
+            );
+            assert_eq!(history_len(&f, ids.b), google_history);
+            assert_eq!(field(&f, plain, SIGN_IN_PROVIDER), None);
+            assert_eq!(history_len(&f, plain), plain_history);
+            assert!(dirty(&f));
+
+            // No exact-host login uses Apple: the request stays read-only.
+            f.session.flush().unwrap();
+            let before = get(&f, url);
+            assert_eq!(record_from(&f, url, "apple", source), before);
+            assert!(!dirty(&f));
+        }
+    }
+
+    #[test]
+    fn social_confirm_accepts_x_and_twitter_and_stores_canonical_x() {
+        for provider in ["x", "twitter"] {
+            let (f, ids) = sample_fx();
+            let reply = confirm(&f, "https://github.com/login", provider);
+            assert_eq!(provider_of(&reply).as_deref(), Some("x"));
+            assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(), Some("x"));
+        }
+    }
+
+    #[test]
+    fn social_confirm_requires_pairing() {
         let (f, ids) = sample_fx();
-        record(&f, "https://github.com/login", "github");
-        f.sched.advance(Duration::from_secs(30));
-        record_from(
-            &f,
-            "https://gist.github.com/",
-            "github",
-            SocialSignInSource::Frame,
-        );
-        assert_eq!(
-            field(&f, ids.a, SIGN_IN_HOST).as_deref(),
-            Some("gist.github.com")
-        );
-    }
-
-    #[test]
-    fn the_frame_heuristic_never_creates_an_entry() {
-        let (f, _) = sample_fx();
-        let before = entry_count(&f);
-        let r = record_from(
-            &f,
-            "https://new.example/login",
+        let request = record_request(
+            "tok".to_owned(),
+            None,
+            "https://github.com/login",
             "google",
-            SocialSignInSource::Frame,
+            SocialSignInSource::Confirm,
+            Some(&wire_id(ids.a)),
         );
-        assert_eq!(provider_of(&r), None);
-        assert_eq!(entry_count(&f), before);
+        assert_eq!(f.svc.handle(request), Response::PairingRequired);
+        assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER), None);
         assert!(!dirty(&f));
-        // A direct click on the same page does.
-        record(&f, "https://new.example/login", "google");
-        assert_eq!(entry_count(&f), before + 1);
     }
 
     #[test]
@@ -574,10 +912,13 @@ mod tests {
                 ..SettingsPatch::default()
             })
             .unwrap();
-        assert_eq!(record(&f, "https://github.com/login", "github"), disabled());
+        assert_eq!(
+            confirm(&f, "https://github.com/login", "github"),
+            disabled()
+        );
         assert_eq!(get(&f, "https://github.com/login"), disabled());
         // Off wins even over a malformed request: nothing is looked at.
-        assert_eq!(record(&f, "http://x", "nope"), disabled());
+        assert_eq!(confirm(&f, "http://x", "nope"), disabled());
         assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER), None);
         assert!(!dirty(&f));
     }
@@ -587,7 +928,7 @@ mod tests {
         let (f, ids) = sample_fx();
         f.session.lock(LockReason::Manual);
         assert_eq!(
-            record(&f, "https://github.com/login", "github"),
+            confirm(&f, "https://github.com/login", "github"),
             Response::Locked
         );
         assert_eq!(get(&f, "https://github.com/login"), Response::Locked);
@@ -601,7 +942,7 @@ mod tests {
     fn only_the_record_resets_the_idle_timer() {
         let f = fx();
         assert!(resets_timer(&f, || {
-            record(&f, "https://a.example/login", "google");
+            confirm(&f, "https://a.example/login", "google");
         }));
         let f = fx();
         assert!(!resets_timer(&f, || {

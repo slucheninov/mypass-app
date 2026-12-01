@@ -73,6 +73,7 @@
     <p class="id">{t("Extension ID")}: <code>{EXTENSION_ID}</code></p>
     <p><Button onclick={() => void showFolder()}>{t("Show extension folder")}</Button></p>
     <p class="note">{t("Browsers must be restarted once after the first launch of MyPass.")}</p>
+    <p class="note">{t("To save a sign-in method, confirm it on the website or in the extension popup.")}</p>
 
     <h3>{t("Use MyPass without other managers")}</h3>
     <p>{t("Follow these steps in each Chrome profile where you use MyPass. Turning off a manager does not delete its saved passwords or passkeys.")}</p>

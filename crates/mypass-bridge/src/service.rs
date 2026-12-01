@@ -186,10 +186,18 @@ impl BridgeService {
         unlocked_incarnation: Option<u64>,
     ) -> Response {
         match request {
-            Request::GetCredentials { url, .. } => browse::get_credentials(ctx, url),
-            Request::GetFavorites { .. } => browse::get_favorites(ctx),
-            Request::ListEntries { category, .. } => browse::list_entries(ctx, category),
-            Request::SearchEntries { query, .. } => browse::search_entries(ctx, query),
+            Request::GetCredentials { url, for_popup, .. } => {
+                browse::get_credentials(ctx, url, *for_popup)
+            }
+            Request::GetFavorites { for_popup, .. } => browse::get_favorites(ctx, *for_popup),
+            Request::ListEntries {
+                category,
+                for_popup,
+                ..
+            } => browse::list_entries(ctx, category, *for_popup),
+            Request::SearchEntries {
+                query, for_popup, ..
+            } => browse::search_entries(ctx, query, *for_popup),
             Request::CreateEntry {
                 entry_type,
                 title,
@@ -309,8 +317,11 @@ impl BridgeService {
                 page_url,
                 provider,
                 source,
+                entry_id,
                 ..
-            } => social::record_social_sign_in(ctx, page_url, provider, *source),
+            } => {
+                social::record_social_sign_in(ctx, page_url, provider, *source, entry_id.as_deref())
+            }
             Request::GetSocialSignIn { url, .. } => social::get_social_sign_in(ctx, url),
         }
     }

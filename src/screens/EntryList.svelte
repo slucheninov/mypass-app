@@ -119,6 +119,7 @@
       favorites: t("No favorites"),
       codes: t("No items with codes"),
       passkeys: t("No passkeys"),
+      signIn: t("No sign-in methods"),
       addresses: t("No addresses"),
       people: t("No people"),
       cards: t("No cards"),

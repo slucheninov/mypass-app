@@ -9,6 +9,7 @@ export const CATEGORIES: readonly { category: Category; icon: IconName }[] = [
   { category: "favorites", icon: "star" },
   { category: "codes", icon: "shield-key" },
   { category: "passkeys", icon: "passkey" },
+  { category: "signIn", icon: "link" },
   { category: "addresses", icon: "address" },
   { category: "people", icon: "person" },
   { category: "cards", icon: "card" },
@@ -34,6 +35,8 @@ export function categoryLabel(category: Category): string {
       return t("Codes");
     case "passkeys":
       return t("Passkeys");
+    case "signIn":
+      return t("Sign-in methods");
     case "addresses":
       return t("Addresses");
     case "people":

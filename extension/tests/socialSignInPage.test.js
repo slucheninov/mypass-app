@@ -22,6 +22,8 @@ function eventTarget() {
 function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
   const rendered = [];
   const frames = [];
+  const retries = [];
+  const actionReplies = [];
   const observers = [];
   const context = { alive: true };
   let rect = { left: 10, top: 20, width: 100, height: 40 };
@@ -32,16 +34,24 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
     contains: () => false,
     getBoundingClientRect: () => rect,
   };
+  const buttons = [button];
+  function element(tagName) {
+    return Object.assign(eventTarget(), {
+      tagName, children: [], attributes: {}, style: { cssText: '' }, textContent: '',
+      setAttribute(name, value) { this.attributes[name] = value; },
+      appendChild(child) { this.children.push(child); },
+      attachShadow({ mode }) {
+        this.shadowMode = mode;
+        this.shadow = element('#shadow-root');
+        return this.shadow;
+      },
+    });
+  }
   const doc = Object.assign(eventTarget(), {
-    querySelectorAll: () => [button],
+    querySelectorAll: () => buttons,
     body: { tagName: 'BODY' },
     documentElement: { appendChild(node) { rendered.push(node); node.remove = () => rendered.splice(rendered.indexOf(node), 1); } },
-    createElement() {
-      return {
-        style: { cssText: '' }, textContent: '',
-        setAttribute() {}, appendChild(child) { return child; }, attachShadow() { return this; },
-      };
-    },
+    createElement: element,
   });
   const win = Object.assign(eventTarget(), {
     scrollX: 0, scrollY: 0, navigator: {}, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
@@ -57,12 +67,14 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
     storageChanged: changed,
     sendMessage(message, callback) {
       sent.push(message);
-      if (message.type === 'getSocialSignIn') callback(replies.shift());
-      else callback({ type: 'socialSignIn', enabled: true });
+      const response = message.type === 'getSocialSignIn' ? replies.shift()
+        : message.type === 'actOnSocialSignIn' ? actionReplies.shift() : { type: 'socialSignIn', enabled: true };
+      if (typeof response === 'function') response(callback);
+      else callback(response);
     },
-    t: (key, [name]) => `${key}:${name}`,
+    t: (key, [name] = []) => name ? `${key}:${name}` : key,
     now: () => 1_800_000_000_000,
-    setTimeout: () => 0,
+    setTimeout: (fn, ms) => retries.push({ fn, ms }),
     requestAnimationFrame: (fn) => (queueFrames ? frames.push(fn) : fn()),
     contextAlive: () => context.alive,
     ResizeObserver: class {
@@ -73,7 +85,7 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
     },
   };
   return {
-    env, button, rendered, sent, replies, frames, observers, context, doc, win, changed,
+    env, button, buttons, rendered, sent, replies, actionReplies, frames, retries, observers, context, doc, win, changed,
     moveTo: (next) => { rect = next; },
     flushFrames: () => frames.splice(0).forEach((fn) => fn()),
     click: () => doc.dispatch('click', { isTrusted: true, target: button }),
@@ -221,4 +233,294 @@ test('stop is idempotent and leaves nothing behind', () => {
   page.stop();
   assert.equal(w.rendered.length, 0);
   assert.equal(w.doc.listeners.length + w.win.listeners.length + w.changed.fns.length, 0);
+});
+
+const google = { ...remembered, provider: 'google' };
+const observedX = { host: 'shop.example', provider: 'x', firstSeen: 1000, lastSeen: 2000 };
+const xMethod = { ...remembered, provider: 'x' };
+
+function worldWithSocialButtons() {
+  const w = world({ stored: true });
+  const googleButton = { ...w.button, textContent: 'Continue with Google' };
+  const xButton = {
+    ...w.button, textContent: 'Continue with X',
+    getBoundingClientRect: () => ({ left: 70, top: 140, width: 180, height: 44 }),
+  };
+  w.buttons.push(googleButton, xButton);
+  return { ...w, googleButton, xButton };
+}
+
+function ringParts(w) {
+  assert.equal(w.rendered.length, 1);
+  const host = w.rendered[0];
+  assert.equal(host.shadowMode, 'closed');
+  const [ring, badge] = host.shadow.children;
+  return { host, ring, badge, controls: badge.children.filter((child) => child.tagName === 'button') };
+}
+
+function activate(control, isTrusted = true) {
+  let stopped = false;
+  control.dispatch('click', { isTrusted, stopPropagation: () => { stopped = true; } });
+  assert.equal(stopped, true, 'activation is stopped at the control');
+}
+
+for (const reply of [xMethod, { type: 'queued' }]) {
+  test(`trusted Remember changes the dashed X ring to solid after ${reply.type}`, () => {
+    const w = worldWithSocialButtons();
+    w.replies.push({ ...google, unconfirmed: observedX });
+    const page = social.startPage(w.env);
+    const { host, ring, badge, controls } = ringParts(w);
+    assert.equal(page.snapshot().ringed, w.xButton);
+    assert.match(ring.style.cssText, /border:2px dashed /);
+    assert.match(host.style.cssText, /pointer-events:none/);
+    assert.doesNotMatch(ring.style.cssText + badge.style.cssText, /pointer-events:auto/);
+    assert.match(badge.textContent, /socialSignInRememberQuestion:X/);
+    assert.deepEqual(controls.map((button) => button.textContent), ['✓', '✗']);
+    assert.deepEqual(controls.map((button) => button.attributes['aria-label']),
+      ['socialSignInRemember', 'socialSignInDismiss']);
+    for (const control of controls) assert.match(control.style.cssText, /pointer-events:auto/);
+
+    activate(controls[0], false);
+    activate(controls[1], false);
+    assert.deepEqual(w.types(), ['getSocialSignIn']);
+    let respond;
+    w.actionReplies.push((callback) => { respond = callback; });
+    activate(controls[0]);
+    assert.deepEqual(w.sent.at(-1), {
+      type: 'actOnSocialSignIn', action: 'confirm', pageUrl: w.env.location.href, observation: observedX,
+    });
+    assert.match(ringParts(w).ring.style.cssText, /border:2px dashed /);
+    respond(reply);
+    assert.equal(page.snapshot().ringed, w.xButton);
+    assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+    assert.equal(ringParts(w).controls.length, 0);
+  });
+}
+
+for (const [description, reply] of [
+  ['a success for a different provider', google],
+]) {
+  test(`trusted Remember can be retried after ${description}`, () => {
+    const w = worldWithSocialButtons();
+    w.replies.push({ ...google, unconfirmed: observedX });
+    w.actionReplies.push(reply, xMethod);
+    const page = social.startPage(w.env);
+    const request = {
+      type: 'actOnSocialSignIn', action: 'confirm', pageUrl: w.env.location.href, observation: observedX,
+    };
+
+    activate(ringParts(w).controls[0]);
+    assert.deepEqual(w.sent.slice(1), [request]);
+    const { ring, controls } = ringParts(w);
+    assert.equal(page.snapshot().ringed, w.xButton);
+    assert.match(ring.style.cssText, /border:2px dashed /);
+    assert.deepEqual(controls.map((button) => button.textContent), ['✓', '✗']);
+
+    activate(controls[0]);
+    assert.deepEqual(w.sent.slice(1), [request, request]);
+    assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+  });
+}
+
+test('Dismiss restores the confirmed method or removes the only ring', () => {
+  for (const confirmed of [google, { type: 'socialSignIn', enabled: true }]) {
+    const w = worldWithSocialButtons();
+    w.replies.push({ ...confirmed, unconfirmed: observedX });
+    w.actionReplies.push(confirmed);
+    const page = social.startPage(w.env);
+    activate(ringParts(w).controls[1]);
+    assert.deepEqual(w.sent.at(-1), {
+      type: 'actOnSocialSignIn', action: 'dismiss', pageUrl: w.env.location.href, observation: observedX,
+    });
+    if (confirmed.provider) {
+      assert.equal(page.snapshot().ringed, w.googleButton);
+      assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+    } else {
+      assert.equal(w.rendered.length, 0);
+    }
+  }
+});
+
+test('locked lookups draw nothing and a missing X target waits for a retry', () => {
+  const locked = worldWithSocialButtons();
+  locked.replies.push({ type: 'locked' });
+  social.startPage(locked.env);
+  assert.equal(locked.rendered.length, 0);
+
+  const w = worldWithSocialButtons();
+  w.buttons.pop();
+  w.replies.push({ ...google, unconfirmed: observedX });
+  const page = social.startPage(w.env);
+  assert.equal(w.rendered.length, 0, 'Google does not take the place of the missing X button');
+  const retry = w.retries.shift();
+  assert.equal(retry.ms, 1000);
+  w.buttons.push(w.xButton);
+  retry.fn();
+  assert.equal(page.snapshot().ringed, w.xButton);
+  assert.equal(ringParts(w).host.style.left, '66px');
+});
+
+test('disabling fences delayed action, lookup and retry callbacks', () => {
+  const w = worldWithSocialButtons();
+  w.replies.push({ ...google, unconfirmed: observedX });
+  social.startPage(w.env);
+  let respond;
+  w.actionReplies.push((callback) => { respond = callback; });
+  const [remember] = ringParts(w).controls;
+  activate(remember);
+  w.setting(false);
+  respond(xMethod);
+  activate(remember);
+  assert.equal(w.rendered.length, 0);
+  assert.deepEqual(w.types(), ['getSocialSignIn', 'actOnSocialSignIn']);
+
+  let finishLookup;
+  w.replies.push((callback) => { finishLookup = callback; });
+  w.setting(true);
+  w.setting(false);
+  finishLookup({ ...google, unconfirmed: observedX });
+  assert.equal(w.rendered.length, 0);
+
+  w.buttons.pop();
+  w.replies.push({ ...google, unconfirmed: observedX });
+  w.setting(true);
+  const retry = w.retries.shift();
+  assert.ok(retry);
+  w.setting(false);
+  w.buttons.push(w.xButton);
+  retry.fn();
+  assert.equal(w.rendered.length, 0);
+});
+
+test('Dismiss restores the last confirmed ring when the app becomes unavailable', () => {
+  for (const reply of [
+    { type: 'locked' },
+    { type: 'pairingRequired' },
+    { type: 'error', code: 'connection_unavailable', message: 'connection_unavailable' },
+  ]) {
+    const w = worldWithSocialButtons();
+    w.replies.push({ ...google, unconfirmed: observedX });
+    w.actionReplies.push(reply);
+    const page = social.startPage(w.env);
+    activate(ringParts(w).controls[1]);
+    assert.equal(page.snapshot().ringed, w.googleButton);
+    assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+  }
+});
+
+for (const [description, reply] of [
+  ['an invalid_request error', { type: 'error', message: 'invalid_request' }],
+  ['an empty reply', undefined],
+]) {
+  for (const action of [0, 1]) {
+    test(`${action ? 'Dismiss' : 'Remember'} after ${description} stops offering the stale observation`, () => {
+      const w = worldWithSocialButtons();
+      w.replies.push({ ...google, unconfirmed: observedX });
+      w.actionReplies.push(reply);
+      w.replies.push(google);
+      const page = social.startPage(w.env);
+      activate(ringParts(w).controls[action]);
+      assert.deepEqual(w.types(), ['getSocialSignIn', 'actOnSocialSignIn', 'getSocialSignIn'], 'a fresh view is requested');
+      assert.equal(page.snapshot().ringed, w.googleButton);
+      assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+      assert.equal(ringParts(w).controls.length, 0);
+    });
+  }
+}
+
+for (const [description, reply] of [
+  ['an invalid_request error', { type: 'error', message: 'invalid_request' }],
+  ['an empty reply', undefined],
+]) {
+  for (const [outcome, recovery, expected] of [
+    ['an empty recovery keeps searching for the late confirmed button', undefined, 'googleButton'],
+    ['a usable recovery replaces the confirmed search', remembered, 'button'],
+  ]) {
+    test(`after ${description}, ${outcome}`, () => {
+      const w = world({ stored: true });
+      const googleButton = { ...w.button, textContent: 'Continue with Google' };
+      const xButton = {
+        ...w.button, textContent: 'Continue with X',
+        getBoundingClientRect: () => ({ left: 70, top: 140, width: 180, height: 44 }),
+      };
+      w.buttons.push(xButton);
+      let respondAction;
+      let respondLookup;
+      w.replies.push({ ...google, unconfirmed: observedX }, (callback) => { respondLookup = callback; });
+      w.actionReplies.push((callback) => { respondAction = callback; });
+      const page = social.startPage(w.env);
+      assert.equal(page.snapshot().ringed, xButton);
+      activate(ringParts(w).controls[0]);
+      respondAction(reply);
+      assert.deepEqual(w.types(), ['getSocialSignIn', 'actOnSocialSignIn', 'getSocialSignIn']);
+      assert.equal(w.rendered.length, 0, 'the confirmed Google button is not mounted yet');
+      respondLookup(recovery);
+      w.buttons.push(googleButton);
+      w.retries.splice(0).forEach(({ fn }) => fn());
+      const target = expected === 'googleButton' ? googleButton : w.button;
+      assert.equal(page.snapshot().ringed, target);
+      assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+      assert.equal(ringParts(w).controls.length, 0);
+    });
+  }
+}
+
+test('a refused Remember is offered again when the fresh view still has the observation', () => {
+  const w = worldWithSocialButtons();
+  w.replies.push({ ...google, unconfirmed: observedX }, { ...google, unconfirmed: observedX });
+  w.actionReplies.push({ type: 'error', message: 'invalid_request' }, xMethod);
+  const page = social.startPage(w.env);
+  activate(ringParts(w).controls[0]);
+  assert.equal(page.snapshot().ringed, w.xButton);
+  assert.match(ringParts(w).ring.style.cssText, /border:2px dashed /);
+  activate(ringParts(w).controls[0]);
+  assert.deepEqual(w.types(), ['getSocialSignIn', 'actOnSocialSignIn', 'getSocialSignIn', 'actOnSocialSignIn']);
+  assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+});
+
+test('a replaced button is found again and an in-flight action still lands', () => {
+  const w = worldWithSocialButtons();
+  w.replies.push({ ...google, unconfirmed: observedX });
+  const page = social.startPage(w.env);
+  let respond;
+  w.actionReplies.push((callback) => { respond = callback; });
+  activate(ringParts(w).controls[0]);
+
+  // The page swaps the X button for a new node: nothing to ring until the search finds it.
+  const replacement = { ...w.xButton, isConnected: true };
+  w.xButton.isConnected = false;
+  w.buttons.splice(w.buttons.indexOf(w.xButton), 1);
+  w.observers.at(-1).fire();
+  assert.equal(w.rendered.length, 0);
+  const retry = w.retries.shift();
+  assert.equal(retry.ms, 1000);
+  w.buttons.push(replacement);
+  retry.fn();
+  assert.equal(page.snapshot().ringed, replacement);
+  assert.match(ringParts(w).ring.style.cssText, /border:2px dashed /);
+
+  respond(xMethod);
+  assert.equal(page.snapshot().ringed, replacement);
+  assert.match(ringParts(w).ring.style.cssText, /border:2px solid /);
+
+  // A replacement already in place is ringed in the same placement.
+  const again = { ...replacement };
+  replacement.isConnected = false;
+  w.buttons.splice(w.buttons.indexOf(replacement), 1, again);
+  w.observers.at(-1).fire();
+  assert.equal(page.snapshot().ringed, again);
+});
+
+test('the badge goes below the ring when there is no room above it', () => {
+  const w = world({ stored: true, queueFrames: true });
+  w.replies.push(remembered);
+  social.startPage(w.env);
+  const badge = w.rendered[0].shadow.children[1];
+  assert.equal(badge.style.top, '100%', 'a button near the top of the viewport');
+  assert.equal(badge.style.bottom, 'auto');
+  w.moveTo({ left: 10, top: 200, width: 100, height: 40 });
+  w.observers[0].fire();
+  w.flushFrames();
+  assert.equal(badge.style.bottom, '100%');
+  assert.equal(badge.style.top, 'auto');
 });

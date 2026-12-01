@@ -37,7 +37,7 @@ var mypassAutofillSettings = (function () {
     };
   }
 
-  // Rows with no type are logins: getCredentials does not send entryType.
+  // Treat untyped credential summaries as logins. Popup site summaries can include entryType.
   // Notes are never a field suggestion.
   function suggestionKind(entry) {
     var type = entry && entry.entryType;

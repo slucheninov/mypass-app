@@ -6,7 +6,7 @@ import { formatDate } from "../lib/i18n/format";
 import { setLanguage, t } from "../lib/i18n/index.svelte";
 import { navigation } from "../lib/stores/navigation.svelte";
 import { backendWith, openEdit, user } from "../test/editorHelpers";
-import type { EntrySpec } from "../test/fixtures";
+import { BIN_GROUP_ID, makeEntry, type EntrySpec } from "../test/fixtures";
 import { calls, renderMainApp } from "../test/mainApp";
 import { renderSettingsApp } from "../test/settingsApp";
 
@@ -35,7 +35,65 @@ async function openDetail(spec: EntrySpec) {
 
 const pane = () => screen.getByRole("region", { name: t("Details") });
 
+describe("Sign-in methods category", () => {
+  it("lists_and_counts_only_live_logins_with_a_recognised_provider", async () => {
+    const manual = makeEntry({ id: "e-manual", title: "Manual login", modified: 2, signIn: { provider: "github" } });
+    const plain = makeEntry({ id: "e-plain", title: "Plain login", modified: 3 });
+    // Bin and generator-history exclusion is covered by the Rust test category_sign_in_counts_only_live_logins_with_recognised_methods; entry revisions never reach the list.
+    const fake = backendWith();
+    fake.state.entries = [
+      makeEntry({ ...SIGN_IN_ONLY, title: "Alias login", signIn: { provider: "x", lastUsed: LAST_USED } }),
+      manual,
+      plain,
+      makeEntry({ id: "e-card", title: "Card", modified: 4, entryType: "card", signIn: { provider: "apple" } }),
+      makeEntry({ id: "e-deleted", title: "Deleted login", modified: 5, groupId: BIN_GROUP_ID, inRecycleBin: true, signIn: { provider: "facebook" } }),
+    ];
+    await renderMainApp(fake);
+    await user().click(await screen.findByRole("treeitem", { name: "Sign-in methods 2" }));
+    expect(navigation.scope).toEqual({ kind: "category", category: "signIn" });
+    await waitFor(() => {
+      const list = within(screen.getByRole("listbox"));
+      const titles = list.getAllByRole("option").map((row) => row.querySelector('[data-part="title"]')?.textContent);
+      expect(titles.sort()).toEqual(["Alias login", "Manual login"]);
+    });
+  });
+
+  it("shows_the_category_empty_state_when_no_logins_have_a_method", async () => {
+    const fake = backendWith();
+    fake.state.entries = [];
+    await renderMainApp(fake);
+    await user().click(await screen.findByRole("treeitem", { name: "Sign-in methods 0" }));
+    expect(await screen.findByText("No sign-in methods")).toBeTruthy();
+    expect(within(screen.getByTestId("detail-empty")).getByText("Sign-in methods")).toBeTruthy();
+  });
+});
+
 describe("sign-in method", () => {
+  it("x_renders_in_the_sign_in_badge_detail_and_editor", async () => {
+    const fake = backendWith([
+      { ...SIGN_IN_ONLY, signIn: { provider: "x" } },
+      { id: "e-other", title: "Other login", username: "me", modified: 1 },
+    ]);
+    await renderMainApp(fake);
+    const list = within(await screen.findByRole("listbox"));
+    const xLogin = await list.findByRole("option", { name: /shop\.example/ });
+    expect(within(xLogin).getByText("Sign in with X", { selector: '[data-testid="sign-in-badge"]' })).toBeTruthy();
+
+    const actions = user();
+    await actions.click(xLogin);
+    const row = await within(pane()).findByRole("group", { name: "Sign-in method" });
+    expect(within(row).getByText("X", { ignore: '[aria-hidden="true"]' })).toBeTruthy();
+
+    await actions.click(list.getByRole("option", { name: /Other login/ }));
+    await within(pane()).findByRole("heading", { name: "Other login" });
+    await actions.click(within(pane()).getByRole("button", { name: "Edit" }));
+    const select = await screen.findByRole("combobox", { name: "Sign-in method" });
+    await actions.selectOptions(select, within(select).getByRole("option", { name: "X" }));
+    await actions.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls(fake, "entrySave")).toHaveLength(1));
+    expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "x" });
+  });
+
   it("detail_shows_the_provider_and_the_last_use", async () => {
     await openDetail(SIGN_IN_ONLY);
     const row = within(pane()).getByRole("group", { name: "Sign-in method" });
@@ -94,11 +152,12 @@ describe("sign-in method", () => {
       "Apple",
       "Microsoft",
       "GitHub",
+      "X",
     ]);
-    await user().selectOptions(select, "apple");
+    await user().selectOptions(select, "x");
     await user().click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "entrySave")).toHaveLength(1));
-    expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "apple" });
+    expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "x" });
   });
 
   it("editor_none_clears_the_method", async () => {
@@ -128,7 +187,6 @@ describe("Remember social sign-in setting", () => {
   it("browser_pane_toggle_sends_the_patch_and_follows_the_setting", async () => {
     const { fake } = await renderSettingsApp({}, { pane: "Browser" });
     expect(toggle().getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText(/the browser extension remembers which one and highlights it next time/)).toBeTruthy();
     await user().click(toggle());
     expect(calls(fake, "settingsUpdate").map((c) => c.args.patch)).toEqual([{ rememberSocialSignIn: false }]);
     await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));

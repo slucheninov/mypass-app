@@ -607,6 +607,17 @@ if (typeof document !== 'undefined') {
   const listHeaderEl = document.getElementById('list-header');
   listHeaderEl.textContent = LIST_HEADER_TEXT;
   const listEl = document.getElementById('list');
+  const socialRow = document.getElementById('site-social-sign-in');
+  const socialMark = document.getElementById('site-social-sign-in-mark');
+  const socialText = document.getElementById('site-social-sign-in-text');
+  const socialPicker = document.getElementById('site-social-sign-in-picker');
+  const socialChoices = document.getElementById('site-social-sign-in-choices');
+  const socialActions = document.getElementById('site-social-sign-in-actions');
+  const socialError = document.getElementById('site-social-sign-in-error');
+  const rememberSignIn = document.getElementById('social-sign-in-remember');
+  const dismissSignIn = document.getElementById('social-sign-in-dismiss');
+  const neverAskSignIn = document.getElementById('social-sign-in-never');
+  const clearSignInExceptions = document.getElementById('clear-social-sign-in-never-ask');
   const identifierOfferEl = document.getElementById('identifier-offer');
   const identifierOfferTextEl = document.getElementById('identifier-offer-text');
   const identifierOfferActionsEl = document.getElementById('identifier-offer-actions');
@@ -689,6 +700,8 @@ if (typeof document !== 'undefined') {
   let listOwnedByTotpPicker = false;
   let selectedCategory = 'favorites';
   let browseRequestId = 0;
+  // A confirmed sign-in header kept on screen while the same site list reloads after Remember.
+  let keptSocialSignIn = null;
 
   // Status and site lookup arrive independently. Recompute from current context
   // at either callback, including when switching into search or global browsing.
@@ -783,7 +796,9 @@ if (typeof document !== 'undefined') {
   }
 
   const addEntryDropdown = dropdownMenu(addEntryBtn, addEntryMenu, () => addEntryItems);
-  const moreDropdown = dropdownMenu(moreMenuBtn, moreMenu, () => [openAppMenuBtn, passwordGeneratorMenuBtn, lockVaultBtn, helpMenuBtn]);
+  const moreDropdown = dropdownMenu(moreMenuBtn, moreMenu, () => [
+    openAppMenuBtn, passwordGeneratorMenuBtn, lockVaultBtn, clearSignInExceptions, helpMenuBtn
+  ]);
 
   function closeHelp(returnFocus) {
     if (helpPopover.hidden) return;
@@ -815,8 +830,7 @@ if (typeof document !== 'undefined') {
     }
     document.getElementById('passkey-diagnostics').hidden = PASSKEY_PANELS.includes(name) || name === 'prompt';
     document.getElementById('site-passkey-hint').hidden = true;
-    const socialRow = document.getElementById('site-social-sign-in');
-    if (socialRow) socialRow.hidden = true;
+    hideSocialSignIn();
     const browse = name === 'credential-list' || name === 'empty';
     browserChrome.hidden = !browse;
     vaultSearch.hidden = !browse;
@@ -1114,6 +1128,9 @@ if (typeof document !== 'undefined') {
       }
 
       item.appendChild(textCol);
+      const mark = providerMark(credential.signInProvider);
+      if (mark) item.appendChild(mark);
+
       const identity = credential.entryType === 'Address' || credential.entryType === 'Person';
       if (identity) {
         item.tabIndex = 0;
@@ -1318,6 +1335,10 @@ if (typeof document !== 'undefined') {
 
   presentLockedPanel = function (mode = 'locked', options = {}) {
     if (mode === lockedMode || !showPanel('locked')) return;
+    // A list or sign-in reply still in flight predates the lock and must not reopen the list.
+    browseRequestId += 1;
+    keptSocialSignIn = null;
+    hideSocialSignIn();
     clearUnlockPanel();
     lockedMode = mode;
     const model = lockedPanelModel(mode, options);
@@ -1536,6 +1557,8 @@ if (typeof document !== 'undefined') {
   };
 
   function handleCredentialsResponse(response, url) {
+    const kept = keptSocialSignIn;
+    keptSocialSignIn = null;
     if (pendingPasskeyOwnsPopup || promptOwnsPopup) return;
     const kind = bridgeStatus.classifyGetCredentialsResponse(response);
     matchedSiteCredentials = kind === 'credentialList' && popupContext.kind === 'site'
@@ -1568,6 +1591,7 @@ if (typeof document !== 'undefined') {
         listEl.innerHTML = '';
         showPanel('empty');
         hideIdentifierOffer();
+        if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
         return;
       }
       showPanel('credential-list');
@@ -1576,7 +1600,7 @@ if (typeof document !== 'undefined') {
       renderCredentials(credentials, url, browsing ? { openSavedUrl: true, passkeyOnly } : { identifierOffer: identifierOffer });
       if (identifierOffer) paintIdentifierOffer(identifierOffer);
       else hideIdentifierOffer();
-      if (!browsing) paintSocialSignIn(popupContext.url, browseRequestId);
+      if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
       const hint = document.getElementById('site-passkey-hint');
       if (hint) {
         hint.hidden = !passkeyOnly && (browsing || !credentials.some((entry) => entry.hasPasskey));
@@ -1586,25 +1610,126 @@ if (typeof document !== 'undefined') {
     }
   }
 
-  // "Signed in with Google last time" above the site's logins, when the app remembers a social
-  // sign-in for this site and the "Remember social sign-in" setting is on.
-  function paintSocialSignIn(url, requestId) {
-    const row = document.getElementById('site-social-sign-in');
-    if (!row || !popupSocialSignIn.isHttpsUrl(url)) return;
-    chrome.runtime.sendMessage({ type: 'getSocialSignIn', url }, (response) => {
-      void chrome.runtime.lastError;
-      if (requestId !== browseRequestId || popupContext.kind !== 'site') return;
-      if (!response || response.type !== 'socialSignIn' || response.enabled === false
-        || !popupSocialSignIn.isProvider(response.provider)) return;
-      const name = popupSocialSignIn.PROVIDER_NAMES[response.provider];
-      const mark = document.getElementById('site-social-sign-in-mark');
-      if (mark) {
-        mark.dataset.provider = response.provider;
-        mark.textContent = name.charAt(0);
-      }
-      document.getElementById('site-social-sign-in-text').textContent = i18n.t('socialSignInPopupRow', [name]);
-      row.hidden = false;
+  function providerMark(provider) {
+    if (!popupSocialSignIn.isProvider(provider)) return null;
+    return popupSocialSignIn.buildProviderMark(document, provider,
+      i18n.t('socialSignInProviderMark', popupSocialSignIn.PROVIDER_NAMES[provider]));
+  }
+
+  function hideSocialSignIn() {
+    socialRow.hidden = true;
+    socialPicker.hidden = true;
+    socialChoices.textContent = '';
+    socialActions.hidden = true;
+    socialError.hidden = true;
+    for (const button of [rememberSignIn, dismissSignIn, neverAskSignIn]) button.onclick = null;
+  }
+
+  function paintSocialSignIn(url, credentials, kept = null) {
+    const host = popupSocialSignIn.httpsHost(url);
+    if (!host) return;
+    const requestId = browseRequestId;
+    const stillOnSite = () => requestId === browseRequestId && popupContext.kind === 'site'
+      && popupContext.url === url && !pendingPasskeyOwnsPopup && !promptOwnsPopup
+      && (!emptyPanel.hidden || (!listPanel.hidden && !listOwnedByTotpPicker));
+
+    function render(response) {
+      hideSocialSignIn();
+      if (response?.type !== 'socialSignIn' || response.enabled !== true) return;
+      const pending = response.unconfirmed;
+      const observation = pending?.host === host && popupSocialSignIn.isProvider(pending.provider) ? pending : null;
+      const provider = observation?.provider ?? response.provider;
+      const mark = providerMark(provider);
+      if (!mark) return;
+      socialMark.textContent = '';
+      socialMark.appendChild(mark);
+      socialText.textContent = i18n.t('socialSignInPopupRow', popupSocialSignIn.PROVIDER_NAMES[provider]);
+      socialRow.hidden = false;
+      if (observation) showSocialSignInActions(observation, response, render, stillOnSite, url, credentials);
+    }
+
+    // Repaint the header kept across a reload at once; the lookup below then refreshes it.
+    if (kept?.url === url && stillOnSite()) render(kept.response);
+    void sendPopupMessage({ type: 'getSocialSignIn', url }).then((response) => {
+      if (stillOnSite()) render(response);
     });
+  }
+
+  function showSocialSignInActions(observation, fallback, render, stillOnSite, url, credentials) {
+    const buttons = [rememberSignIn, dismissSignIn, neverAskSignIn];
+    const logins = credentials.filter((entry) => entry.entryType === 'Login');
+    const choices = [];
+    let submitting = false;
+    socialActions.hidden = false;
+    socialPicker.disabled = false;
+    for (const button of buttons) button.disabled = false;
+
+    async function submit(action, entryId) {
+      submitting = true;
+      for (const button of buttons) button.disabled = true;
+      socialPicker.disabled = true;
+      socialError.hidden = true;
+      const message = { type: 'actOnSocialSignIn', pageUrl: url, observation, action };
+      if (entryId !== undefined) message.entryId = entryId;
+      const response = await sendPopupMessage(message);
+      // The next repaint re-enables the controls when the popup context changes.
+      if (!stillOnSite() || socialRow.hidden) return;
+      submitting = false;
+      for (const button of buttons) button.disabled = false;
+      socialPicker.disabled = false;
+
+      if (response?.type === 'queued') {
+        presentLockedPanel();
+      } else if (response?.type === 'ok' && action !== 'confirm') {
+        const { unconfirmed, ...confirmed } = fallback;
+        render(confirmed);
+      } else if (response?.type === 'socialSignIn' && response.enabled === false) {
+        render(response);
+      } else if (response?.type === 'socialSignIn' && action === 'confirm'
+        && response.provider === observation.provider && response.host === observation.host) {
+        render(response);
+        // Reload the list so the credential rows show the saved provider mark too, keeping the
+        // confirmed header visible until the refreshed lookup replaces it.
+        const { unconfirmed, ...saved } = response;
+        keptSocialSignIn = { url, response: saved };
+        reloadCurrentContext();
+      } else {
+        socialError.textContent = i18n.t('socialSignInActionFailed');
+        socialError.hidden = false;
+      }
+    }
+
+    function showPicker() {
+      for (const login of logins) {
+        const label = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'social-sign-in-login';
+        const title = document.createElement('span');
+        title.textContent = login.username ? login.title + ' (' + login.username + ')' : login.title;
+        label.appendChild(radio);
+        label.appendChild(title);
+        socialChoices.appendChild(label);
+        choices.push({ radio, entryId: login.id });
+        radio.addEventListener('change', () => { rememberSignIn.disabled = !radio.checked; });
+      }
+      socialPicker.hidden = false;
+      rememberSignIn.disabled = true;
+      choices[0].radio.focus();
+    }
+
+    const canAct = (event) => event.isTrusted && !submitting && !socialRow.hidden && stillOnSite();
+    rememberSignIn.onclick = (event) => {
+      if (!canAct(event)) return;
+      if (logins.length <= 1) void submit('confirm');
+      else if (socialPicker.hidden) showPicker();
+      else {
+        const chosen = choices.find(({ radio }) => radio.checked);
+        if (chosen) void submit('confirm', chosen.entryId);
+      }
+    };
+    dismissSignIn.onclick = (event) => { if (canAct(event)) void submit('dismiss'); };
+    neverAskSignIn.onclick = (event) => { if (canAct(event)) void submit('never'); };
   }
 
   function emptyTitleForContext() {
@@ -1623,6 +1748,11 @@ if (typeof document !== 'undefined') {
 
   function sendBrowse(message, url) {
     const requestId = ++browseRequestId;
+    const keepSocial = message.type === 'getCredentials' && keptSocialSignIn?.url === url;
+    if (!keepSocial) {
+      keptSocialSignIn = null;
+      hideSocialSignIn();
+    }
     matchedSiteCredentials = [];
     renderPasskeyProxyStatus();
     chrome.runtime.sendMessage(message, (response) => {
@@ -1643,6 +1773,8 @@ if (typeof document !== 'undefined') {
     if (category === 'addresses') {
       // People first, then the addresses no person links (background identityList).
       const requestId = ++browseRequestId;
+      keptSocialSignIn = null;
+      hideSocialSignIn();
       matchedSiteCredentials = [];
       renderPasskeyProxyStatus();
       chrome.runtime.sendMessage({ type: 'getIdentityList' }, (response) => {
@@ -1786,7 +1918,7 @@ if (typeof document !== 'undefined') {
         presentLockedPanel('notRunning');
         return;
       }
-      showMenuError(response?.type === 'pairingRequired' ? i18n.t('connectBrowserFirst') : i18n.t('openAppFailed'));
+      showMenuFeedback(response?.type === 'pairingRequired' ? i18n.t('connectBrowserFirst') : i18n.t('openAppFailed'));
     });
   }
 
@@ -1799,6 +1931,10 @@ if (typeof document !== 'undefined') {
   }
 
   renderTotpPicker = function (credentials, url, otpauthOrSecret) {
+    // The picker owns the list now: a pending browse reply (e.g. the reload after Remember)
+    // must not replace it with ordinary login rows, and its kept header is dropped.
+    browseRequestId += 1;
+    keptSocialSignIn = null;
     listOwnedByTotpPicker = true;
     hideIdentifierOffer();
     showPanel('credential-list');
@@ -1859,7 +1995,11 @@ if (typeof document !== 'undefined') {
       return;
     }
     addTotpErrorEl.hidden = true;
+    // A search, category change or other browse started before this reply owns the list:
+    // a late reply then must not open the picker over it.
+    const requestId = browseRequestId;
     chrome.runtime.sendMessage({ type: 'getCredentials', url: activeTabUrl }, (response) => {
+      if (requestId !== browseRequestId) return;
       // Same trust model as the password-save flow: never fire a save/picker proposal
       // unless the vault is actually unlocked and paired. A locked/pairingRequired/error
       // response must surface a status here, not silently fall through to a blind
@@ -2297,7 +2437,8 @@ if (typeof document !== 'undefined') {
     if (!inside) closeHeaderMenus();
   });
 
-  function showMenuError(text) {
+  function showMenuFeedback(text, success = false) {
+    lockErrorEl.setAttribute('data-success', String(success));
     lockErrorEl.textContent = text;
     lockErrorEl.hidden = false;
   }
@@ -2310,10 +2451,22 @@ if (typeof document !== 'undefined') {
         window.close?.();
         return;
       }
-      showMenuError(response?.type === 'pairingRequired' ? i18n.t('connectBrowserFirst') : i18n.t('openAppFailed'));
+      showMenuFeedback(response?.type === 'pairingRequired' ? i18n.t('connectBrowserFirst') : i18n.t('openAppFailed'));
     });
   });
   passwordGeneratorMenuBtn.addEventListener('click', openGenerator);
+  clearSignInExceptions.addEventListener('click', async (event) => {
+    if (!event.isTrusted || browserChrome.hidden || clearSignInExceptions.disabled) return;
+    moreDropdown.close(true);
+    lockErrorEl.hidden = true;
+    clearSignInExceptions.disabled = true;
+    const requestId = browseRequestId;
+    const response = await sendPopupMessage({ type: 'clearSocialSignInNeverAsk' });
+    clearSignInExceptions.disabled = false;
+    if (requestId !== browseRequestId || browserChrome.hidden) return;
+    const success = response?.type === 'ok';
+    showMenuFeedback(i18n.t(success ? 'socialSignInExceptionsCleared' : 'socialSignInExceptionsClearFailed'), success);
+  });
   helpMenuBtn.addEventListener('click', () => {
     closeHeaderMenus();
     helpPopover.hidden = false;
@@ -2337,7 +2490,7 @@ if (typeof document !== 'undefined') {
         presentExplicitLock();
         return;
       }
-      showMenuError(result?.type === 'pairingRequired'
+      showMenuFeedback(result?.type === 'pairingRequired'
         ? i18n.t('connectBrowserFirst')
         : i18n.t('lockFailed'));
       moreMenuBtn.focus?.();

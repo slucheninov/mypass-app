@@ -97,11 +97,30 @@ test('the + menu holds only creation items: New login, card, note, address, file
   assert.doesNotMatch(markup, /lock-vault-btn|help|lockMyPass/);
 });
 
-test('the more menu lists Open MyPass, Password generator, a separator, Lock MyPass and Help', () => {
+test('Clear sign-in prompt exceptions is reachable from More and reports completion', async () => {
+  const h = openPopup({ reply(message) {
+    if (message.type === 'getCredentials') return { type: 'credentialList', credentials: [] };
+    if (message.type === 'clearSocialSignInNeverAsk') return { type: 'ok' };
+    return {};
+  } });
+  assert.match(block('more-menu'), /id="clear-social-sign-in-never-ask"[^>]*role="menuitem"[^>]*tabindex="-1"[\s\S]*data-i18n="clearSocialSignInNeverAsk"/);
+  press(h, 'more-menu-btn', 'ArrowUp');
+  press(h, 'more-menu', 'ArrowUp', h.el('help-menu-btn'));
+  assert.equal(h.focused(), 'clear-social-sign-in-never-ask');
+  for (const listener of h.el(h.focused()).events.click) listener({ isTrusted: true });
+  await h.advance(0);
+  assert.equal(h.el('more-menu').hidden, true);
+  assert.equal(h.focused(), 'more-menu-btn');
+  assert.equal(h.sent.filter((message) => message.type === 'clearSocialSignInNeverAsk').length, 1);
+  assert.equal(h.el('lock-vault-error').hidden, false);
+  assert.equal(h.el('lock-vault-error').textContent, 'Sign-in prompt exceptions cleared.');
+});
+
+test('the more menu lists Open MyPass, Password generator, a separator, Lock MyPass, the exceptions reset and Help', () => {
   const markup = block('more-menu');
   assert.match(markup, /id="open-app-menu-btn"[\s\S]*data-i18n="openMyPass"[\s\S]*id="password-generator-menu-btn"[^>]*role="menuitem"[^>]*tabindex="-1"[\s\S]*data-i18n="passwordGenerator"[\s\S]*<hr class="mp-menu-separator">[\s\S]*id="lock-vault-btn"[\s\S]*data-i18n="lockMyPass"[\s\S]*id="help-menu-btn"[\s\S]*data-i18n="help"/);
-  assert.equal((markup.match(/role="menuitem"/g) || []).length, 4);
-  assert.equal((markup.match(/tabindex="-1"/g) || []).length, 4);
+  assert.equal((markup.match(/role="menuitem"/g) || []).length, 5);
+  assert.equal((markup.match(/tabindex="-1"/g) || []).length, 5);
 });
 
 test('opening a menu focuses its first row; arrows wrap, Home/End jump', () => {
@@ -115,6 +134,8 @@ test('opening a menu focuses its first row; arrows wrap, Home/End jump', () => {
   press(h, 'more-menu', 'ArrowDown', h.el('password-generator-menu-btn'));
   assert.equal(h.focused(), 'lock-vault-btn');
   press(h, 'more-menu', 'ArrowDown', h.el('lock-vault-btn'));
+  assert.equal(h.focused(), 'clear-social-sign-in-never-ask');
+  press(h, 'more-menu', 'ArrowDown', h.el('clear-social-sign-in-never-ask'));
   assert.equal(h.focused(), 'help-menu-btn');
   press(h, 'more-menu', 'ArrowDown', h.el('help-menu-btn'));
   assert.equal(h.focused(), 'open-app-menu-btn', 'ArrowDown wraps to the top');

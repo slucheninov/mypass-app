@@ -11,6 +11,7 @@ use mypass_kdbx::Entry;
 use mypass_session::fields::EntryFields;
 use mypass_session::queries::{address_of, person_of};
 use mypass_session::session::SessionError;
+use mypass_session::sign_in::{sign_in_host, sign_in_of};
 use uuid::Uuid;
 
 use crate::pairing::PairingError;
@@ -51,7 +52,8 @@ fn identifiers(entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-/// A site-match row: never carries a password, a TOTP secret or a URL.
+/// An unscoped row for passkey choosers and as the base of credential summaries.
+/// It carries no password, TOTP secret, URL or sign-in provider.
 #[must_use]
 pub fn summary(entry: &Entry) -> ExtensionCredentialSummary {
     ExtensionCredentialSummary {
@@ -63,9 +65,32 @@ pub fn summary(entry: &Entry) -> ExtensionCredentialSummary {
         has_passkey: entry.has_passkey(),
         url: None,
         entry_type: None,
+        sign_in_provider: None,
         identifiers: identifiers(entry),
         address_ids: Vec::new(),
     }
+}
+
+/// A site-match row. A page learns only the provider recorded for its own HTTPS host,
+/// while the toolbar popup can show any recognized provider and the entry type.
+#[must_use]
+pub fn credential_summary(
+    entry: &Entry,
+    page_host: Option<&str>,
+    for_popup: bool,
+) -> ExtensionCredentialSummary {
+    let mut row = summary(entry);
+    let kind = entry.entry_type();
+    if for_popup {
+        row.entry_type = Some(entry_type_name(kind).to_owned());
+    }
+    if kind == EntryType::Login
+        && (for_popup || page_host.is_some_and(|host| sign_in_host(entry) == Some(host)))
+    {
+        row.sign_in_provider =
+            sign_in_of(entry).map(|sign_in| sign_in.provider.as_str().to_owned());
+    }
+    row
 }
 
 /// The wire spelling of an entry type (the Swift raw value).
@@ -86,8 +111,8 @@ fn entry_type_name(t: EntryType) -> &'static str {
 /// browse row reaches the content script and the page's inline panel before the user picks
 /// anyone, so its username is left empty.
 #[must_use]
-pub fn browse_summary(entry: &Entry) -> ExtensionCredentialSummary {
-    let mut row = summary(entry);
+pub fn browse_summary(entry: &Entry, for_popup: bool) -> ExtensionCredentialSummary {
+    let mut row = credential_summary(entry, None, for_popup);
     let kind = entry.entry_type();
     if kind == EntryType::Address {
         row.username = std::mem::take(&mut address_of(entry).full_name);
@@ -104,7 +129,8 @@ pub fn browse_summary(entry: &Entry) -> ExtensionCredentialSummary {
     }
     let url = entry.field("URL").unwrap_or("");
     row.url = (!url.is_empty()).then(|| url.to_owned());
-    row.entry_type = Some(entry_type_name(kind).to_owned());
+    row.entry_type
+        .get_or_insert_with(|| entry_type_name(kind).to_owned());
     row
 }
 

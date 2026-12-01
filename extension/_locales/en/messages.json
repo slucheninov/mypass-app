@@ -1187,6 +1187,50 @@
       }
     }
   },
+  "socialSignInRememberQuestion": {
+    "message": "Signed in with $PROVIDER$ last time — remember?",
+    "placeholders": {
+      "provider": {
+        "content": "$1",
+        "example": "Google"
+      }
+    }
+  },
+  "socialSignInRemember": {
+    "message": "Remember"
+  },
+  "socialSignInDismiss": {
+    "message": "Dismiss"
+  },
+  "socialSignInProviderMark": {
+    "message": "Sign in with $PROVIDER$",
+    "placeholders": {
+      "provider": {
+        "content": "$1"
+      }
+    }
+  },
+  "socialSignInChooseLogin": {
+    "message": "Choose a login to remember this sign-in"
+  },
+  "socialSignInNotNow": {
+    "message": "Not now"
+  },
+  "socialSignInNever": {
+    "message": "Never on this site"
+  },
+  "socialSignInActionFailed": {
+    "message": "Could not update this sign-in prompt."
+  },
+  "clearSocialSignInNeverAsk": {
+    "message": "Clear sign-in prompt exceptions"
+  },
+  "socialSignInExceptionsCleared": {
+    "message": "Sign-in prompt exceptions cleared."
+  },
+  "socialSignInExceptionsClearFailed": {
+    "message": "Could not clear sign-in prompt exceptions."
+  },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",
     "placeholders": {
