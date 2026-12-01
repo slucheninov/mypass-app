@@ -251,6 +251,17 @@ test('ignores a labeled control inside a provider profile link', () => {
   assert.deepStrictEqual(social.findProviderButtons(footer, 'x', null, PAGE), []);
 });
 
+test('ignores provider profile links over http as well as https', () => {
+  const twitter = el('a', { href: 'http://x.com/acme', 'aria-label': 'Twitter' });
+  assert.strictEqual(social.detect(twitter, PAGE), null);
+  assert.strictEqual(social.providerForClickTarget(twitter, PAGE), null);
+  const icon = el('span', { 'data-provider': 'github' });
+  el('a', { href: 'http://github.com/acme' }, [icon]);
+  assert.strictEqual(social.detect(icon, PAGE), null);
+  assert.strictEqual(social.providerFromHref('http://accounts.google.com/o/oauth2/auth', PAGE), null,
+    'OAuth targets stay https only');
+});
+
 test('ignores sign-in text on controls that submit to a provider profile', () => {
   const submit = el('button', { 'aria-label': 'Sign in with X' });
   el('form', { action: 'https://x.com/acme' }, [submit]);
@@ -410,11 +421,19 @@ assert.strictEqual(queue['7|https://shop.example'].observation.provider, 'apple'
 assert.strictEqual(queue['8|https://shop.example'].entryId, 'login-id');
 assert.deepStrictEqual(social.addPending({}, 7, 'http://shop.example/', observed('google'), T0), {}, 'https only');
 assert.deepStrictEqual(social.addPending({}, 7, 'https://shop.example/', observed('myspace'), T0), {});
+const TEN_MINUTES = 10 * 60 * 1000;
+// Records stored at T0 + 1000 and T0 + 2000: one just past ten minutes, one just short of it.
 assert.deepStrictEqual(
-  Object.keys(social.prunePending(queue, T0 + social.PENDING_TTL_MS + 1500)),
+  Object.keys(social.prunePending(queue, T0 + 1000 + TEN_MINUTES + 1)),
   ['8|https://shop.example'],
   'records expire after ten minutes'
 );
+assert.deepStrictEqual(
+  Object.keys(social.prunePending(queue, T0 + 2000 + TEN_MINUTES - 1)),
+  ['8|https://shop.example'],
+  'a record just short of ten minutes is kept'
+);
+assert.deepStrictEqual(social.prunePending(queue, T0 + 2000 + TEN_MINUTES), {}, 'at ten minutes every record expired');
 assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, observation: observed('google'), at: T0 + 5 } }, T0),
   {}, 'a future time is malformed');
 assert.deepStrictEqual(social.prunePending({ x: { pageUrl: PAGE, provider: 'google', source: 'confirm', at: T0 } }, T0),

@@ -141,9 +141,10 @@ var mypassSocialSignIn = (function () {
       if ((host === 'x.com' || host === 'twitter.com') && /^\/i\/oauth2(\/|$)/.test(path)) return 'x';
       if (/^(?:api\.)?(?:x|twitter)\.com$/.test(host) && /^\/oauth\/(?:authenticate|authorize)(\/|$)/.test(path)) return 'x';
       if ((host === 'api.x.com' || host === 'api.twitter.com') && /^\/oauth\/?$/.test(path)) return 'x';
-      if (PUBLIC_PROVIDER_HOST.test(host) && !isSameOrigin(url, base)) return PUBLIC_PROVIDER_LINK;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    // A provider's own pages over http or https (a profile, a share link) are never a sign-in target.
+    if (PUBLIC_PROVIDER_HOST.test(host) && !isSameOrigin(url, base)) return PUBLIC_PROVIDER_LINK;
     var own = path.match(/\/(?:auth|oauth2?|login|signin|sign-in|sso|connect|social|accounts)\/(?:(google|facebook|apple|microsoft|github)(?:[\/._-]|$)|(x|twitter)(?:\/|$))/);
     if (!own) return null;
     if (own[2]) return isSameOrigin(url, base) ? 'x' : null;
@@ -382,13 +383,25 @@ var mypassSocialSignIn = (function () {
     badge.appendChild(button);
   }
 
-  function placeHighlight(host, rect, scrollX, scrollY) {
+  // `badge`, when given, goes above the ring, or below it when the viewport has no room above
+  // (a button at the top of the page), so its controls stay reachable.
+  function placeHighlight(host, rect, scrollX, scrollY, badge) {
     var box = highlightBox(rect, scrollX, scrollY);
     host.style.left = box.left + 'px';
     host.style.top = box.top + 'px';
     host.style.width = box.width + 'px';
     host.style.height = box.height + 'px';
+    if (!badge || !badge.style) return;
+    var measured = typeof badge.getBoundingClientRect === 'function' ? badge.getBoundingClientRect() : null;
+    var height = measured && measured.height > 0 ? measured.height : BADGE_FALLBACK_HEIGHT;
+    var below = rect.top - 4 - BADGE_GAP - height < 0;
+    badge.style.top = below ? '100%' : 'auto';
+    badge.style.bottom = below ? 'auto' : '100%';
+    badge.style.marginTop = below ? BADGE_GAP + 'px' : '0';
+    badge.style.marginBottom = below ? '0' : BADGE_GAP + 'px';
   }
+  var BADGE_GAP = 4;
+  var BADGE_FALLBACK_HEIGHT = 32;
 
   // The lowercase host of an https URL, or null.
   function httpsHost(value) {
@@ -534,10 +547,15 @@ var mypassSocialSignIn = (function () {
     function place() {
       if (!highlight) return;
       if (!highlight.target.isConnected) {
+        // The page replaced the button: search again under the same revision, so an action
+        // already in flight still lands.
+        var provider = highlight.provider;
+        var version = highlight.version;
         clearHighlight();
+        findWithRetries(provider, version, 0);
         return;
       }
-      placeHighlight(highlight.host, highlight.target.getBoundingClientRect(), win.scrollX, win.scrollY);
+      placeHighlight(highlight.host, highlight.target.getBoundingClientRect(), win.scrollX, win.scrollY, highlight.badge);
     }
     function schedulePlace() {
       if (!highlight || placeScheduled || stopped) return;
@@ -564,7 +582,7 @@ var mypassSocialSignIn = (function () {
       var label = env.t(observation ? 'socialSignInRememberQuestion' : 'socialSignInLastTime', [PROVIDER_NAMES[provider]]);
       var overlay = buildHighlight(doc, label, actions);
       doc.documentElement.appendChild(overlay.host);
-      highlight = { host: overlay.host, target: target, observer: null };
+      highlight = { host: overlay.host, badge: overlay.badge, target: target, observer: null, provider: provider, version: version };
       // The button can move without a scroll or a window resize (a banner above it, a font that
       // loads late, a layout change); follow its size and the page's, one placement per frame.
       if (typeof env.ResizeObserver === 'function') {
@@ -613,7 +631,15 @@ var mypassSocialSignIn = (function () {
       send({ type: 'actOnSocialSignIn', pageUrl: loc.href, action: action, observation: observation }, function (response) {
         if (!alive() || revision !== version) return;
         actionInFlight = false;
-        if (!response) return;
+        if (!response || (response.type === 'error' && response.message === 'invalid_request')) {
+          // No answer, or the worker refused the observation (dismissed or changed elsewhere):
+          // stop offering it and ask for the current view.
+          unconfirmed = null;
+          render();
+          // Keep the search for the last confirmed ring valid until a usable view replaces it.
+          lookUp(true);
+          return;
+        }
         if (response.type === 'socialSignIn' && response.enabled === false) {
           turnOff();
         } else if (action === 'confirm') {
@@ -628,15 +654,17 @@ var mypassSocialSignIn = (function () {
         } else if (response.type === 'socialSignIn' && response.enabled === true) {
           applyView(response);
         } else if (response.type === 'locked' || response.type === 'pairingRequired'
-            || (response.type === 'error' && response.message && response.message !== 'invalid_request')) {
+            || (response.type === 'error' && response.message)) {
           // Native lookup failures happen after the local dismissal. Keep the last known method.
           unconfirmed = null;
           render();
         }
       });
     }
-    function lookUp() {
-      var version = ++revision;
+    // keepSearch: reuse the current revision, so a ring search already running survives an
+    // empty or failed reply; a usable reply re-renders and supersedes it.
+    function lookUp(keepSearch) {
+      var version = keepSearch ? revision : ++revision;
       actionInFlight = false;
       send({ type: 'getSocialSignIn', url: loc.href }, function (response) {
         if (!alive() || revision !== version || !response || response.type !== 'socialSignIn') return;
