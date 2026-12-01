@@ -469,16 +469,16 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `sys-locale` | 0.3.2 | MIT OR Apache-2.0 |
 | `tao` | 0.37.2 | Apache-2.0 |
 | `tao-macros` | 0.1.4 | MIT OR Apache-2.0 |
-| `tauri` | 2.12.5 | Apache-2.0 OR MIT |
-| `tauri-codegen` | 2.7.4 | Apache-2.0 OR MIT |
-| `tauri-macros` | 2.7.4 | Apache-2.0 OR MIT |
+| `tauri` | 2.12.6 | Apache-2.0 OR MIT |
+| `tauri-codegen` | 2.7.6 | Apache-2.0 OR MIT |
+| `tauri-macros` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin-dialog` | 2.8.4 | Apache-2.0 OR MIT |
 | `tauri-plugin-fs` | 2.7.1 | Apache-2.0 OR MIT |
 | `tauri-plugin-global-shortcut` | 2.4.1 | Apache-2.0 OR MIT |
 | `tauri-plugin-opener` | 2.7.3 | Apache-2.0 OR MIT |
 | `tauri-plugin-single-instance` | 2.5.5 | Apache-2.0 OR MIT |
-| `tauri-runtime` | 2.12.2 | Apache-2.0 OR MIT |
-| `tauri-runtime-wry` | 2.12.3 | Apache-2.0 OR MIT |
+| `tauri-runtime` | 2.12.4 | Apache-2.0 OR MIT |
+| `tauri-runtime-wry` | 2.12.5 | Apache-2.0 OR MIT |
 | `tauri-specta` | 2.0.0-rc.26 | MIT |
 | `tauri-specta-macros` | 2.0.0-rc.26 | MIT |
 | `tauri-utils` | 2.10.4 | Apache-2.0 OR MIT |
@@ -671,7 +671,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `string_cache_codegen` | 0.6.1 | MIT OR Apache-2.0 |
 | `system-deps` | 6.2.2 | MIT OR Apache-2.0 |
 | `target-lexicon` | 0.12.16 | Apache-2.0 WITH LLVM-exception |
-| `tauri-build` | 2.7.5 | Apache-2.0 OR MIT |
+| `tauri-build` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin` | 2.7.2 | Apache-2.0 OR MIT |
 | `tauri-winres` | 0.3.7 | MIT |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
