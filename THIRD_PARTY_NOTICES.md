@@ -600,7 +600,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `zcheapstr` | 1.2.0 | MIT |
 | `zerofrom` | 0.1.8 | Unicode-3.0 |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 |
-| `zeroize` | 1.9.1 | Apache-2.0 OR MIT |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT |
 | `zerotrie` | 0.2.5 | Unicode-3.0 |
 | `zerovec` | 0.11.9 | Unicode-3.0 |
 | `zerovec-derive` | 0.11.7 | Unicode-3.0 |

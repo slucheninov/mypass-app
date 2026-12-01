@@ -35,7 +35,7 @@ subtle = "2.6.1"
 argon2 = "0.6.0"
 # --- Compression, secrets, XML, encodings ---
 flate2 = "1.1.11"
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 secrecy = "0.10.3"
 quick-xml = "0.42.0"
 uuid = { version = "1.29.2", features = ["v4"] }
