@@ -818,14 +818,14 @@ of DOMPurify is not selected.
 | `@tauri-apps/api` | 2.12.4 | Apache-2.0 OR MIT |
 | `@tauri-apps/plugin-dialog` | 2.8.4 | MIT OR Apache-2.0 |
 | `@tauri-apps/plugin-opener` | 2.7.2 | MIT OR Apache-2.0 |
-| `dompurify` | 3.4.17 | MPL-2.0 OR Apache-2.0 |
-| `intl-messageformat` | 12.1.5 | BSD-3-Clause |
-| `@formatjs/fast-memoize` (via `intl-messageformat`) | 3.1.7 | MIT |
+| `dompurify` | 3.5.0 | MPL-2.0 OR Apache-2.0 |
+| `intl-messageformat` | 12.2.1 | BSD-3-Clause |
+| `@formatjs/fast-memoize` (via `intl-messageformat`) | 3.1.8 | MIT |
 | `@formatjs/icu-messageformat-parser` (via `intl-messageformat`) | 3.5.23 | MIT |
 | `@formatjs/icu-skeleton-parser` (via `intl-messageformat`) | 2.1.13 | MIT |
-| `marked` | 18.2.0 | MIT |
+| `marked` | 18.3.0 | MIT |
 
-The Svelte runtime (`svelte` 5.57.3, MIT, a development dependency because the compiler runs at
+The Svelte runtime (`svelte` 5.59.1, MIT, a development dependency because the compiler runs at
 build time) is also copied into the bundle by the compiled components, together with the two
 runtime dependencies it imports from `svelte/internal`:
 
@@ -888,11 +888,11 @@ Used to build and test the frontend only; none of it is part of a MyPass artifac
 | `@testing-library/svelte` | 5.4.2 | MIT |
 | `@types/node` | 26.6.6 | MIT |
 | `jsdom` | 31.0.1 | MIT |
-| `svelte` | 5.57.3 | MIT |
+| `svelte` | 5.59.1 | MIT |
 | `svelte-check` | 4.7.8 | MIT |
 | `typescript` | 6.0.3 | Apache-2.0 |
 | `vite` | 6.4.5 | MIT |
-| `vitest` | 5.1.0 | MIT |
+| `vitest` | 5.1.1 | MIT |
 
 Their own transitive dependencies are listed in `pnpm-lock.yaml`.
 
@@ -903,4 +903,4 @@ These are `devDependencies` used by the component tests; nothing from them is in
 | Package | Version | Licence |
 |---|---|---|
 | `axe-core` | 4.14.0 | MPL-2.0 |
-| `@testing-library/user-event` | 14.6.10 | MIT |
+| `@testing-library/user-event` | 14.6.13 | MIT |
