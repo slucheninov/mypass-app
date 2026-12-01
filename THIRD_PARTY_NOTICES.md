@@ -209,7 +209,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `foreign-types-macros` | 0.2.4 | MIT/Apache-2.0 |
 | `foreign-types-shared` | 0.1.1 | MIT/Apache-2.0 |
 | `foreign-types-shared` | 0.3.1 | MIT/Apache-2.0 |
-| `form_urlencoded` | 1.2.2 | MIT OR Apache-2.0 |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-executor` | 0.3.34 | MIT OR Apache-2.0 |
@@ -519,7 +519,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `universal-hash` | 0.6.1 | MIT OR Apache-2.0 |
 | `ureq` | 3.5.2 | MIT OR Apache-2.0 |
 | `ureq-proto` | 0.7.1 | MIT OR Apache-2.0 |
-| `url` | 2.5.8 | MIT OR Apache-2.0 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 |
 | `urlpattern` | 0.6.0 | MIT |
 | `utf8-zero` | 0.8.1 | MIT OR Apache-2.0 |
 | `utf8_iter` | 1.1.0 | Apache-2.0 OR MIT |
