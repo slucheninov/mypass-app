@@ -209,7 +209,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `foreign-types-macros` | 0.2.4 | MIT/Apache-2.0 |
 | `foreign-types-shared` | 0.1.1 | MIT/Apache-2.0 |
 | `foreign-types-shared` | 0.3.1 | MIT/Apache-2.0 |
-| `form_urlencoded` | 1.2.2 | MIT OR Apache-2.0 |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-executor` | 0.3.34 | MIT OR Apache-2.0 |
@@ -318,8 +318,8 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `ndk-context` | 0.1.1 | MIT OR Apache-2.0 |
 | `ndk-sys` | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | `new_debug_unreachable` | 1.0.6 | MIT |
-| `notify` | 8.2.2 | CC0-1.0 |
-| `notify-types` | 2.3.0 | MIT OR Apache-2.0 |
+| `notify` | 9.0.0 | CC0-1.0 |
+| `notify-types` | 2.3.1 | MIT OR Apache-2.0 |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
 | `num_enum` | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
@@ -469,16 +469,16 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `sys-locale` | 0.3.2 | MIT OR Apache-2.0 |
 | `tao` | 0.37.2 | Apache-2.0 |
 | `tao-macros` | 0.1.4 | MIT OR Apache-2.0 |
-| `tauri` | 2.12.5 | Apache-2.0 OR MIT |
-| `tauri-codegen` | 2.7.4 | Apache-2.0 OR MIT |
-| `tauri-macros` | 2.7.4 | Apache-2.0 OR MIT |
+| `tauri` | 2.12.6 | Apache-2.0 OR MIT |
+| `tauri-codegen` | 2.7.6 | Apache-2.0 OR MIT |
+| `tauri-macros` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin-dialog` | 2.8.4 | Apache-2.0 OR MIT |
 | `tauri-plugin-fs` | 2.7.1 | Apache-2.0 OR MIT |
 | `tauri-plugin-global-shortcut` | 2.4.1 | Apache-2.0 OR MIT |
 | `tauri-plugin-opener` | 2.7.3 | Apache-2.0 OR MIT |
 | `tauri-plugin-single-instance` | 2.5.5 | Apache-2.0 OR MIT |
-| `tauri-runtime` | 2.12.2 | Apache-2.0 OR MIT |
-| `tauri-runtime-wry` | 2.12.3 | Apache-2.0 OR MIT |
+| `tauri-runtime` | 2.12.4 | Apache-2.0 OR MIT |
+| `tauri-runtime-wry` | 2.12.5 | Apache-2.0 OR MIT |
 | `tauri-specta` | 2.0.0-rc.26 | MIT |
 | `tauri-specta-macros` | 2.0.0-rc.26 | MIT |
 | `tauri-utils` | 2.10.4 | Apache-2.0 OR MIT |
@@ -494,13 +494,13 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
-| `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml` | 1.2.2+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 0.6.3 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.19.15 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.20.2 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.25.19+spec-1.1.0 | MIT OR Apache-2.0 |
-| `toml_parser` | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | `tower` | 0.5.3 | MIT |
 | `tower-http` | 0.6.11 | MIT |
@@ -519,7 +519,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `universal-hash` | 0.6.1 | MIT OR Apache-2.0 |
 | `ureq` | 3.5.2 | MIT OR Apache-2.0 |
 | `ureq-proto` | 0.7.1 | MIT OR Apache-2.0 |
-| `url` | 2.5.8 | MIT OR Apache-2.0 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 |
 | `urlpattern` | 0.6.0 | MIT |
 | `utf8-zero` | 0.8.1 | MIT OR Apache-2.0 |
 | `utf8_iter` | 1.1.0 | Apache-2.0 OR MIT |
@@ -592,6 +592,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `x11rb` | 0.13.2 | MIT OR Apache-2.0 |
 | `x11rb-protocol` | 0.13.2 | MIT OR Apache-2.0 |
 | `xkeysym` | 0.2.1 | MIT OR Apache-2.0 OR Zlib |
+| `xxhash-rust` | 0.8.21 | BSL-1.0 |
 | `yoke` | 0.8.4 | Unicode-3.0 |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 |
 | `zbus` | 5.19.0 | MIT |
@@ -600,7 +601,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `zcheapstr` | 1.2.0 | MIT |
 | `zerofrom` | 0.1.8 | Unicode-3.0 |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 |
-| `zeroize` | 1.9.1 | Apache-2.0 OR MIT |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT |
 | `zerotrie` | 0.2.5 | Unicode-3.0 |
 | `zerovec` | 0.11.9 | Unicode-3.0 |
 | `zerovec-derive` | 0.11.7 | Unicode-3.0 |
@@ -671,7 +672,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `string_cache_codegen` | 0.6.1 | MIT OR Apache-2.0 |
 | `system-deps` | 6.2.2 | MIT OR Apache-2.0 |
 | `target-lexicon` | 0.12.16 | Apache-2.0 WITH LLVM-exception |
-| `tauri-build` | 2.7.5 | Apache-2.0 OR MIT |
+| `tauri-build` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin` | 2.7.2 | Apache-2.0 OR MIT |
 | `tauri-winres` | 0.3.7 | MIT |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
@@ -817,14 +818,14 @@ of DOMPurify is not selected.
 | `@tauri-apps/api` | 2.12.4 | Apache-2.0 OR MIT |
 | `@tauri-apps/plugin-dialog` | 2.8.4 | MIT OR Apache-2.0 |
 | `@tauri-apps/plugin-opener` | 2.7.2 | MIT OR Apache-2.0 |
-| `dompurify` | 3.4.17 | MPL-2.0 OR Apache-2.0 |
-| `intl-messageformat` | 12.1.5 | BSD-3-Clause |
-| `@formatjs/fast-memoize` (via `intl-messageformat`) | 3.1.7 | MIT |
+| `dompurify` | 3.5.0 | MPL-2.0 OR Apache-2.0 |
+| `intl-messageformat` | 12.2.1 | BSD-3-Clause |
+| `@formatjs/fast-memoize` (via `intl-messageformat`) | 3.1.8 | MIT |
 | `@formatjs/icu-messageformat-parser` (via `intl-messageformat`) | 3.5.23 | MIT |
 | `@formatjs/icu-skeleton-parser` (via `intl-messageformat`) | 2.1.13 | MIT |
-| `marked` | 18.2.0 | MIT |
+| `marked` | 18.3.0 | MIT |
 
-The Svelte runtime (`svelte` 5.57.3, MIT, a development dependency because the compiler runs at
+The Svelte runtime (`svelte` 5.59.1, MIT, a development dependency because the compiler runs at
 build time) is also copied into the bundle by the compiled components, together with the two
 runtime dependencies it imports from `svelte/internal`:
 
@@ -887,11 +888,11 @@ Used to build and test the frontend only; none of it is part of a MyPass artifac
 | `@testing-library/svelte` | 5.4.2 | MIT |
 | `@types/node` | 26.6.6 | MIT |
 | `jsdom` | 31.0.1 | MIT |
-| `svelte` | 5.57.3 | MIT |
+| `svelte` | 5.59.1 | MIT |
 | `svelte-check` | 4.7.8 | MIT |
 | `typescript` | 6.0.3 | Apache-2.0 |
 | `vite` | 6.4.5 | MIT |
-| `vitest` | 5.1.0 | MIT |
+| `vitest` | 5.1.1 | MIT |
 
 Their own transitive dependencies are listed in `pnpm-lock.yaml`.
 
@@ -902,4 +903,4 @@ These are `devDependencies` used by the component tests; nothing from them is in
 | Package | Version | Licence |
 |---|---|---|
 | `axe-core` | 4.14.0 | MPL-2.0 |
-| `@testing-library/user-event` | 14.6.10 | MIT |
+| `@testing-library/user-event` | 14.6.13 | MIT |

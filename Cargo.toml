@@ -35,7 +35,7 @@ subtle = "2.6.1"
 argon2 = "0.6.0"
 # --- Compression, secrets, XML, encodings ---
 flate2 = "1.1.11"
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 secrecy = "0.10.3"
 quick-xml = "0.42.0"
 uuid = { version = "1.29.2", features = ["v4"] }
@@ -43,7 +43,7 @@ base64 = "0.23.1"
 data-encoding = "2.11.1"
 thiserror = "2.0.21"
 idna = "1.1.0"
-url = "2.5.8"
+url = "2.5.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 plist = "1.10.3"
@@ -60,13 +60,13 @@ proptest = "1.12.0"
 ciborium = "=0.2.2"
 # keepass-rs is a test oracle only.
 keepass = "0.17.0"
-toml = "1.2.1"
+toml = "1.2.2"
 serde_yaml_ng = "0.10.0"
 
 # --- Declared now, first used from stage 2a (`=`-pinned) ---
-tauri = { version = "=2.12.5", features = ["tray-icon", "macos-private-api"] }
+tauri = { version = "=2.12.6", features = ["tray-icon", "macos-private-api"] }
 window-vibrancy = "=0.8.1"
-tauri-build = "=2.7.5"
+tauri-build = "=2.7.6"
 tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-global-shortcut = "=2.4.1"
 tauri-plugin-dialog = "=2.8.4"
@@ -106,7 +106,7 @@ windows = { version = "=0.62.2", features = ["Win32_System_SystemServices", "Win
 # --- Stage 5: sync ---
 # Folder watcher of the secondary sync folder: FSEvents on macOS (the default `macos_fsevent`
 # feature), `ReadDirectoryChangesW` on Windows.
-notify = "=8.2.2"
+notify = "=9.0.0"
 # Safe wrappers for the guarded replacement of a remote vault (`renameat_with` with `EXCHANGE`
 # and `NOREPLACE`) and the nonblocking open of the bounded read, in `mypass-kdbx` (unix only).
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
