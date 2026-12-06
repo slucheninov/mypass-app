@@ -115,6 +115,8 @@ pub enum SocialSignInSource {
     Frame,
     /// The user chose to remember this provider for the site.
     Confirm,
+    /// The page card confirmed this provider for the unlocked vault that issued its lookup.
+    CardConfirm,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -403,9 +405,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
-    /// Record a social sign-in method on the HTTPS page `pageUrl`. Only `confirm` can add or
-    /// change a method or target a specific matching login with `entryId`. Missing `source`
-    /// defaults to the refresh-only `frame`.
+    /// Record a social sign-in method on the HTTPS page `pageUrl`. Only `confirm` and
+    /// `cardConfirm` can add or change a method. `confirm` may target a matching login with
+    /// `entryId`. `cardConfirm` requires `vaultBinding` and picks the login at Save time.
+    /// Missing `source` defaults to the refresh-only `frame`.
     RecordSocialSignIn {
         token: String,
         page_url: String,
@@ -415,12 +418,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     /// The social sign-in method remembered for the https page `url`, if any.
     GetSocialSignIn {
         token: String,
         url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_save_card: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -572,7 +579,12 @@ pub enum Response {
         host: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         has_matching_login: Option<bool>,
+        /// Returned only for an enabled card lookup with no matching Login.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
     },
+    /// The card confirmation was issued for a different bridge instance or unlocked vault.
+    SocialSignInStale,
     Error {
         message: String,
     },
@@ -1071,6 +1083,21 @@ mod unlock_protocol_tests {
             "pageUrl": "https://example.com/login", "provider": "google", "source": "confirm"});
         let request: Request = serde_json::from_value(without_id.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), without_id);
+        let binding = "75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42";
+        let card_confirm = json!({"type": "recordSocialSignIn", "token": "t",
+            "pageUrl": "https://example.com/login", "provider": "google", "source": "cardConfirm",
+            "vaultBinding": binding});
+        let request: Request = serde_json::from_value(card_confirm.clone()).unwrap();
+        assert!(matches!(
+            &request,
+            Request::RecordSocialSignIn {
+                source: SocialSignInSource::CardConfirm,
+                entry_id: None,
+                vault_binding: Some(value),
+                ..
+            } if value == binding
+        ));
+        assert_eq!(serde_json::to_value(request).unwrap(), card_confirm);
         // A missing source is the weaker frame heuristic; an unknown one is malformed.
         let request: Request = serde_json::from_value(json!({"type": "recordSocialSignIn",
             "token": "t", "pageUrl": "https://example.com/", "provider": "google"}))
@@ -1098,6 +1125,7 @@ mod unlock_protocol_tests {
             last_used: Some("2026-11-22T10:00:00Z".into()),
             host: Some("github.com".into()),
             has_matching_login: None,
+            vault_binding: None,
         };
         let wire = json!({"type": "socialSignIn", "enabled": true, "provider": "github",
             "lastUsed": "2026-11-22T10:00:00Z", "host": "github.com"});
@@ -1109,6 +1137,7 @@ mod unlock_protocol_tests {
             &decoded,
             Response::SocialSignIn {
                 has_matching_login: None,
+                vault_binding: None,
                 ..
             }
         ));
@@ -1120,6 +1149,7 @@ mod unlock_protocol_tests {
                 last_used: None,
                 host: None,
                 has_matching_login: Some(has_matching_login),
+                vault_binding: None,
             };
             let wire = json!({"type": "socialSignIn", "enabled": true,
                 "hasMatchingLogin": has_matching_login});
@@ -1133,6 +1163,7 @@ mod unlock_protocol_tests {
                 last_used: None,
                 host: None,
                 has_matching_login: None,
+                vault_binding: None,
             })
             .unwrap(),
             json!({"type": "socialSignIn", "enabled": false})

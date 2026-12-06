@@ -519,11 +519,13 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             provider: "google".into(),
             source: crate::protocol::SocialSignInSource::Confirm,
             entry_id: None,
+            vault_binding: None,
             pairing: p(),
         },
         Request::GetSocialSignIn {
             token: t(),
             url: "https://a.example".into(),
+            for_save_card: false,
             pairing: p(),
         },
     ]

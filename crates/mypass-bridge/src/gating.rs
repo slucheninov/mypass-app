@@ -346,6 +346,7 @@ impl Response {
             | Self::DeviceNotRecognized { .. }
             | Self::UnlockCancelled
             | Self::UnlockInApp
+            | Self::SocialSignInStale
             | Self::Error { .. } => false,
             Self::PasskeyCreateComplete { error, .. } | Self::PasskeyGetComplete { error, .. } => {
                 error.is_none()
@@ -571,6 +572,7 @@ mod tests {
     #[test]
     fn was_served_table() {
         assert!(!Response::Locked.was_served());
+        assert!(!Response::SocialSignInStale.was_served());
         assert!(!Response::PairingRequired.was_served());
         assert!(!Response::Error {
             message: "x".into()
@@ -644,6 +646,7 @@ mod tests {
                 last_used: None,
                 host: None,
                 has_matching_login: Some(false),
+                vault_binding: None,
             },
         ] {
             assert!(r.was_served(), "{r:?}");
