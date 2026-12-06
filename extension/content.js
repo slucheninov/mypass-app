@@ -624,6 +624,7 @@
     let attempted = false;
     let active = null;
     let observer = null;
+    let cancelSweep = null;
     const sheet = makeSheet(act);
 
     function findTarget(pageUrl) {
@@ -664,12 +665,19 @@
       }
     }
 
+    function stopObserving() {
+      observer?.disconnect();
+      observer = null;
+      cancelSweep?.();
+      cancelSweep = null;
+    }
+
     function retire(notify = true) {
       attempted = true;
       const attempt = active;
       active = null;
-      observer?.disconnect();
-      observer = null;
+      stopObserving();
+      clearTimeout(attempt?.waitTimer);
       if (!attempt?.sheetId) return;
       sheet.dismiss({ sheetId: attempt.sheetId });
       if (notify) void sendSafely({ type: 'autofillOfferAction', sheetId: attempt.sheetId, action: 'unavailable' });
@@ -685,38 +693,71 @@
       const target = findTarget(pageUrl);
       if (!target || fieldControls(target).some((node) => node.value !== '')) return;
       attempted = true;
+      stopObserving();
       const attempt = { pageUrl, target, deadlineMs: Infinity };
       active = attempt;
-      const Observer = document.defaultView?.MutationObserver;
-      if (Observer) {
-        observer = new Observer((records) => {
-          const controls = 'form, input, textarea, button, fieldset, base';
-          if (records.some(({ target }) => target.matches(controls) || target.querySelector(controls))) sweep();
-        });
-        observer.observe(document.documentElement, {
-          subtree: true, attributeFilter: [
-            'id', 'name', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'aria-label', 'title',
-            'type', 'form', 'disabled', 'readonly', 'autocomplete', 'action', 'formaction',
-            'target', 'formtarget', 'method', 'formmethod', 'value', 'href'
-          ]
-        });
-      }
+      observeAttributes([
+        'id', 'name', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'aria-label', 'title',
+        'type', 'form', 'disabled', 'readonly', 'autocomplete', 'action', 'formaction',
+        'target', 'formtarget', 'method', 'formmethod', 'value', 'href'
+      ], (records) => {
+        const controls = 'form, input, textarea, button, fieldset, base';
+        if (!cancelSweep && records.some(({ target }) => target.matches(controls) || target.querySelector(controls))) {
+          scheduleSweep();
+        }
+      });
       request(attempt);
+    }
+
+    function scheduleSweep() {
+      if (cancelSweep) return;
+      const run = () => {
+        cancelSweep = null;
+        sweep();
+      };
+      const view = document.defaultView;
+      if (typeof view?.requestAnimationFrame === 'function') {
+        const frame = view.requestAnimationFrame(run);
+        cancelSweep = () => view.cancelAnimationFrame(frame);
+      } else {
+        const timer = setTimeout(run, 16);
+        cancelSweep = () => clearTimeout(timer);
+      }
+    }
+
+    function observeAttributes(attributeFilter, callback) {
+      const Observer = document.defaultView?.MutationObserver;
+      if (!Observer || !document.documentElement) return;
+      observer = new Observer(callback);
+      observer.observe(document.documentElement, { subtree: true, attributeFilter });
+    }
+
+    function setOfferPreference(enabled) {
+      if (attempted) return;
+      if (enabled === false) stopObserving();
+      // CSS-only modals can reveal an existing form without adding any nodes.
+      else if (!observer) observeAttributes(['class', 'style', 'hidden'], scheduleSweep);
     }
 
     function request(attempt, retry = false) {
       attempt.phase = 'looking';
       void sendSafely({ type: 'autofillOfferRequest' }).then((response) => {
         if (active !== attempt || response?.type === 'autofillOfferShown') return;
-        if (!retry && response?.type === 'autofillOfferNotNow') attempt.phase = 'waiting';
-        else retire(false);
+        if (!retry && response?.type === 'autofillOfferNotNow') {
+          const waitMs = 60_000;
+          attempt.phase = 'waiting';
+          attempt.deadlineMs = now() + waitMs;
+          attempt.waitTimer = setTimeout(() => retire(false), waitMs);
+        } else {
+          retire(false);
+        }
       });
     }
 
     function onAvailability(event) {
       if (event.isTrusted !== true) return;
       sweep();
-      if (active?.phase === 'waiting' && !document.hidden) request(active, true);
+      if (active?.phase === 'waiting' && !document.hidden && document.hasFocus()) request(active, true);
     }
 
     async function act(message) {
@@ -792,6 +833,8 @@
         retire(false);
         return unavailable;
       }
+      clearTimeout(attempt.waitTimer);
+      attempt.waitTimer = undefined;
       Object.assign(attempt, { sheetId, deadlineMs, phase: 'shown' });
       if (sheet.show(message)) return { type: 'autofillOfferShown', sheetId };
       retire(false);
@@ -812,7 +855,7 @@
       edits.stop();
     }
 
-    return { sweep, retire, routeChanged, onInput, onAvailability, handleMessage, dispose };
+    return { sweep, setOfferPreference, retire, routeChanged, onInput, onAvailability, handleMessage, dispose };
   }
 
   // The password fields this script has seen, so a field a show-password toggle turned into
@@ -2460,7 +2503,6 @@
     // Detect the form and request the current domain's credential list on
     // load, but NEVER auto-fill here — filling only happens in response to
     // an explicit "applyFill" message triggered by a popup click (Task 12).
-    offerPage?.sweep();
     const loginForm = findLoginForm();
     if (loginForm) {
       requestCredentials();
@@ -2476,8 +2518,11 @@
 
     function loadPageAutofillSettings() {
       const key = shared.autofillSettings.AUTOFILL_SETTINGS_KEY;
+      const offerKey = 'autofillOfferEnabled';
       const apply = (value) => {
-        pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value);
+        offerPage?.setOfferPreference(value?.[offerKey]);
+        offerPage?.sweep();
+        pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value?.[key]);
         autofillSettingsReady = true;
         attachIcons();
         scanTotpBanner();
@@ -2487,16 +2532,22 @@
         apply(null);
         return;
       }
-      storage.get([key], (stored) => {
+      storage.get(offerPage ? [key, offerKey] : [key], (stored) => {
         if (chrome.runtime && chrome.runtime.lastError) {
           apply(null);
           return;
         }
-        apply(stored && stored[key]);
+        apply(stored);
       });
       if (chrome.storage.onChanged && typeof chrome.storage.onChanged.addListener === 'function') {
         chrome.storage.onChanged.addListener((changes, area) => {
-          if (area !== 'local' || !changes[key]) return;
+          if (area !== 'local') return;
+          if (offerPage && changes[offerKey]) {
+            const enabled = changes[offerKey].newValue;
+            offerPage.setOfferPreference(enabled);
+            if (enabled !== false) offerPage.sweep();
+          }
+          if (!changes[key]) return;
           pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(changes[key].newValue);
           if (!autofillSettingsReady) return;
           attachIcons();

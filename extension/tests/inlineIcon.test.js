@@ -1378,9 +1378,11 @@ const { observeTotpCandidates } = require('../content.js');
   // than quietly ignoring it. Without this the guard could "pass" for the wrong reason.
   global.MutationObserver = class {
     constructor(callback) { this.callback = callback; }
-    observe(target) {
+    observe(target, options) {
       observeCalls += 1;
       if (!target) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.");
+      assert.deepStrictEqual(options, { childList: true, subtree: true },
+        'attribute mutations must not schedule the icon and TOTP sweep');
     }
     disconnect() {}
   };

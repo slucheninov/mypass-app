@@ -29,6 +29,7 @@ function fixture(markup = credentialForm(), setup = () => {}, requestReply = () 
   type: 'autofillOfferShown', sheetId: model.sheetId
 })) {
   const document = parseHtml('<html><body>' + markup + '</body></html>');
+  document.hasFocus = () => true;
   const location = new URL(url);
   const traffic = [];
   const rendered = [];
@@ -96,6 +97,10 @@ test('the first availability refusal retries once on a trusted focus or visible 
     h.page.onAvailability({ type: 'visibilitychange', isTrusted: true });
     assert.equal(h.traffic.length, 1);
     h.document.hidden = false;
+    h.document.hasFocus = () => false;
+    h.page.onAvailability({ type: 'visibilitychange', isTrusted: true });
+    assert.equal(h.traffic.length, 1, 'becoming visible in an unfocused window must keep waiting');
+    h.document.hasFocus = () => true;
     h.page.onAvailability({ type: eventType, isTrusted: true });
     await new Promise(setImmediate);
     h.page.onAvailability({ type: eventType, isTrusted: true });
@@ -119,28 +124,134 @@ test('a deferred offer cannot retry on a new route or after its form changes', a
   }
 });
 
-test('only the pending offer watches attributes, and retirement disconnects its observer', () => {
-  let observer;
-  const h = fixture('', (doc) => {
-    doc.defaultView.MutationObserver = class {
-      constructor(callback) { Object.assign(this, { callback }); observer = this; }
-      observe(_target, options) { this.options = options; }
-      disconnect() { this.options = null; }
+function observeMutations(document, withFrames = true) {
+  const observers = [];
+  const frames = new Map();
+  const queries = [];
+  const query = document.querySelectorAll.bind(document);
+  document.querySelectorAll = (selector) => {
+    queries.push(selector);
+    return query(selector);
+  };
+  document.defaultView.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(_target, options) { this.options = options; }
+    disconnect() { this.options = null; }
+  };
+  let nextFrame = 0;
+  if (withFrames) {
+    document.defaultView.requestAnimationFrame = (callback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
     };
-  });
+    document.defaultView.cancelAnimationFrame = (id) => frames.delete(id);
+  }
+  return {
+    observers, queries,
+    attribute(target, attributeName) {
+      for (const observer of observers) {
+        if (observer.options?.attributeFilter.includes(attributeName)) {
+          observer.callback([{ type: 'attributes', target, attributeName }]);
+        }
+      }
+    },
+    frame() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+    }
+  };
+}
+
+test('active offer attribute changes coalesce per frame and retirement disconnects the observer', () => {
+  let mutations;
+  const h = fixture(credentialForm(), (doc) => { mutations = observeMutations(doc); });
   h.page.sweep();
-  assert.equal(observer, undefined);
-  const form = parseHtml('<html><body>' + credentialForm() + '</body></html>').body.children[0];
-  h.document.body.appendChild(copyInto(h.document, form));
-  h.page.sweep();
+  const [observer] = mutations.observers;
   assert.ok(observer.options.attributeFilter.includes('style'));
   assert.equal(h.show().type, 'autofillOfferShown');
+  const pass = h.el('#pass');
+  mutations.queries.length = 0;
+  for (let i = 0; i < 10; i++) mutations.attribute(pass, 'class');
+  assert.deepEqual(mutations.queries, []);
+  mutations.frame();
+  assert.deepEqual(mutations.queries.filter((selector) => selector === 'input, textarea'), ['input, textarea']);
   h.el('#pass').setAttribute('disabled', '');
-  observer.callback([{ type: 'attributes', target: h.el('#pass'), attributeName: 'disabled' }]);
+  mutations.attribute(pass, 'disabled');
+  mutations.frame();
   assert.equal(observer.options, null);
   assert.deepEqual(h.rendered, [model, { dismiss: model.sheetId }]);
   h.page.sweep();
   assert.equal(observer.options, null);
+});
+
+test('a class-only reveal runs just the offer sweep and disconnects the discovery observer', () => {
+  let mutations;
+  const h = fixture('<div id="modal" class="closed">' + credentialForm() + '</div>', (doc) => {
+    mutations = observeMutations(doc);
+    const style = doc.defaultView.getComputedStyle;
+    doc.defaultView.getComputedStyle = (node) => node.matches('.closed') ? { display: 'none' } : style(node);
+  });
+  const modal = h.el('#modal');
+  h.page.setOfferPreference(false);
+  h.page.sweep();
+  assert.equal(mutations.observers.length, 0);
+  h.page.setOfferPreference(undefined);
+  const [discovery] = mutations.observers;
+  assert.deepEqual(discovery.options.attributeFilter, ['class', 'style', 'hidden']);
+  mutations.queries.length = 0;
+  for (let i = 0; i < 10; i++) mutations.attribute(modal, 'class');
+  assert.deepEqual(mutations.queries, []);
+  mutations.frame();
+  assert.deepEqual(mutations.queries, ['input, textarea'], 'no icon or TOTP queries');
+  assert.deepEqual(h.traffic, []);
+  modal.setAttribute('class', 'open');
+  mutations.attribute(modal, 'class');
+  mutations.frame();
+  assert.deepEqual(h.traffic, [{ type: 'autofillOfferRequest' }]);
+  assert.equal(discovery.options, null);
+});
+
+test('pre-attempt observation cancels its fallback sweep on disable and pagehide', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let mutations;
+  const h = fixture('', (doc) => { mutations = observeMutations(doc, false); });
+  h.page.setOfferPreference(true);
+  const [discovery] = mutations.observers;
+  for (let i = 0; i < 10; i++) mutations.attribute(h.document.body, 'style');
+  assert.deepEqual(mutations.queries, []);
+  t.mock.timers.tick(100);
+  assert.deepEqual(mutations.queries, ['input, textarea']);
+  mutations.queries.length = 0;
+  mutations.attribute(h.document.body, 'style');
+  h.page.setOfferPreference(false);
+  assert.equal(discovery.options, null);
+  h.page.setOfferPreference(true);
+  mutations.attribute(h.document.body, 'style');
+  h.page.retire();
+  assert.equal(mutations.observers[1].options, null);
+  h.page.setOfferPreference(true);
+  assert.equal(mutations.observers.length, 2);
+  t.mock.timers.tick(100);
+  assert.deepEqual(mutations.queries, []);
+});
+
+test('a deferred attempt disconnects at 60 seconds without another event and cannot retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let mutations;
+  const h = fixture(credentialForm(), (doc) => { mutations = observeMutations(doc); },
+    () => ({ type: 'autofillOfferNotNow' }));
+  h.page.sweep();
+  await new Promise(setImmediate);
+  const [observer] = mutations.observers;
+  h.advance(59_999);
+  t.mock.timers.tick(59_999);
+  assert.ok(observer.options);
+  h.advance(1);
+  t.mock.timers.tick(1);
+  assert.equal(observer.options, null);
+  h.page.onAvailability({ type: 'focus', isTrusted: true });
+  assert.equal(h.traffic.length, 1);
 });
 
 test('initial scan requests summaries only and authenticates a fresh show', async () => {
