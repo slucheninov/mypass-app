@@ -33,10 +33,15 @@ fn extension_suites_are_discovered_and_manifest_pins_the_extension_id() {
     // 54: `socialSignInPage.test.js`, 55: `contactForm.test.js`, 56: `totpContext.test.js`,
     // 57: `confirmPassword.test.js`, 58: `saveAfterSubmit.test.js`,
     // 59: `popupTouchIdFirst.test.js`, 60: `passkeySheet.test.js`, 61: `socialSignInStore.test.js`,
-    // 62: `autofillOfferSheet.test.js`).
+    // 62: `autofillOfferSheet.test.js`, 63: `autofillOfferPage.test.js`).
     let found = suites();
-    assert_eq!(found.len(), 62);
-    for pinned in ["passkeySheet", "socialSignInStore", "autofillOfferSheet"] {
+    assert_eq!(found.len(), 63);
+    for pinned in [
+        "passkeySheet",
+        "socialSignInStore",
+        "autofillOfferSheet",
+        "autofillOfferPage",
+    ] {
         assert!(found.contains(&format!("extension/tests/{pinned}.test.js")));
     }
     let manifest: serde_json::Value =

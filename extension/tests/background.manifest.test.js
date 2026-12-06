@@ -52,9 +52,13 @@ assert.ok(
 );
 assert.strictEqual(manifest.action.default_popup, 'popup.html');
 const contentScripts = manifest.content_scripts;
-assert.strictEqual(contentScripts.length, 2, 'two entries: the QR decoder stays top-frame, the rest runs everywhere');
+assert.strictEqual(contentScripts.length, 3, 'early edit listener, QR decoder, and all-frame content script');
 
-const [qrEntry, mainEntry] = contentScripts;
+const [editEntry, qrEntry, mainEntry] = contentScripts;
+assert.deepStrictEqual(editEntry.js, ['autofill-offer-edits.js']);
+assert.deepStrictEqual(editEntry.matches, ['https://*/*']);
+assert.strictEqual(editEntry.run_at, 'document_start');
+assert.ok(!editEntry.all_frames);
 
 assert.deepStrictEqual(qrEntry.js, ['vendor/jsQR.js'], 'the 251 KB QR decoder is its own entry');
 assert.ok(!qrEntry.all_frames, 'the QR decoder must NOT be injected into subframes — it is 82% of the payload and useless there');

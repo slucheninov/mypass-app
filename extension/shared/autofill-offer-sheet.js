@@ -63,6 +63,8 @@ var mypassAutofillOfferSheet = (function () {
       for (const row of model.rows) {
         const item = element('li');
         if (model.rows.length === 1) {
+          item.setAttribute('class', 'candidate');
+          item.setAttribute('id', 'mypass-offer-summary');
           summary(item, row);
         } else {
           const select = button(item, '', () => signIn(row), { className: 'candidate', needsVisibility: true });
@@ -74,8 +76,9 @@ var mypassAutofillOfferSheet = (function () {
       const actions = element('div');
       actions.setAttribute('class', 'actions');
       if (model.rows.length === 1) {
-        button(actions, t('autofillOfferSignIn'), () => signIn(model.rows[0]),
+        const primary = button(actions, t('autofillOfferSignIn'), () => signIn(model.rows[0]),
           { className: 'primary', needsVisibility: true });
+        primary.setAttribute('aria-describedby', 'mypass-offer-summary');
       }
       button(actions, t('autofillOfferNever'), async () => {
         // Keep only Close actionable while the profile storage write is pending.

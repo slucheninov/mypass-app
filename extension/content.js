@@ -538,7 +538,7 @@
   // the browser-only wiring below passes attachIcons so newly-inserted fields get an
   // icon on the same debounce that re-checks for TOTP candidates. The frame gating itself
   // lives in buildMutationSweep above, where it can be exercised with spies instead of a DOM.
-  function observeTotpCandidates(state, onMutation, isTopFrame, offerSave) {
+  function observeTotpCandidates(state, onMutation, isTopFrame, offerSave, watchOfferForm = false) {
     const notifyMutation = typeof onMutation === 'function' ? onMutation : () => {};
     const mayOfferSave = typeof offerSave === 'function' ? offerSave : () => true;
     const sweep = buildMutationSweep({
@@ -566,8 +566,18 @@
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(sweep, 400);
     };
-    const observer = new MutationObserver(scheduleSweep);
-    observer.observe(body, { childList: true, subtree: true });
+    const observer = new MutationObserver((records) => {
+      if (!watchOfferForm || records.some(({ type, target }) =>
+        type === 'childList' || target.matches?.('form, input, textarea, button, fieldset')
+          || target.querySelector?.('form, input, textarea, button'))) scheduleSweep();
+    });
+    observer.observe(body, {
+      childList: true, subtree: true,
+      ...(watchOfferForm && { attributeFilter: [
+        'id', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'type', 'form', 'disabled', 'readonly',
+        'autocomplete', 'action', 'formaction', 'target', 'formtarget', 'method', 'formmethod', 'value'
+      ] })
+    });
 
     // A QR image that finishes loading after this sweep already ran — e.g. a slow network
     // image whose <img> node was already in the DOM at mutation time — is otherwise never
@@ -614,6 +624,171 @@
     const EventCtor = (view && view.Event) || Event;
     input.dispatchEvent(new EventCtor('input', { bubbles: true }));
     input.dispatchEvent(new EventCtor('change', { bubbles: true }));
+  }
+
+  function createAutofillOfferPage({
+    document, location, edits, workerId, workerUrl, passkeyIsOpen, makeSheet, send, now = Date.now
+  }) {
+    const { isNativeSubmitControl, offerSubmitDestination, maybeSubmitFilledLogin } = shared.autofillSettings;
+    const { findAutofillOfferFields, isControlOnPage, isRegistrationActionText } = shared.formDetection;
+    let attempted = false;
+    let active = null;
+    const sheet = makeSheet(act);
+
+    function findTarget(pageUrl) {
+      const fields = findAutofillOfferFields(document);
+      if (!fields || edits.has(fields.form)) return null;
+      const submits = Array.from(document.querySelectorAll('input, button')).filter((control) =>
+        control.form === fields.form && isNativeSubmitControl(control) && isControlOnPage(control)
+      );
+      if (submits.length !== 1) return null;
+      const [submit] = submits;
+      const label = [submit.textContent, submit.value, submit.getAttribute('aria-label'), submit.getAttribute('title')];
+      const formHint = [fields.form.id, typeof fields.form.getAttribute === 'function' && fields.form.getAttribute('name')];
+      if ([...label, ...formHint].some(isRegistrationActionText)) return null;
+      return { ...fields, submit, destination: offerSubmitDestination(fields.form, submit, pageUrl) };
+    }
+
+    function fieldControls({ usernameInput, passwordInput, otpInput }) {
+      return [usernameInput, passwordInput, otpInput].filter(Boolean);
+    }
+
+    function stillEligible(attempt, written) {
+      if (active !== attempt || document.hidden || passkeyIsOpen() || location.href !== attempt.pageUrl
+        || now() >= attempt.deadlineMs) return false;
+      const current = findTarget(attempt.pageUrl);
+      if (!current) return false;
+      const { target } = attempt;
+      return ['form', 'usernameInput', 'passwordInput', 'otpInput', 'submit'].every((key) => target[key] === current[key])
+        && ['action', 'target', 'method'].every((key) => target.destination?.[key] === current.destination?.[key])
+        && fieldControls(target).every((node) => node.value === (written?.get(node) ?? ''));
+    }
+
+    async function sendSafely(message) {
+      try {
+        return await send(message);
+      } catch {
+        return null;
+      }
+    }
+
+    function retire(notify = true) {
+      attempted = true;
+      const attempt = active;
+      active = null;
+      if (!attempt?.sheetId) return;
+      sheet.dismiss({ sheetId: attempt.sheetId });
+      if (notify) void sendSafely({ type: 'autofillOfferAction', sheetId: attempt.sheetId, action: 'unavailable' });
+    }
+
+    function sweep() {
+      if (active && active.phase !== 'applying' && !stillEligible(active)) retire();
+      if (attempted || document.hidden || passkeyIsOpen()) return;
+      const pageUrl = location.href;
+      const target = findTarget(pageUrl);
+      if (!target || fieldControls(target).some((node) => node.value !== '')) return;
+      attempted = true;
+      const attempt = { pageUrl, target, deadlineMs: Infinity, phase: 'looking' };
+      active = attempt;
+      void sendSafely({ type: 'autofillOfferRequest' }).then((response) => {
+        if (active === attempt && response?.type !== 'autofillOfferShown') retire(false);
+      });
+    }
+
+    async function act(message) {
+      const attempt = active;
+      if (!attempt?.sheetId || attempt.sheetId !== message.sheetId) return;
+      if (message.action === 'dismiss' || message.action === 'unavailable') {
+        retire(false);
+        return sendSafely(message);
+      }
+      if (attempt.phase !== 'shown' || !stillEligible(attempt)) {
+        retire();
+        return;
+      }
+      if (message.action === 'never') attempt.phase = 'optingOut';
+      else if (message.action === 'signIn') attempt.phase = 'signingIn';
+      else return;
+      // The exact controls came from the first eligibility scan and were just
+      // revalidated after the card handled the trusted activation.
+      const response = await sendSafely(message);
+      if (active === attempt) {
+        if (message.action === 'never') {
+          if (response?.type === 'autofillOfferNeverSaved') active = null;
+        } else if (response?.type !== 'autofillOfferFillSent') {
+          retire(false);
+        }
+      }
+      return response;
+    }
+
+    function applyFill(message) {
+      const attempt = active;
+      if (!attempt || attempt.phase !== 'signingIn' || attempt.sheetId !== message.autofillOfferId
+        || attempt.pageUrl !== message.url) return;
+      attempt.phase = 'applying';
+      try {
+        if (typeof message.password !== 'string' || !message.password || !stillEligible(attempt)) return;
+        const { usernameInput, passwordInput, otpInput } = attempt.target;
+        const written = new Map();
+        for (const [node, value] of [
+          [usernameInput, message.username], [passwordInput, message.password], [otpInput, message.totp]
+        ]) {
+          if (!node || typeof value !== 'string' || !value) continue;
+          if (!stillEligible(attempt, written)) return;
+          setNativeValue(node, value);
+          written.set(node, value);
+        }
+        if ((!otpInput || written.has(otpInput)) && stillEligible(attempt, written)) {
+          maybeSubmitFilledLogin(passwordInput, null, written.has(passwordInput), null, {
+            ...attempt.target, pageUrl: attempt.pageUrl
+          });
+        }
+      } finally {
+        if (active === attempt) retire(false);
+      }
+    }
+
+    function handleMessage(message, sender) {
+      if (sender?.id !== workerId || sender.tab || sender.url !== workerUrl) return;
+      if (message.type === 'autofillOfferDismiss') {
+        if (active && (!active.sheetId || active.sheetId === message.sheetId)) retire(false);
+        return;
+      }
+      if (message.type === 'applyFill') {
+        applyFill(message);
+        return;
+      }
+      const { sheetId, deadlineMs } = message;
+      const attempt = active;
+      const unavailable = { type: 'autofillOfferUnavailable', sheetId };
+      if (attempt?.phase !== 'looking' || typeof sheetId !== 'string' || !sheetId
+        || message.pageUrl !== attempt.pageUrl || message.origin !== location.origin) return unavailable;
+      if (!Number.isFinite(deadlineMs) || now() >= deadlineMs || !stillEligible(attempt)) {
+        retire(false);
+        return unavailable;
+      }
+      Object.assign(attempt, { sheetId, deadlineMs, phase: 'shown' });
+      if (sheet.show(message)) return { type: 'autofillOfferShown', sheetId };
+      retire(false);
+      return unavailable;
+    }
+
+    function routeChanged() {
+      if (active && active.pageUrl !== location.href) retire();
+    }
+
+    function onInput(event) {
+      if (event.isTrusted === true && active && edits.has(active.target.form)) retire();
+    }
+
+    function dispose() {
+      retire(false);
+      sheet.dispose();
+      edits.stop();
+    }
+
+    return { sweep, retire, routeChanged, onInput, handleMessage, dispose };
   }
 
   // The password fields this script has seen, so a field a show-password toggle turned into
@@ -1525,6 +1700,40 @@
         send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; })
       })
       : null;
+    const offerPage = IS_TOP_FRAME && location.protocol === 'https:' && typeof mypassAutofillOfferEdits !== 'undefined'
+      && mypassAutofillOfferEdits && typeof mypassAutofillOfferSheet !== 'undefined'
+      ? createAutofillOfferPage({
+        document, location, edits: mypassAutofillOfferEdits, workerId: chrome.runtime.id,
+        workerUrl: chrome.runtime.getURL('background-loader.js'),
+        passkeyIsOpen: () => passkeySheet?.isOpen() === true,
+        makeSheet: (send) => mypassAutofillOfferSheet.createController({ document, send }),
+        send: (message) => new Promise((resolve) => {
+          if (!isExtensionContextAlive()) {
+            teardownExtensionContext();
+            resolve(null);
+            return;
+          }
+          sendRuntimeMessage(message, (response) => resolve(chrome.runtime.lastError ? null : response));
+        })
+      })
+      : null;
+    const retireOffer = (event) => {
+      if (event.isTrusted === true) offerPage.retire();
+    };
+    const syncOfferRoute = (event) => {
+      if (event.isTrusted === true) offerPage.routeChanged();
+    };
+    const syncOfferVisibility = (event) => {
+      if (event.isTrusted === true) offerPage.sweep();
+    };
+    if (offerPage) {
+      document.addEventListener('input', offerPage.onInput, true);
+      document.addEventListener('visibilitychange', syncOfferVisibility, true);
+      window.addEventListener('pagehide', retireOffer, true);
+      window.addEventListener('popstate', syncOfferRoute, true);
+      window.addEventListener('hashchange', syncOfferRoute, true);
+      window.navigation?.addEventListener('currententrychange', syncOfferRoute);
+    }
     const runsHere = (feature) => isFeatureEnabledInFrame(feature, IS_TOP_FRAME);
 
     const state = {
@@ -1796,6 +2005,15 @@
     // all safe to call again, and a second pass here simply finds nothing left to do.
     function teardownExtensionContext() {
       passkeySheet?.dispose();
+      if (offerPage) {
+        offerPage.dispose();
+        document.removeEventListener('input', offerPage.onInput, true);
+        document.removeEventListener('visibilitychange', syncOfferVisibility, true);
+        window.removeEventListener('pagehide', retireOffer, true);
+        window.removeEventListener('popstate', syncOfferRoute, true);
+        window.removeEventListener('hashchange', syncOfferRoute, true);
+        window.navigation?.removeEventListener('currententrychange', syncOfferRoute);
+      }
       inlineFill.clear();
       closePanel();
       Array.from(attachedIcons.entries()).forEach(([input, record]) => releaseIcon(input, record));
@@ -1926,6 +2144,7 @@
     }
 
     function togglePanel(input, kind, isNewPassword) {
+      offerPage?.retire();
       const wasOpenForThisInput = !!(openPanel && openPanel.input === input);
       closePanel();
       if (wasOpenForThisInput) return;
@@ -2073,6 +2292,12 @@
 
     let addressSnapshot = null;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'autofillOfferShow' || message?.type === 'autofillOfferDismiss'
+        || (message?.type === 'applyFill' && Object.hasOwn(message, 'autofillOfferId'))) {
+        const response = offerPage?.handleMessage(message, _sender);
+        if (response) sendResponse(response);
+        return;
+      }
       if (message?.type === 'passkeySheetShow' || message?.type === 'passkeySheetDismiss') {
         if (!passkeySheet || _sender?.id !== chrome.runtime.id || _sender.tab
           || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
@@ -2080,6 +2305,7 @@
         if (message.type === 'passkeySheetDismiss') {
           passkeySheet.dismiss({ requestId, sheetId });
         } else if (message.originUrl === location.origin) {
+          offerPage?.retire();
           const type = passkeySheet.show(message) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
           sendResponse({ type, requestId, sheetId });
         }
@@ -2169,6 +2395,7 @@
       }
       if (message.type === 'applyFill') {
         if (_sender?.id !== chrome.runtime.id) return;
+        offerPage?.retire();
         const target = inlineFill.take(message, location.href, document, Date.now());
 
         if (!fillTargetMatches(message.url, location.href)) {
@@ -2210,6 +2437,7 @@
     // Detect the form and request the current domain's credential list on
     // load, but NEVER auto-fill here — filling only happens in response to
     // an explicit "applyFill" message triggered by a popup click (Task 12).
+    offerPage?.sweep();
     const loginForm = findLoginForm();
     if (loginForm) {
       requestCredentials();
@@ -2364,7 +2592,10 @@
     }, true);
 
     mutationObserver = observeTotpCandidates(
-      state, attachIcons, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
+      state, () => {
+        attachIcons();
+        offerPage?.sweep();
+      }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp, !!offerPage
     );
 
     // Social sign-in (shared/social-sign-in.js decides and draws): a trusted click on a "Sign in
@@ -2407,7 +2638,7 @@
       scoreUsernameLikeness, findBestUsernameInput, hostnameMatches, fillTargetMatches, scoreOtpLikeness, findOtpField,
       isFieldVisible, findFillableFields, findLoginForm, resolveFillTargets, resolveApplyFillTargets,
       isNewPasswordCandidate, fillGeneratedPassword, snapshotRegistration, createRegistrationSubmitWatcher, showSaveHintToast,
-      createInlineFillIntent, snapshotInlineControl, setNativeValue,
+      createInlineFillIntent, snapshotInlineControl, setNativeValue, createAutofillOfferPage,
       detectOtpauthLink, detectOtpauthText, isBase32Secret, detectManualSetupKey,
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,

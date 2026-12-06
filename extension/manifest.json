@@ -46,6 +46,11 @@
   },
   "content_scripts": [
     {
+      "matches": ["https://*/*"],
+      "js": ["autofill-offer-edits.js"],
+      "run_at": "document_start"
+    },
+    {
       "matches": ["<all_urls>"],
       "js": ["vendor/jsQR.js"],
       "run_at": "document_idle"

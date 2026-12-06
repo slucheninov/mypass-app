@@ -80,6 +80,39 @@ var mypassAutofillSettings = (function () {
     return '';
   }
 
+  function isNativeSubmitControl(control) {
+    var tag = String(control?.tagName || '').toLowerCase();
+    var type = controlType(control);
+    return (tag === 'input' && (type === 'submit' || type === 'image'))
+      || (tag === 'button' && (type === '' || type === 'submit'));
+  }
+
+  function offerSubmitDestination(form, submit, pageUrl) {
+    // HTMLFormElement has named getters. A field named "getAttribute" must not
+    // change the attributes used to authorize submission.
+    const doc = submit.ownerDocument;
+    const element = doc.defaultView.Element;
+    const attr = (node, name) => element
+      ? element.prototype.getAttribute.call(node, name) : node.getAttribute(name);
+    const baseTarget = doc.querySelector('base[target]')?.getAttribute('target');
+    const target = (attr(submit, 'formtarget') ?? attr(form, 'target')) || baseTarget || '';
+    const method = (attr(submit, 'formmethod') ?? attr(form, 'method') ?? '').toLowerCase();
+    const rawAction = attr(submit, 'formaction') ?? attr(form, 'action');
+    let action;
+    try {
+      action = new URL(rawAction || pageUrl, doc.baseURI || pageUrl);
+    } catch (_) {
+      return null;
+    }
+    return {
+      action: action.href,
+      target: target.toLowerCase(),
+      method,
+      allowed: action.protocol === 'https:' && action.origin === new URL(pageUrl).origin
+        && (!target || target.toLowerCase() === '_self') && method !== 'dialog'
+    };
+  }
+
   // The first real submit control inside the filled form. A button with no type
   // is a submit button. Disabled controls and type=button are skipped. Nothing
   // outside the form is considered, and a missing control means do not submit.
@@ -90,18 +123,24 @@ var mypassAutofillSettings = (function () {
     for (var i = 0; i < controls.length; i++) {
       var control = controls[i];
       if (!control || control.disabled) continue;
-      var tag = String(control.tagName || '').toLowerCase();
-      var type = controlType(control);
-      if (tag === 'input' && (type === 'submit' || type === 'image')) return control;
-      if (tag === 'button' && (type === '' || type === 'submit')) return control;
+      if (isNativeSubmitControl(control)) return control;
     }
     return null;
   }
 
-  function maybeSubmitFilledLogin(passwordInput, settings, wrotePassword, fillTarget) {
-    if (!shouldAutoSubmitLogin(settings, wrotePassword, fillTarget)) return false;
-    if (!passwordInput || !passwordInput.form) return false;
-    var control = loginSubmitControl(passwordInput.form);
+  function maybeSubmitFilledLogin(passwordInput, settings, wrotePassword, fillTarget, offer) {
+    if (!passwordInput?.form) return false;
+    let control;
+    if (offer) {
+      const { form, submit, pageUrl } = offer;
+      if (wrotePassword !== true || passwordInput.form !== form || submit.form !== form
+        || !submit.isConnected || submit.disabled || submit.matches(':disabled') || !isNativeSubmitControl(submit)
+        || !offerSubmitDestination(form, submit, pageUrl)?.allowed) return false;
+      control = submit;
+    } else {
+      if (!shouldAutoSubmitLogin(settings, wrotePassword, fillTarget)) return false;
+      control = loginSubmitControl(passwordInput.form);
+    }
     if (!control || typeof control.click !== 'function') return false;
     control.click();
     return true;
@@ -113,6 +152,8 @@ var mypassAutofillSettings = (function () {
     normalizeAutofillSettings: normalizeAutofillSettings,
     filterSuggestionEntries: filterSuggestionEntries,
     shouldAutoSubmitLogin: shouldAutoSubmitLogin,
+    isNativeSubmitControl: isNativeSubmitControl,
+    offerSubmitDestination: offerSubmitDestination,
     loginSubmitControl: loginSubmitControl,
     maybeSubmitFilledLogin: maybeSubmitFilledLogin
   };
