@@ -426,6 +426,7 @@ mod tests {
             if !has_password {
                 entry.remove_field("Password");
             }
+            let modified_before = entry.modified;
             let history_before = entry.history.clone();
             let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
             f.settings
@@ -458,6 +459,7 @@ mod tests {
                 .with_db(|db| {
                     let entry = db.find_entry(ids.a).unwrap();
                     assert_eq!(entry.field(SIGN_IN_PROVIDER), Some(expected));
+                    assert_eq!(entry.modified, modified_before);
                     assert_eq!(entry.history, history_before);
                     if expected == "password" {
                         assert_eq!(entry.field(SIGN_IN_HOST), Some("gist.github.com"));
@@ -545,7 +547,44 @@ mod tests {
                 .unwrap();
         let entry = persisted.find_entry(ids.a).unwrap();
         assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(entry.modified, Timestamp(1_000));
         assert_eq!(entry.history, history_before);
+    }
+
+    #[test]
+    fn stale_password_fill_preserves_the_external_password_edit_on_save() {
+        use mypass_kdbx::{Timestamp, VaultFile};
+        use mypass_session::sign_in::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
+        use secrecy::SecretString;
+
+        let (mut db, ids) = sample_database();
+        db.find_entry_mut(ids.a).unwrap().modified = Timestamp(1_699_999_998);
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let path = f._dir.path().join("v.kdbx");
+        let key = SecretString::from("pw".to_owned());
+        let (mut external, mut db) = VaultFile::open(&path, &key).unwrap();
+        let changed_at = Timestamp(1_699_999_999);
+        db.update_entry(ids.a, changed_at, |entry| {
+            entry.set_field("Password", "external password", true);
+        })
+        .unwrap();
+        let external_history = db.find_entry(ids.a).unwrap().history.clone();
+        assert_eq!(external_history.len(), 1);
+        external.save(&db, &key).unwrap();
+
+        let reply = send(&f, fill(ids.a, GITHUB));
+        assert_eq!(credential(&reply).1, crate::testing::A_PASSWORD);
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+
+        let (_, persisted) = VaultFile::open(&path, &key).unwrap();
+        let entry = persisted.find_entry(ids.a).unwrap();
+        assert_eq!(entry.field("Password"), Some("external password"));
+        assert_eq!(entry.modified, changed_at);
+        assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("password"));
+        assert_eq!(entry.field(SIGN_IN_HOST), Some("github.com"));
+        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(entry.history, external_history);
     }
 
     #[test]

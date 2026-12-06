@@ -199,7 +199,9 @@ change is done.
   AES-KDF rounds. Argon2 lane limits are those of the local format. During an explicit iCloud
   open or unlock, the selected main file establishes the budget for conflict versions. After a
   backup restore, readback uses the validated backup's cost as its baseline.
-- **Merge.** Two-way merge keyed by UUID.
+- **Merge.** Two-way merge keyed by UUID. Recording sign-in use leaves the entry's `modified`
+  timestamp intact, and merge selects the sign-in fields together by the latest `lastUsed`
+  independently of entry content.
 - **Domain matching.** Always through the Public Suffix List; never suffix heuristics. Credentials
   are offered only on `https` pages: a target whose parsed scheme is not `https` never matches (no
   localhost or IP exception), an `http://` entry is treated as `https://`, and a scheme-less target is

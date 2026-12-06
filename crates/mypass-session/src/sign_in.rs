@@ -137,22 +137,21 @@ pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, n
 }
 
 /// Remembers a confirmed or directly used method. An unchanged method and host follow the
-/// daily refresh interval. Write these fields in place so sign-ins never consume password history.
-/// Stamp the modification time so the updated record can win a vault merge.
+/// daily refresh interval. Sign-in use has its own timestamp, independent of the entry's
+/// modification time and password history.
 pub fn remember_sign_in(
     entry: &mut Entry,
     provider: SignInProvider,
     host: &str,
     now: Timestamp,
 ) -> bool {
-    let host = host.trim();
+    let host = host.trim().to_ascii_lowercase();
     if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
-        && sign_in_host(entry) == Some(host).filter(|host| !host.is_empty())
+        && sign_in_host(entry) == Some(host.as_str()).filter(|host| !host.is_empty())
     {
         return refresh_sign_in_last_used(entry, now);
     }
-    record_sign_in(entry, provider, host, now);
-    entry.modified = now;
+    record_sign_in(entry, provider, &host, now);
     true
 }
 
@@ -165,7 +164,6 @@ pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) -> bool {
         return false;
     };
     entry.set_field(SIGN_IN_LAST_USED, &when, false);
-    entry.modified = now;
     true
 }
 
@@ -297,6 +295,39 @@ mod tests {
                 provider: SignInProvider::Apple,
                 last_used: None,
             })
+        );
+    }
+
+    #[test]
+    fn mixed_case_host_obeys_the_daily_refresh_limit() {
+        let mut entry = Entry::new(Timestamp(0));
+        let provider = SignInProvider::Password;
+        assert!(remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            Timestamp(1_000),
+        ));
+        assert_eq!(sign_in_host(&entry), Some("login.example.com"));
+        assert!(!remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            Timestamp(87_399),
+        ));
+        assert_eq!(
+            sign_in_of(&entry).unwrap().last_used,
+            Some(Timestamp(1_000))
+        );
+        assert!(remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            Timestamp(87_400),
+        ));
+        assert_eq!(
+            sign_in_of(&entry).unwrap().last_used,
+            Some(Timestamp(87_400))
         );
     }
 

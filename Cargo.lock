@@ -2773,6 +2773,7 @@ dependencies = [
 name = "mypass-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ciborium",
  "data-encoding",
  "getrandom 0.4.3",
