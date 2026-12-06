@@ -25,7 +25,7 @@ use crate::app_core::ErrorCode;
 use crate::backups::BackupManager;
 use crate::scheduler::{lock, Scheduler, TaskHandle};
 use crate::settings::{Settings, SettingsPatch, SettingsStore};
-use crate::sign_in::{remember_sign_in, SignInProvider};
+use crate::sign_in::{remember_credential_sign_in, SignInProvider};
 use crate::storage::{
     ConflictResolver, IoResolver, ResolvedStorage, StorageObserver, StorageStatus,
     REMOTE_CHANGE_DEBOUNCE,
@@ -38,7 +38,7 @@ use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 type UnlockAuthorization<'a> = (&'a SettingsStore, &'a dyn Fn(&Settings) -> bool);
@@ -905,10 +905,14 @@ impl VaultSession {
     }
 
     pub(crate) fn now(&self) -> Timestamp {
-        match self.0.deps.scheduler.wall_now().duration_since(UNIX_EPOCH) {
+        match self.wall_now().duration_since(UNIX_EPOCH) {
             Ok(d) => Timestamp(i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
             Err(e) => Timestamp(-i64::try_from(e.duration().as_secs()).unwrap_or(i64::MAX)),
         }
+    }
+
+    pub(crate) fn wall_now(&self) -> SystemTime {
+        self.0.deps.scheduler.wall_now()
     }
 
     /// Installs a freshly opened vault (after saving the previous one), then records it in the
@@ -1331,7 +1335,8 @@ impl VaultSession {
                 .find_entry_mut(used.entry_id)
                 .ok_or(SessionError::NotFound)?;
             let changed = used.sign_in.is_some_and(|(method, host)| {
-                settings.get().remember_social_sign_in && remember_sign_in(entry, method, host, now)
+                settings.get().remember_social_sign_in
+                    && remember_credential_sign_in(entry, method, host, self.wall_now())
             });
             entry.mark_accessed(now);
             Ok((Ok(used.result), changed))

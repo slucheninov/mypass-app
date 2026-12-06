@@ -141,7 +141,7 @@ pub const PERSON_ADDRESS_IDS: &str = "addressIds";
 /// Keys with a dedicated UI that must never appear as generic custom-field rows. The `KPEX_*`
 /// keys are matched by prefix, `MyPass.Address.*` by the exact 14 keys, like the Swift set, and
 /// `MyPass.Person.*` by the exact keys of [`PERSON_FIELDS`].
-const STANDARD_KEYS: [&str; 17] = [
+const STANDARD_KEYS: [&str; 18] = [
     "Title",
     "UserName",
     "Password",
@@ -159,6 +159,7 @@ const STANDARD_KEYS: [&str; 17] = [
     crate::sign_in::SIGN_IN_PROVIDER,
     crate::sign_in::SIGN_IN_LAST_USED,
     crate::sign_in::SIGN_IN_HOST,
+    crate::sign_in::SIGN_IN_EDITED,
 ];
 
 /// Whether `text` is a real calendar date written `YYYY-MM-DD` (years 0001 to 9999, leap years

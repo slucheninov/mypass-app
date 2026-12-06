@@ -15,14 +15,14 @@
 //! draws its ring only on that host. The popup can show a method for a sibling host or a method
 //! without a recorded host.
 
-use mypass_core::entry_ext::{EntryExt, EntryType};
+use mypass_core::entry_ext::{sign_in_time, EntryExt, EntryType, SIGN_IN_LAST_USED};
 use mypass_core::matcher::{credential_candidates, registrable_domain_of};
 use mypass_kdbx::{Database, Entry, Timestamp};
 use mypass_session::fields::is_valid_user_target;
 use mypass_session::session::SessionError;
 use mypass_session::sign_in::{
     last_used_rank, record_sign_in, refresh_sign_in_last_used, remember_sign_in, sign_in_host,
-    sign_in_of, SignInProvider,
+    sign_in_last_used_iso, sign_in_of, SignInProvider,
 };
 use url::Url;
 
@@ -71,29 +71,23 @@ fn most_recent<'a>(entries: impl DoubleEndedIterator<Item = &'a Entry>) -> Optio
 }
 
 fn exact_host_login<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
-    most_recent(
-        candidates
-            .iter()
-            .copied()
-            .filter(|e| sign_in_host(e) == Some(host)),
-    )
-}
-
-fn lookup_target<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
     candidates
         .iter()
         .rev()
         .copied()
         .filter(|e| sign_in_host(e) == Some(host))
-        .max_by_key(|e| sign_in_of(e).and_then(|s| s.last_used).map(|t| t.0))
-        .or_else(|| {
-            most_recent(
-                candidates
-                    .iter()
-                    .copied()
-                    .filter(|e| sign_in_of(e).is_some()),
-            )
-        })
+        .max_by_key(|e| sign_in_time(e, SIGN_IN_LAST_USED))
+}
+
+fn lookup_target<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
+    exact_host_login(candidates, host).or_else(|| {
+        most_recent(
+            candidates
+                .iter()
+                .copied()
+                .filter(|e| sign_in_of(e).is_some()),
+        )
+    })
 }
 
 fn answer(entry: Option<&Entry>) -> Response {
@@ -101,9 +95,9 @@ fn answer(entry: Option<&Entry>) -> Response {
     Response::SocialSignIn {
         enabled: true,
         provider: sign_in.map(|s| s.provider.as_str().to_owned()),
-        last_used: sign_in
-            .and_then(|s| s.last_used)
-            .and_then(Timestamp::to_iso8601),
+        last_used: entry
+            .filter(|_| sign_in.is_some())
+            .and_then(sign_in_last_used_iso),
         host: entry.and_then(sign_in_host).map(str::to_owned),
     }
 }
@@ -380,17 +374,17 @@ mod tests {
                     older,
                     SignInProvider::Google,
                     "www.example.org",
-                    Timestamp(1_000),
+                    Timestamp(now.0 - 7200),
                 );
-                older.accessed = Timestamp(4_000);
-                older.modified = Timestamp(3_000);
-                let mut newer = Entry::new(Timestamp(2_000));
+                older.accessed = Timestamp(now.0 - 60);
+                older.modified = Timestamp(now.0 - 3600);
+                let mut newer = Entry::new(Timestamp(now.0 - 3600));
                 newer.set_field("URL", "https://www.example.org", false);
                 record_sign_in(
                     &mut newer,
                     SignInProvider::Github,
                     "www.example.org",
-                    Timestamp(2_000),
+                    Timestamp(now.0 - 3600),
                 );
                 db.add_entry(db.root_id(), newer, now)?;
                 Ok(())
@@ -399,6 +393,53 @@ mod tests {
         assert_eq!(
             provider_of(&get(&f, "https://www.example.org/signin")).as_deref(),
             Some("github")
+        );
+        assert_eq!(
+            provider_of(&confirm(&f, "https://www.example.org/signin", "google")).as_deref(),
+            Some("google")
+        );
+        assert_eq!(
+            provider_of(&get(&f, "https://www.example.org/signin")).as_deref(),
+            Some("google")
+        );
+        assert_eq!(
+            field(&f, ids.b, SIGN_IN_LAST_USED).as_deref(),
+            Timestamp(1_700_000_000 - 7200).to_iso8601().as_deref(),
+            "confirmation should update the displayed entry, not the more recently accessed one"
+        );
+    }
+
+    #[test]
+    fn exact_host_lookup_orders_offset_and_fractional_use_after_merge() {
+        let (f, ids) = sample_fx();
+        let page = "https://www.example.org/signin";
+        f.session
+            .mutate(|db, now| {
+                let current = db.find_entry_mut(ids.b).unwrap();
+                record_sign_in(current, SignInProvider::Github, "www.example.org", now);
+                let mut other = Entry::new(now);
+                other.set_field("URL", page, false);
+                record_sign_in(&mut other, SignInProvider::Google, "www.example.org", now);
+                let id = other.uuid;
+                db.add_entry(db.root_id(), other, now)?;
+                let mut remote = db.clone();
+                remote.find_entry_mut(id).unwrap().set_field(
+                    SIGN_IN_LAST_USED,
+                    "2023-11-14T20:13:20.501-02:00",
+                    false,
+                );
+                *db = mypass_core::merge::merge(db, &remote);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            get(&f, page),
+            Response::SocialSignIn {
+                enabled: true,
+                provider: Some("google".into()),
+                last_used: Some("2023-11-14T22:13:20.501Z".into()),
+                host: Some("www.example.org".into()),
+            }
         );
     }
 
@@ -467,7 +508,11 @@ mod tests {
         f.session
             .mutate(|db, now| {
                 db.update_entry(ids.a, now, |e| {
-                    mypass_session::sign_in::set_sign_in_provider(e, Some(SignInProvider::Apple));
+                    mypass_session::sign_in::set_sign_in_provider(
+                        e,
+                        Some(SignInProvider::Apple),
+                        std::time::UNIX_EPOCH,
+                    );
                 })?;
                 Ok(())
             })

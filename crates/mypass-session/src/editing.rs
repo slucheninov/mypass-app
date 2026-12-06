@@ -436,6 +436,7 @@ fn apply(
     model: &EntryEditModel,
     mode: UriMatchMode,
     ops: Vec<ResolvedOp>,
+    sign_in_now: SystemTime,
 ) -> Result<(), SessionError> {
     let old_kind = entry.entry_type();
     let new_kind = core_type(model.entry_type);
@@ -555,8 +556,8 @@ fn apply(
     // browser recorded after the editor opened is never overwritten by a stale model.
     match model.sign_in_edit {
         SignInEdit::Unchanged => {}
-        SignInEdit::Set { provider } => set_sign_in_provider(entry, Some(provider)),
-        SignInEdit::Clear => set_sign_in_provider(entry, None),
+        SignInEdit::Set { provider } => set_sign_in_provider(entry, Some(provider), sign_in_now),
+        SignInEdit::Clear => set_sign_in_provider(entry, None, sign_in_now),
     }
 
     // The passkey is removed only on an explicit request, after the field rebuild above (which
@@ -650,7 +651,7 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
         match id {
             None => {
                 let mut entry = Entry::new(now);
-                apply(&mut entry, &model, mode, ops)?;
+                apply(&mut entry, &model, mode, ops, session.wall_now())?;
                 let id = entry.uuid;
                 db.add_entry(group, entry, now)?;
                 Ok((id, true))
@@ -660,7 +661,7 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
                 let mut failure = None;
                 let changed = db.update_entry(id, now, |entry| {
                     let before = entry.clone();
-                    failure = apply(entry, &model, mode, ops).err();
+                    failure = apply(entry, &model, mode, ops, session.wall_now()).err();
                     // Duplicate custom keys (another client) are dropped only with a real change;
                     // an unchanged save stays a no-op.
                     if failure.is_none() && !entry.content_eq(&before) {
@@ -3449,7 +3450,7 @@ mod tests {
                 data: Zeroizing::new(b"second".to_vec()),
             },
         ];
-        let r = apply(&mut entry, &model, mode, ops);
+        let r = apply(&mut entry, &model, mode, ops, UNIX_EPOCH);
         assert!(matches!(r, Err(SessionError::InvalidInput(_))), "{r:?}");
         let key = entry
             .attachments
@@ -3683,6 +3684,60 @@ mod tests {
             .unwrap();
         assert_eq!(row.sign_in_provider, None);
         assert!(row.flags.contains(&crate::dto::SecurityFlag::EmptyPassword));
+    }
+
+    #[test]
+    fn editor_method_switch_and_clear_survive_merging_stale_use() {
+        use crate::sign_in::{record_sign_in, sign_in_host, SignInProvider};
+
+        for edit in [
+            SignInEdit::Set {
+                provider: SignInProvider::Apple,
+            },
+            SignInEdit::Clear,
+        ] {
+            let f = fx();
+            let id = f.create(|m| m.title = "Example".into());
+            f.session
+                .mutate(|db, now| {
+                    let entry = db.find_entry_mut(id).unwrap();
+                    entry.modified = Timestamp(now.0 - 120);
+                    record_sign_in(
+                        entry,
+                        SignInProvider::Google,
+                        "example.com",
+                        Timestamp(now.0 - 60),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let stale = f.db(Clone::clone);
+            let expected = match edit {
+                SignInEdit::Set { provider } => Some(provider),
+                _ => None,
+            };
+            f.edit(id, |m| m.sign_in_edit = edit);
+            let edited = f.db(Clone::clone);
+            let mut later = stale.clone();
+            record_sign_in(
+                later.find_entry_mut(id).unwrap(),
+                SignInProvider::Github,
+                "example.com",
+                Timestamp(NOW.0 + 1),
+            );
+            for (local, remote) in [(&stale, &edited), (&edited, &stale)] {
+                let merged = mypass_core::merge::merge(local, remote);
+                let entry = merged.find_entry(id).unwrap();
+                assert_eq!(sign_in_of(entry).map(|s| s.provider), expected);
+                assert_eq!(sign_in_of(entry).and_then(|s| s.last_used), None);
+                assert_eq!(sign_in_host(entry), None);
+                let used_again = mypass_core::merge::merge(&merged, &later);
+                assert_eq!(
+                    sign_in_of(used_again.find_entry(id).unwrap()).map(|s| s.provider),
+                    Some(SignInProvider::Github)
+                );
+            }
+        }
     }
 
     #[test]

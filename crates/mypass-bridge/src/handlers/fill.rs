@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn credential_fill_records_password_only_when_enabled_and_delivered() {
+    fn credential_response_records_password_only_when_enabled_and_present() {
         use mypass_session::settings::SettingsPatch;
         use mypass_session::sign_in::{
             record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
@@ -471,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_password_fills_preserve_history_and_do_not_save_within_a_day() {
+    fn repeated_password_fills_report_fresh_use_without_editing_history() {
         use mypass_kdbx::Timestamp;
         use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
 
@@ -495,11 +495,10 @@ mod tests {
         let before = entry();
         assert!(!before.history.is_empty());
         let path = f._dir.path().join("v.kdbx");
-        let before_bytes = std::fs::read(&path).unwrap();
-
-        for seconds in 1..=20 {
-            f.sched
-                .set_wall_clock(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds));
+        for millis in [100, 500] {
+            f.sched.set_wall_clock(
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_millis(millis),
+            );
             credential(&send(&f, fill(ids.a, GITHUB)));
         }
         let after = entry();
@@ -507,17 +506,28 @@ mod tests {
         assert_eq!(after.modified, before.modified);
         assert_eq!(
             after.field(SIGN_IN_LAST_USED),
-            before.field(SIGN_IN_LAST_USED)
+            Some("2023-11-14T22:13:20.500Z")
         );
-        assert_eq!(after.usage_count, before.usage_count + 20);
-        assert_eq!(after.accessed, Timestamp(1_700_000_020));
-        assert_eq!(f.session.status().save.state, SaveState::Idle);
-        f.sched.advance(Duration::from_secs(2));
-        assert!(std::fs::read(&path).unwrap() == before_bytes);
+        assert_eq!(after.usage_count, before.usage_count + 2);
+        assert_eq!(after.accessed, Timestamp(1_700_000_000));
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+        let persisted = mypass_kdbx::Database::open(
+            &std::fs::read(path).unwrap(),
+            &secrecy::SecretString::from("pw".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            persisted
+                .find_entry(ids.a)
+                .unwrap()
+                .field(SIGN_IN_LAST_USED),
+            after.field(SIGN_IN_LAST_USED)
+        );
     }
 
     #[test]
-    fn password_fill_refreshes_last_used_at_the_daily_boundary_without_history() {
+    fn password_fill_persists_last_used_without_history() {
         use mypass_kdbx::Timestamp;
         use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
 

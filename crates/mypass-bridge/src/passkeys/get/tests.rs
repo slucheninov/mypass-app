@@ -859,17 +859,29 @@ fn approve_records_passkey_on_its_owner_for_the_exact_origin() {
     );
 
     let before = entry_of(&f, ids.b);
+    f.sched.set_wall_clock(
+        std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_millis(750),
+    );
     assert_eq!(offered(&get_with(&f, 48, &req, origin)), vec![ids.b]);
     verify(&f, ids.b, &success(&approve(&f, 48, ids.b)));
     let after = entry_of(&f, ids.b);
     assert_eq!(
         after.field(SIGN_IN_LAST_USED),
-        before.field(SIGN_IN_LAST_USED)
+        Some("2023-11-14T22:13:20.750Z")
     );
     assert_eq!(after.history, before.history);
+    assert_eq!(after.modified, before.modified);
     assert_eq!(after.usage_count, before.usage_count + 1);
+    f.session.flush().unwrap();
+    let updated = on_disk(&f);
+    assert_eq!(
+        updated.find_entry(ids.b).unwrap().field(SIGN_IN_LAST_USED),
+        after.field(SIGN_IN_LAST_USED)
+    );
+    assert_eq!(offered(&get_with(&f, 49, &req, origin)), vec![ids.b]);
+    verify(&f, ids.b, &success(&approve(&f, 49, ids.b)));
     assert_eq!(f.session.status().save.state, SaveState::Idle);
-    assert_eq!(on_disk(&f), persisted);
+    assert_eq!(on_disk(&f), updated);
 }
 
 #[test]

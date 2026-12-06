@@ -1,6 +1,8 @@
 //! Pure two-way merge, following SyncKit's numbered rules (brief rules 1–7).
-use crate::entry_ext::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
-use chrono::{DateTime, FixedOffset};
+use crate::entry_ext::{
+    sign_in_time, SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+};
+use chrono::{DateTime, Utc};
 use mypass_kdbx::{Database, DeletedObject, Entry, Group, Timestamp, MAX_GROUP_DEPTH};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
@@ -61,11 +63,16 @@ fn sign_in_fields(e: &Entry) -> impl Iterator<Item = &mypass_kdbx::Field> {
 }
 
 fn is_sign_in_field(key: &str) -> bool {
-    matches!(key, SIGN_IN_HOST | SIGN_IN_LAST_USED | SIGN_IN_PROVIDER)
+    matches!(
+        key,
+        SIGN_IN_EDITED | SIGN_IN_HOST | SIGN_IN_LAST_USED | SIGN_IN_PROVIDER
+    )
 }
 
-fn sign_in_last_used(e: &Entry) -> Option<DateTime<FixedOffset>> {
-    DateTime::parse_from_rfc3339(e.field(SIGN_IN_LAST_USED)?).ok()
+fn sign_in_revision(e: &Entry) -> Option<(DateTime<Utc>, bool)> {
+    sign_in_time(e, SIGN_IN_EDITED)
+        .map(|when| (when, true))
+        .max(sign_in_time(e, SIGN_IN_LAST_USED).map(|when| (when, false)))
 }
 
 fn version(e: &Entry, ignore_sign_in: bool) -> impl std::hash::Hash + Eq + '_ {
@@ -103,7 +110,7 @@ fn merge_entry(l: &Entry, r: &Entry) -> Entry {
         (l, r)
     };
     let mut out = winner.clone();
-    if sign_in_last_used(loser) > sign_in_last_used(winner) {
+    if sign_in_revision(loser) > sign_in_revision(winner) {
         out.fields.retain(|f| !is_sign_in_field(&f.key));
         out.fields.extend(sign_in_fields(loser).cloned());
     }
