@@ -12,7 +12,7 @@ import { untranslatedFindings } from "../../test/textScan";
 import en from "../../lib/i18n/locales/en.json";
 import ru from "../../lib/i18n/locales/ru.json";
 import uk from "../../lib/i18n/locales/uk.json";
-import type { FakeBackend } from "../../test/fakeBackend";
+import { apiError, type FakeBackend } from "../../test/fakeBackend";
 
 afterEach(() => setLanguage("en"));
 
@@ -55,6 +55,29 @@ describe("Browser pane", () => {
     const toggle = await screen.findByRole("switch", { name: "Offer to sign in on websites" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    expect(calls(fake, "settingsUpdate").map((call) => call.args.patch)).toEqual([
+      { offerAutofillSignIn: false },
+      { offerAutofillSignIn: true },
+    ]);
+  });
+
+  it("reads the effective offer preference after a persistence failure", async () => {
+    const { fake } = await open();
+    const update = fake.handlers.settingsUpdate;
+    fake.handlers.settingsUpdate = (args) => {
+      if (args.patch.offerAutofillSignIn === false) {
+        fake.state.settings.offerAutofillSignIn = false;
+        throw apiError("io", "Settings write failed");
+      }
+      return update(args);
+    };
+    const user = userEvent.setup();
+    const toggle = await screen.findByRole("switch", { name: "Offer to sign in on websites" });
+    await user.click(toggle);
+    expect(await screen.findByRole("alert")).toBeTruthy();
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
     await user.click(toggle);
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));

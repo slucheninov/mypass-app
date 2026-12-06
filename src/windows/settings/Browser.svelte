@@ -37,6 +37,8 @@
 
   async function setOfferAutofillSignIn(offerAutofillSignIn: boolean) {
     settingError = await applyPatch({ offerAutofillSignIn });
+    // The failed save can still change the setting in Rust's memory.
+    if (settingError) await settings.load().catch(() => {});
   }
 
   // The machine-readable reason the bridge is down (other than the pairing list), as a message.
