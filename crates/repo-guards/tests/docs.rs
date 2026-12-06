@@ -505,6 +505,47 @@ fn sg11_checks_the_google_ring_before_approving_the_passkey() {
 }
 
 #[test]
+fn run_md_pins_autofill_offer_checks() {
+    let run = read("RUN.md");
+    let range = "(AF1\u{2013}AF8)";
+    assert_eq!(
+        run.matches(range).count(),
+        1,
+        "missing or duplicate {range}"
+    );
+    let (_, block) = run.split_once(range).unwrap();
+    let block = block.split("\n## ").next().unwrap();
+    let mut sections = block.split("\n### AF");
+    assert!(
+        !sections.next().unwrap().trim().is_empty(),
+        "{range} needs setup instructions"
+    );
+    for number in 1..=8 {
+        let marker = format!("\n### AF{number} ");
+        assert_eq!(
+            run.matches(&marker).count(),
+            1,
+            "missing or duplicate AF{number}"
+        );
+        let section = sections.next().unwrap_or_default();
+        assert!(
+            section.starts_with(&format!("{number} ")),
+            "missing or out-of-order AF{number}"
+        );
+        assert!(
+            section.contains("\n- [ ] "),
+            "AF{number} needs a checklist item"
+        );
+        assert!(section.contains("\u{41e}\u{447}\u{456}\u{43a}\u{443}\u{454}\u{442}\u{44c}\u{441}\u{44f}, \u{449}\u{43e}"), "AF{number} needs an expected result");
+    }
+    assert!(sections.next().is_none());
+    let agents = read("AGENTS.md");
+    assert!(agents
+        .lines()
+        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("AF1 to AF8")));
+}
+
+#[test]
 fn run_md_pins_tray_extension_and_duplicate_regressions() {
     let run = read("RUN.md");
     assert_eq!(run.matches("**P14 ").count(), 1);
