@@ -577,6 +577,7 @@ var mypassSocialSignIn = (function () {
   var FIND_RETRY_MS = [1000, 2500, 5000];
   var LAYOUT_POLL_MS = 100;
   var LAYOUT_POLL_TICKS = 20;
+  var COLLISION_RECHECK_MS = 100;
 
   // Starts the page side: records trusted sign-in clicks while the setting is on, and rings the
   // button remembered for exactly this host. `env` is the page's world (content.js passes the
@@ -643,6 +644,7 @@ var mypassSocialSignIn = (function () {
       if (highlight.resizeObserver) highlight.resizeObserver.disconnect();
       if (highlight.mutationObserver) highlight.mutationObserver.disconnect();
       if (highlight.frame != null) env.cancelAnimationFrame(highlight.frame);
+      stopCollisionRecheck(highlight);
       stopLayoutPoll(highlight);
       if (typeof highlight.host.remove === 'function') highlight.host.remove();
       highlight = null;
@@ -664,6 +666,7 @@ var mypassSocialSignIn = (function () {
         || rect.width !== last.width || rect.height !== last.height;
       if (!force && !moved) return;
       if (moved) highlight.probedStableRect = false;
+      stopCollisionRecheck(highlight);
       highlight.rect = rect;
       var box = placeHighlight(highlight.host, rect, win.scrollX, win.scrollY);
       placeBadge(doc, win, highlight, box);
@@ -682,6 +685,20 @@ var mypassSocialSignIn = (function () {
     }
     function scheduleForcedPlace() {
       schedulePlace(true);
+    }
+    function stopCollisionRecheck(shown) {
+      if (shown.collisionRecheck == null) return;
+      win.clearTimeout(shown.collisionRecheck);
+      shown.collisionRecheck = null;
+    }
+    function scheduleCollisionRecheck(shown) {
+      if (shown.hasActions || shown.collisionRecheck != null) return;
+      // Layout mutations can move neighboring controls without moving the target.
+      // One trailing timer bounds scans even while mutations arrive every frame.
+      shown.collisionRecheck = win.setTimeout(function () {
+        shown.collisionRecheck = null;
+        if (highlight === shown && alive()) scheduleForcedPlace();
+      }, COLLISION_RECHECK_MS);
     }
     function stopLayoutPoll(shown) {
       if (shown.layoutPoll == null) return;
@@ -703,19 +720,6 @@ var mypassSocialSignIn = (function () {
       // MutationObserver's attributeFilter cannot express the aria-* prefix.
       return name === 'class' || name === 'style' || name === 'hidden' || name === 'role'
         || (name && name.startsWith('aria-'));
-    }
-    function containsBadgeControl(node) {
-      return node?.matches?.(INTERACTIVE_CONTROLS) || node?.querySelector?.(INTERACTIVE_CONTROLS);
-    }
-    function affectsBadgeCollisions(record) {
-      if (!affectsLayout(record)) return false;
-      if (record.target?.closest?.(INTERACTIVE_CONTROLS)) return true;
-      if (record.type === 'childList') {
-        return Array.prototype.some.call(record.addedNodes || [], containsBadgeControl)
-          || Array.prototype.some.call(record.removedNodes || [], containsBadgeControl);
-      }
-      // Changing a role can remove a control from the selector as well as add one.
-      return record.attributeName === 'role' || containsBadgeControl(record.target);
     }
     function show(provider, version) {
       clearHighlight();
@@ -739,7 +743,7 @@ var mypassSocialSignIn = (function () {
       doc.documentElement.appendChild(overlay.host);
       var shown = { host: overlay.host, badge: overlay.badge, target: target, provider: provider, version: version,
         hasActions: !!actions, rect: null, frame: null, forcePlace: false,
-        layoutPoll: null, pollTicks: 0, probedStableRect: false };
+        collisionRecheck: null, layoutPoll: null, pollTicks: 0, probedStableRect: false };
       highlight = shown;
       if (typeof env.ResizeObserver === 'function') {
         shown.resizeObserver = new env.ResizeObserver(guarded(scheduleForcedPlace));
@@ -755,7 +759,8 @@ var mypassSocialSignIn = (function () {
             shown.probedStableRect = true;
             startLayoutPoll(shown);
           }
-          schedulePlace(!shown.hasActions && records.some(affectsBadgeCollisions));
+          scheduleCollisionRecheck(shown);
+          schedulePlace(false);
         }));
         shown.mutationObserver.observe(doc.body, { childList: true, subtree: true, attributes: true });
       }

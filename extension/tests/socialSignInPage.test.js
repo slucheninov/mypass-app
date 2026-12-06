@@ -27,7 +27,10 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
   const observers = [];
   const mutations = [];
   const intervals = new Map();
+  const timeouts = new Map();
   let nextInterval = 0;
+  let nextTimeout = 0;
+  let elapsed = 0;
   const context = { alive: true };
   let rect = { left: 10, top: 20, width: 100, height: 40 };
   const button = {
@@ -64,6 +67,8 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
     scrollX: 0, scrollY: 0, navigator: {}, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
     setInterval(fn) { intervals.set(++nextInterval, fn); return nextInterval; },
     clearInterval(id) { intervals.delete(id); },
+    setTimeout(fn, ms) { timeouts.set(++nextTimeout, { fn, due: elapsed + ms }); return nextTimeout; },
+    clearTimeout(id) { timeouts.delete(id); },
   });
   const changed = { fns: [], addListener(fn) { this.fns.push(fn); }, removeListener(fn) { this.fns = this.fns.filter((f) => f !== fn); } };
   const sent = [];
@@ -101,9 +106,17 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
   };
   return {
     env, button, buttons, rendered, sent, replies, actionReplies, frames, retries, observers, mutations, intervals,
-    context, doc, win, changed,
+    context, doc, win, changed, timeouts,
     mutate: (...records) => mutations.filter((observer) => observer.connected).forEach(({ callback }) => callback(records)),
     tickLayout: () => [...intervals.values()].forEach((fn) => fn()),
+    advanceTimers(ms) {
+      elapsed += ms;
+      for (const [id, { fn, due }] of timeouts) {
+        if (due > elapsed) continue;
+        timeouts.delete(id);
+        fn();
+      }
+    },
     moveTo: (next) => { rect = next; },
     flushFrames: () => frames.splice(0).forEach((fn) => fn()),
     click: () => doc.dispatch('click', { isTrusted: true, target: button }),
@@ -670,15 +683,33 @@ test('adding and removing an absolute control repositions the badge without a re
   blocker.style = { position: 'absolute' };
   blocker.matches = (selector) => selector.includes('button');
   w.mutate({ type: 'childList', target: w.doc.body, addedNodes: [blocker], removedNodes: [] });
+  w.advanceTimers(100);
   w.flushFrames();
   assert.equal(host.style.top, '196px');
   assert.equal(badge.style.top, '100%');
 
   w.buttons.pop();
   w.mutate({ type: 'childList', target: w.doc.body, addedNodes: [], removedNodes: [blocker] });
+  w.advanceTimers(100);
   w.flushFrames();
   assert.equal(host.style.top, '196px');
   assert.equal(badge.style.bottom, '100%');
+});
+
+test('a spacer moves an existing control into the badge without moving the target', () => {
+  const w = layoutWorld();
+  const blocker = addNearbyControl(w, 'Continue with passkey', 100, 110, 260, 38);
+  social.startPage(w.env);
+  const { host, badge } = ringParts(w);
+  assert.equal(badge.style.bottom, '100%');
+
+  const spacer = w.doc.createElement('div');
+  blocker.getBoundingClientRect = () => ({ left: 100, top: 154, width: 260, height: 38 });
+  w.mutate({ type: 'childList', target: w.doc.body, addedNodes: [spacer], removedNodes: [] });
+  w.advanceTimers(100);
+  w.flushFrames();
+  assert.equal(host.style.top, '196px');
+  assert.equal(badge.style.top, '100%');
 });
 
 for (const blockInside of [false, true]) {
@@ -735,8 +766,9 @@ test('brief layout checks catch position-only shifts after mount and after a lat
   assert.equal(host.style.top, '251px');
 });
 
-test('steady mutations skip collision scans and the layout poll stops at stable geometry', () => {
+test('steady style mutations cap collision scans, keep a trailing recheck and let the layout poll stop', () => {
   const w = layoutWorld();
+  const unrelated = addNearbyControl(w, 'Help', 500, 300, 75, 38);
   social.startPage(w.env);
   let collisionScans = 0;
   w.doc.querySelectorAll = () => {
@@ -744,17 +776,36 @@ test('steady mutations skip collision scans and the layout poll stops at stable 
     return w.buttons;
   };
   for (let i = 0; i < 50; i += 1) {
-    w.mutate({ type: 'childList' });
+    w.mutate({ type: 'attributes', attributeName: 'style', target: unrelated });
+    w.advanceTimers(16);
     w.flushFrames();
     w.tickLayout();
   }
-  assert.equal(collisionScans, 0);
+  assert.ok(collisionScans <= 8, `scanned ${collisionScans} times in 800 ms`);
   assert.equal(w.intervals.size, 0);
 
-  // A queued mutation must not swallow a resize of another control in the same frame.
+  unrelated.getBoundingClientRect = () => ({ left: 100, top: 154, width: 260, height: 38 });
+  w.mutate({ type: 'attributes', attributeName: 'style', target: unrelated });
+  w.flushFrames();
+  assert.equal(ringParts(w).badge.style.bottom, '100%');
+  w.advanceTimers(100);
+  w.flushFrames();
+  assert.equal(ringParts(w).badge.style.top, '100%');
+});
+
+test('a queued mutation must not swallow a resize of another control in the same frame', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  let collisionScans = 0;
+  w.doc.querySelectorAll = () => {
+    collisionScans += 1;
+    return w.buttons;
+  };
   addNearbyControl(w, 'Continue with passkey', 100, 154, 260, 38);
   w.mutate({ type: 'childList' });
   w.observers[0].fire();
+  w.flushFrames();
+  w.advanceTimers(100);
   w.flushFrames();
   assert.equal(collisionScans, 1);
   assert.equal(ringParts(w).badge.style.top, '100%');
@@ -792,9 +843,11 @@ test('disabling the overlay disconnects its body observer and stops layout check
   assert.equal(observer.options.attributes, true);
   assert.equal(w.intervals.size, 1);
   w.mutate({ type: 'childList' });
+  assert.equal(w.timeouts.size, 1);
   w.setting(false);
   w.flushFrames();
   assert.equal(w.rendered.length, 0);
+  assert.equal(w.timeouts.size, 0);
   assert.equal(observer.connected, false);
   assert.equal(w.observers[0].connected, false);
   assert.equal(w.intervals.size, 0);
