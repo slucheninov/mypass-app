@@ -1367,6 +1367,24 @@ test("a new click survives cleanup of an earlier in-flight social Save", async (
   assert.deepEqual(local[unconfirmedKey][shop], replacement);
 });
 
+test("stale receipts at the host cap cannot evict an acknowledged click", async (t) => {
+  const f = cardFixture(t);
+  const stale = { provider: "apple", firstSeen: Date.now() - 500, lastSeen: Date.now() - 500 };
+  local[shownKey] = Object.fromEntries(
+    Array.from({ length: 199 }, (_, index) => [`closed-${index}.example`, stale]),
+  );
+  const otherHost = "still-live.example";
+  local[unconfirmedKey][otherHost] = stale;
+  local[shownKey][otherHost] = stale;
+  replies = [noLogin, noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  assert.deepEqual(await f.action("close"), { type: "ok" });
+  resetSocialSignInStateForTests();
+  assert.deepEqual(await f.requestCard(f.other), unavailableCard);
+  assert.deepEqual(local[shownKey], { [shop]: f.original, [otherHost]: stale });
+});
+
 test("a failed visible receipt write retires the social card", async (t) => {
   const f = cardFixture(t);
   replies = [noLogin];

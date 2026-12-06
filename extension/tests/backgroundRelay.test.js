@@ -297,6 +297,7 @@ function offerFixture({ host = 'example.com', stored = {}, nativeOffer } = {}) {
       else reply(validOffer);
     } else if (message.type === 'fillCredential') state.fill(reply);
     else if (message.type === 'getSocialSignIn' && state.social) state.social(reply);
+    else if (message.type === 'recordSocialSignIn' && state.confirmSocial) state.confirmSocial(reply);
     else if (message.type === 'passkeyGet' && state.passkey) state.passkey(reply);
     else reply(state.status);
   };
@@ -641,7 +642,7 @@ function socialCompetitionFixture(t, options = {}) {
   };
 }
 
-for (const timing of ['before lookup', 'during lookup', 'before visibility']) {
+for (const timing of ['before lookup', 'during lookup', 'before visibility', 'during visibility']) {
   test(`an autofill reservation parks an unseen social card (${timing})`, async (t) => {
     let finishOffer;
     let finishLookup;
@@ -655,21 +656,36 @@ for (const timing of ['before lookup', 'during lookup', 'before visibility']) {
       await new Promise(setImmediate);
       assert.equal(typeof finishLookup, 'function');
     }
-    if (timing === 'before visibility') {
+    const mounted = timing === 'before visibility' || timing === 'during visibility';
+    if (mounted) {
       assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+    }
+    let visible;
+    let finishVisibility;
+    if (timing === 'during visibility') {
+      const { set } = chrome.storage.local;
+      chrome.storage.local.set = (values, cb) => {
+        if (!finishVisibility && Object.hasOwn(values, 'socialSaveCardShown')) {
+          set(values, () => { finishVisibility = cb; });
+        } else set(values, cb);
+      };
+      visible = f.visible(f.shows()[0].message.cardId);
+      await new Promise(setImmediate);
+      assert.equal(typeof finishVisibility, 'function');
     }
     const offer = f.request();
     await new Promise(setImmediate);
     assert.equal(typeof finishOffer, 'function');
     if (finishLookup) finishLookup();
-    if (timing !== 'before visibility') {
+    if (!mounted) {
       assert.deepStrictEqual(await (social || f.requestCard()), { type: 'socialSaveCardWaiting' });
     }
-    const earlierShows = timing === 'before visibility' ? 1 : 0;
+    const earlierShows = mounted ? 1 : 0;
     assert.equal(f.shows().length, earlierShows);
     if (earlierShows) {
       const { cardId } = f.shows()[0].message;
-      assert.deepStrictEqual(await f.visible(cardId), { type: 'socialSaveCardUnavailable' });
+      if (finishVisibility) finishVisibility();
+      assert.deepStrictEqual(await (visible || f.visible(cardId)), { type: 'socialSaveCardUnavailable' });
       assert.ok(f.delivered.some(({ message }) => message.type === 'socialSaveCardDismiss' && message.cardId === cardId));
     }
     assert.equal(f.retries().length, 0);
@@ -688,6 +704,32 @@ for (const timing of ['before lookup', 'during lookup', 'before visibility']) {
     assert.equal(f.native.filter(({ type }) => type === 'getSocialSignIn').length, timing === 'before lookup' ? 1 : 2);
   });
 }
+
+test('a preempted social Save receives its own native Locked reply', async (t) => {
+  const f = socialCompetitionFixture(t);
+  const session = {};
+  chrome.storage.session = {
+    get: (_keys, cb) => cb({ ...session }),
+    set: (values, cb) => { Object.assign(session, values); cb(); },
+    remove: (keys, cb) => { for (const key of [].concat(keys)) delete session[key]; cb(); },
+  };
+  const original = { ...f.stored.socialSignInUnconfirmed['example.com'] };
+  assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+  const { cardId } = f.shows()[0].message;
+  assert.deepStrictEqual(await f.visible(cardId), { type: 'ok' });
+
+  let finishSave;
+  f.state.confirmSocial = (reply) => { finishSave = () => reply({ type: 'locked' }); };
+  const saving = f.invoke({ type: 'socialSaveCardAction', cardId, action: 'save' });
+  await new Promise(setImmediate);
+  assert.equal(typeof finishSave, 'function');
+  await f.request();
+  assert.ok(f.shown());
+  finishSave();
+  assert.deepStrictEqual(await saving, { type: 'locked' });
+  assert.deepStrictEqual(f.stored.socialSignInUnconfirmed['example.com'], original);
+  assert.equal(session.socialSignInConfirmations, undefined);
+});
 
 test('a checking passkey target blocks social until it releases the page sheet', async (t) => {
   const f = socialCompetitionFixture(t);

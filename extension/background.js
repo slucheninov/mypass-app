@@ -3011,16 +3011,25 @@ function socialSaveClickIsRecent(observation, now = Date.now()) {
   return !!observation && now - observation.lastSeen <= SOCIAL_SAVE_CARD_CLICK_MS;
 }
 
-function socialSaveReceipts(stored, now) {
-  // Reuse the observation schema and its 200-host cap. Receipts expire with their click.
-  const receipts = socialSignIn.pruneUnconfirmed(stored[SOCIAL_SAVE_CARD_SHOWN_KEY], now);
-  return Object.fromEntries(Object.entries(receipts).filter(([, observation]) => socialSaveClickIsRecent(observation, now)));
+function socialSaveReceipts(receipts, records, neverAsk, now) {
+  // Start with the capped observations so receipts for dismissed or replaced clicks
+  // cannot crowd out a receipt for a current click.
+  const eligible = Object.entries(records).filter(([host, observation]) =>
+    socialSaveClickIsRecent(observation, now) && !neverAsk.includes(host));
+  const currentHosts = Object.fromEntries(eligible.map(([host]) => [host, observationForHost(receipts, host)]));
+  const normalized = socialSignIn.pruneUnconfirmed(currentHosts, now);
+  return Object.fromEntries(eligible.filter(([host, observation]) =>
+    socialSignIn.sameObservation(observationForHost(normalized, host), observation)));
 }
 
-function readSocialSaveReceipts() {
-  return withSocialSignInProfile(async () => socialSaveReceipts(
-    await readSocialSignInProfile([SOCIAL_SAVE_CARD_SHOWN_KEY]), Date.now(),
-  ));
+function readSocialSaveReceipt(host) {
+  return withSocialSignInProfile(async () => {
+    const stored = await readSocialSignInProfile([SOCIAL_SAVE_CARD_SHOWN_KEY]);
+    const receipt = observationForHost(stored[SOCIAL_SAVE_CARD_SHOWN_KEY] ?? {}, host);
+    const now = Date.now();
+    const normalized = observationForHost(socialSignIn.pruneUnconfirmed({ [host]: receipt }, now), host);
+    return socialSaveClickIsRecent(normalized, now) ? normalized : undefined;
+  });
 }
 
 function sendSocialSaveCardMessage(record, message) {
@@ -3105,11 +3114,11 @@ function retrySocialSaveCards({ tabId, host }) {
       if (socialSaveWaiters.get(waiter.tabId) !== waiter) return;
       const status = await socialSaveCardPageStatus(waiter);
       const current = await currentSocialSignInObservation(waiter);
-      const receipts = await readSocialSaveReceipts();
+      const receipt = await readSocialSaveReceipt(waiter.host);
       if (socialSaveWaiters.get(waiter.tabId) !== waiter) return;
       if (status === SOCIAL_SAVE_CARD_UNAVAILABLE || !socialSaveClickIsRecent(waiter.observation)
         || !socialSignIn.sameObservation(current, waiter.observation)
-        || socialSignIn.sameObservation(observationForHost(receipts, waiter.host), waiter.observation)) {
+        || socialSignIn.sameObservation(receipt, waiter.observation)) {
         dropSocialSaveWaiter(waiter);
         return;
       }
@@ -3147,9 +3156,9 @@ async function prepareSocialSaveCard(card) {
     await loadSocialSignInSetting();
     if (!liveSocialSaveCard(card) || socialSignInKnownOff()) return SOCIAL_SAVE_CARD_UNAVAILABLE;
     const observation = await currentSocialSignInObservation(card);
-    const receipts = await readSocialSaveReceipts();
+    const receipt = await readSocialSaveReceipt(card.host);
     if (!liveSocialSaveCard(card) || !socialSaveClickIsRecent(observation)
-      || socialSignIn.sameObservation(observationForHost(receipts, card.host), observation)) {
+      || socialSignIn.sameObservation(receipt, observation)) {
       return SOCIAL_SAVE_CARD_UNAVAILABLE;
     }
 
@@ -3231,19 +3240,32 @@ async function noteSocialSaveCardVisible(message, sender) {
       const now = Date.now();
       const records = socialSignIn.pruneUnconfirmed(stored[SOCIAL_SIGN_IN_UNCONFIRMED_KEY], now);
       if (!liveSocialSaveCard(card) || card.claimed || socialSaveCardPriority(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
-      if (pruneSocialSignInNeverAsk(stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY]).includes(card.host)
+      const neverAsk = pruneSocialSignInNeverAsk(stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY]);
+      if (neverAsk.includes(card.host)
         || !socialSignIn.sameObservation(observationForHost(records, card.host), card.observation)) {
         retireSocialSaveCard(card);
         return SOCIAL_SAVE_CARD_UNAVAILABLE;
       }
-      const receipts = socialSaveReceipts(stored, now);
-      await writeLocalProfile({
-        [SOCIAL_SAVE_CARD_SHOWN_KEY]: socialSaveReceipts({
-          [SOCIAL_SAVE_CARD_SHOWN_KEY]: { ...receipts, [card.host]: card.observation },
-        }, now),
-      });
-      if (!liveSocialSaveCard(card) || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
-      card.visible = true;
+      const receipts = socialSaveReceipts(stored[SOCIAL_SAVE_CARD_SHOWN_KEY] ?? {}, records, neverAsk, now);
+      const next = socialSignIn.pruneUnconfirmed({ ...receipts, [card.host]: card.observation }, now);
+      if (!socialSignIn.sameObservation(observationForHost(next, card.host), card.observation)) {
+        retireSocialSaveCard(card);
+        return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      }
+      await writeLocalProfile({ [SOCIAL_SAVE_CARD_SHOWN_KEY]: next });
+      if (liveSocialSaveCard(card) && !card.claimed) {
+        card.visible = true;
+      } else {
+        // A preempted card has already parked its retry. Resolve the receipt within
+        // this profile transaction so the waiter can only read the settled result.
+        try {
+          await writeLocalProfile({ [SOCIAL_SAVE_CARD_SHOWN_KEY]: receipts });
+          return SOCIAL_SAVE_CARD_UNAVAILABLE;
+        } catch (_) {
+          // The receipt is already stored. Acknowledge it and keep the card retired.
+          retireSocialSaveCard(card);
+        }
+      }
       return { type: "ok" };
     } catch (_) {
       retireSocialSaveCard(card);
@@ -3274,6 +3296,7 @@ async function actOnSocialSaveCard(message, sender) {
     }
 
     const attempt = await sendSocialSignInConfirmation(card, (secret) => Boolean(secret) && permitted());
+    if (attempt?.response?.type === "locked") return { type: "locked" };
     if (!permitted() || !confirmationView(attempt?.response, card)) return refused();
     await clearMatchingSocialSignInObservation(card, permitted);
     return permitted() ? { type: "ok" } : refused();
