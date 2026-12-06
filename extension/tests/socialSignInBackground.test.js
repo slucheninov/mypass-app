@@ -1452,6 +1452,41 @@ test("an unseen social contender releases a second tab without spending the clic
   assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
 });
 
+for (const timing of ["before notification", "after notification"]) {
+  test(`a stale request preserves the current social waiter (${timing})`, async (t) => {
+    const f = cardFixture(t);
+    const trigger = { navigationStart: Date.now() };
+    const stale = { ...f.original, firstSeen: f.original.firstSeen - 1, lastSeen: f.original.lastSeen - 1 };
+    const requestObservation = (observation) =>
+      request({ type: "socialSaveCardRequest", trigger, observation }, f.other);
+    const retries = () => f.delivered.filter(({ message }) => message.type === "socialSaveCardRetry");
+    const release = async () => {
+      assert.deepEqual(await f.action("unavailable"), { type: "ok" });
+      await new Promise(setImmediate);
+    };
+    replies = [noLogin, noLogin];
+    assert.deepEqual(await f.requestCard(), { type: "socialSaveCardMounted" });
+    assert.deepEqual(await requestObservation(f.original), { type: "socialSaveCardWaiting" });
+    assert.equal(retries().length, 0);
+    if (timing === "after notification") {
+      await release();
+      assert.equal(retries().length, 1);
+    }
+
+    assert.deepEqual(await requestObservation(stale), unavailableCard);
+    if (timing === "before notification") await release();
+    else await new Promise(setImmediate);
+    assert.equal(retries().length, timing === "before notification" ? 1 : 2);
+    assert.deepEqual(retries().at(-1), {
+      tabId: f.other.tab.id, target: { frameId: 0, documentId: f.other.documentId },
+      message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin, observation: f.original },
+    });
+    assert.deepEqual(await requestObservation(f.original), { type: "socialSaveCardMounted" });
+    assert.deepEqual(f.shows.at(-1).observation, f.original);
+    assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
+  });
+}
+
 test("an early Not now consumes the card before a delayed acknowledgement", async (t) => {
   const f = cardFixture(t);
   let finish;

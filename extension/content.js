@@ -946,12 +946,10 @@
 
     async function requestIfReady() {
       const current = liveTrigger();
-      if (!current || document.hidden || inFlight) return;
-      const observation = matchesObservation(current.pendingObservation, current) ? current.pendingObservation : null;
-      if (!current.pending && !observation) return;
-      current.pendingObservation = null;
+      if (!current?.pending || document.hidden || inFlight) return;
       current.pending = false;
-      if (observation) current.lastRequestedObservation = observation;
+      const observation = current.latestObservation;
+      if (observation && !matchesObservation(observation, current)) return;
       inFlight = { trigger: current, observation };
       try {
         await send({
@@ -975,12 +973,19 @@
       click = { provider: message.provider, clickId: message.clickId, clickedAt, departed: false };
     }
 
-    function noteObservationChanged(observation) {
-      const current = liveTrigger();
-      if (!current) return;
-      current.pendingObservation = matchesObservation(observation, current)
-        && !sameObservation(observation, current.lastRequestedObservation) ? observation : null;
+    function queueObservation(current, observation, retry = false) {
+      if (!current || !matchesObservation(observation, current)) return;
+      const latest = current.latestObservation;
+      // Retain the newest timestamp after dispatch. Only a worker retry requeues
+      // the same click. Distinct clicks with equal timestamps follow arrival order.
+      if (latest && (observation.lastSeen < latest.lastSeen || (!retry && sameObservation(observation, latest)))) return;
+      current.latestObservation = observation;
+      current.pending = true;
       void requestIfReady();
+    }
+
+    function noteObservationChanged(observation) {
+      queueObservation(liveTrigger(), observation);
     }
 
     function onDeparture(event) {
@@ -1048,11 +1053,8 @@
       const samePage = message.pageUrl === pageUrl && message.origin === location.origin;
       if (message.type === 'socialSaveCardDismiss') {
         if (message.cardId === mountedId) dismissMounted(message.reason);
-      } else if (message.type === 'socialSaveCardRetry' && samePage && current
-        && matchesObservation(message.observation, current)) {
-        // A storage change may have replaced the observation sampled by the worker.
-        current.pendingObservation ??= message.observation;
-        void requestIfReady();
+      } else if (message.type === 'socialSaveCardRetry' && samePage) {
+        queueObservation(current, message.observation, true);
       } else if (message.type === 'socialSaveCardShow' && samePage && current && inFlight?.trigger === current
         && matchesObservation(message.observation, current) && message.provider === message.observation.provider
         && (!inFlight.observation || sameObservation(message.observation, inFlight.observation))

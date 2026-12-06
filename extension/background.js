@@ -3063,6 +3063,7 @@ function retireSocialSaveCard(card, reason, dismiss = true) {
     });
   }
   if (card.observation) retrySocialSaveCards({ host: card.host });
+  else if (socialSaveWaiters.has(card.tabId)) retrySocialSaveCards({ tabId: card.tabId });
 }
 
 function revokeSocialSaveCards(reason, dismiss = true) {
@@ -3125,9 +3126,11 @@ function retrySocialSaveCards({ tabId, host }) {
         dropSocialSaveWaiter(waiter);
         return;
       }
-      if (status === SOCIAL_SAVE_CARD_WAITING || socialSaveCardPriority(waiter)
+      if (waiter.notified || status === SOCIAL_SAVE_CARD_WAITING || socialSaveCardPriority(waiter)
         || socialSaveCards.has(waiter.tabId) || socialSaveCardContender(waiter)) return;
-      dropSocialSaveWaiter(waiter);
+      // The page can queue this retry while hidden or while a request is in flight.
+      // Keep the waiter until its observation is claimed.
+      waiter.notified = true;
       void sendSocialSaveCardMessage(waiter, {
         type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin, observation: waiter.observation,
       });
@@ -3143,7 +3146,6 @@ async function requestSocialSaveCard({ trigger, observation: expectedObservation
   retireSocialSaveCard(earlier);
   const host = socialSignIn.httpsHost(source.pageUrl);
   if (!host) return SOCIAL_SAVE_CARD_UNAVAILABLE;
-  dropSocialSaveWaiter(socialSaveWaiters.get(source.tabId));
   const card = { ...source, host, deadlineMs: Infinity };
   card.requestEnded = new Promise((resolve) => { card.endRequest = resolve; });
   // Track the document even while loading the profile so a navigation or lock can
@@ -3161,10 +3163,18 @@ async function prepareSocialSaveCard(card, trigger, expectedObservation) {
     const observation = await currentSocialSignInObservation(card);
     const receipt = await readSocialSaveReceipt(card.host);
     if (!liveSocialSaveCard(card) || !socialSignIn.matchesSaveCardTrigger(observation, trigger, Date.now())
-      || (expectedObservation !== undefined && !socialSignIn.sameObservation(observation, expectedObservation))
       || socialSignIn.sameObservation(receipt, observation)) {
       return SOCIAL_SAVE_CARD_UNAVAILABLE;
     }
+
+    const waiter = socialSaveWaiters.get(card.tabId);
+    const matchesWaiter = waiter && sameSocialSaveDocument(card, waiter) && card.pageUrl === waiter.pageUrl
+      && socialSignIn.sameObservation(observation, waiter.observation);
+    if (expectedObservation !== undefined && !socialSignIn.sameObservation(observation, expectedObservation)) {
+      if (matchesWaiter) waiter.notified = false;
+      return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    }
+    if (matchesWaiter) dropSocialSaveWaiter(waiter);
 
     card.observation = observation;
     card.deadlineMs = observation.lastSeen + SOCIAL_SAVE_CARD_CLICK_MS + 1;

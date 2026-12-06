@@ -952,6 +952,89 @@ test('a stale priority retry preserves the newer landing observation queued whil
   assert.equal(w.coordinator.handleMessage(show, worker)?.type, 'socialSaveCardMounted');
 });
 
+function deliverSaveCardRetry(w, observation) {
+  w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation }, worker);
+}
+
+test('a current worker retry survives an older retry queued during its in-flight request', async () => {
+  let finishCurrent;
+  const w = saveCardPage({ send: (msg) => {
+    if (msg.observation && !finishCurrent) return new Promise((resolve) => { finishCurrent = resolve; });
+    return Promise.resolve(unavailable);
+  } });
+  const currentRequest = { ...request, observation: landingObservation };
+  w.coordinator.start();
+  await settle();
+  w.coordinator.noteObservationChanged(landingObservation);
+  w.hide(true);
+  deliverSaveCardRetry(w, { ...landingObservation, lastSeen: 4997, firstSeen: 4997 });
+  finishCurrent({ type: 'socialSaveCardWaiting' });
+  await settle();
+  deliverSaveCardRetry(w, landingObservation);
+  assert.deepEqual(w.requests, [request, currentRequest]);
+  w.hide(false);
+  assert.deepEqual(w.requests, [request, currentRequest, currentRequest]);
+  assert.deepEqual(w.coordinator.handleMessage(show, worker), { type: 'socialSaveCardMounted', cardId: 'one' });
+});
+
+function permutations(events) {
+  if (!events.length) return [[]];
+  return events.flatMap((event) => permutations(events.filter((other) => other !== event))
+    .map((rest) => [event, ...rest]));
+}
+
+test('every arrival order keeps one request for the newest queued social observation', async (t) => {
+  const events = {
+    'stale worker retry': (w) => deliverSaveCardRetry(w, { provider: 'google', firstSeen: 4997, lastSeen: 4997 }),
+    'current worker retry': (w) => deliverSaveCardRetry(w, landingObservation),
+    'storage notice': (w) => w.coordinator.noteObservationChanged({ provider: 'apple', firstSeen: 4998, lastSeen: 4998 }),
+    activation: (w) => w.hide(false),
+  };
+  for (const order of permutations(Object.keys(events))) {
+    await t.test(order.join(' → '), async () => {
+      let finishLanding;
+      const w = saveCardPage({
+        send: (msg) => msg.observation ? Promise.resolve(unavailable) : new Promise((resolve) => { finishLanding = resolve; })
+      });
+      w.coordinator.start();
+      w.hide(true);
+      for (const event of order) events[event](w);
+      assert.deepEqual(w.requests, [request]);
+      finishLanding(unavailable);
+      await Promise.resolve();
+      assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
+      assert.deepEqual(w.coordinator.handleMessage(show, worker), { type: 'socialSaveCardMounted', cardId: 'one' });
+    });
+  }
+});
+
+test('late stale notices cannot reopen an older observation after the current request', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  await settle();
+  w.coordinator.noteObservationChanged(landingObservation);
+  await settle();
+  const stale = { provider: 'github', firstSeen: 4997, lastSeen: 4997 };
+  deliverSaveCardRetry(w, stale);
+  w.coordinator.noteObservationChanged(stale);
+  await settle();
+  assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
+});
+
+test('a duplicate storage notice leaves the current worker retry queued', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  await settle();
+  w.coordinator.noteObservationChanged(landingObservation);
+  w.hide(true);
+  deliverSaveCardRetry(w, landingObservation);
+  w.coordinator.noteObservationChanged({ ...landingObservation });
+  await settle();
+  w.hide(false);
+  const currentRequest = { ...request, observation: landingObservation };
+  assert.deepEqual(w.requests, [request, currentRequest, currentRequest]);
+});
+
 for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'route'], ['autofill', 'form']]) {
   const name = changeOnFocus
     ? `runtime autofill refuses to mount after a ${changeOnFocus} change during focus restoration`
