@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 63 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 64 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG11), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), and the autofill offer checks (AF1 to AF8) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), and the autofill offer checks (AF1 to AF8) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -469,8 +469,9 @@ change is done.
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
   The confirmed label tries above, below, then the top-right border before hiding when none
   fits, and pages with more than 256 interactive controls show only the ring.
-  Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
-  after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
+  Confirmations from the ring and popup while locked wait up to 10 minutes in
+  `chrome.storage.session` and replay after unlock.
+  Turning the setting off or transitioning from unlocked to locked clears the queue.
   The bridge exposes no vault identity, and the worker sees lock state only through bridge replies.
   A vault switch that the worker does not observe as a transition from unlocked to locked (within
   one continuous locked period, or while the app was unreachable or restarting) can replay an
@@ -480,6 +481,30 @@ change is done.
   also adds the exact host to the never-ask list. More actions clears both sign-in prompt and offer exceptions.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
   summaries carry the mark only when the login's recorded host matches the page host.
+
+  The social save card can appear in a visible HTTPS top-frame document on the exact host after
+  a click up to 10 minutes old. A new document can qualify in any tab. The originating document
+  can also qualify when focus or visibility returns after the initiating OAuth popup click.
+  Storage notices and worker retries wake the page. Each attempt reads the current exact-host
+  observation from `chrome.storage.local`, so the newest stored click takes precedence. An OAuth
+  return must match its initiating click. The worker checks the exact observation and requires a
+  fresh paired, unlocked `getSocialSignIn` reply with remembering enabled and
+  `hasMatchingLogin: false`. Any matching Login suppresses the card, including a Login without
+  a password or sign-in method. The worker skips hosts on the never-ask list.
+
+  Passkey sheets have first priority, followed by autofill offers and then the social save card.
+  A blocked card can retry eligibility when the higher-priority sheet clears. The worker records
+  one show per click across tabs only after the shared page sheet reports the panel visible.
+  Save and Never on this site require a trusted click and 500 ms of stable visibility. The shared
+  guard retires the card if visibility tracking is unavailable or the panel stays unseen for 1.5 s
+  after mounting. The card expires after 60 s. Close, Escape and expiry leave the observation
+  available in the popup.
+  Not now dismisses the observation. Never on this site also adds the exact host to the never-ask
+  list. Save uses the paired untargeted confirmation. It updates a matching Login if one has
+  appeared or creates a root Login for the site's origin. If the vault locks after show, the card
+  reports "MyPass is locked" and closes. The observation stays available in the popup and the
+  card path never queues a confirmation.
+
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
     dashed ring and its controls. The same host can learn which provider was used there last time.
     Sibling hosts' methods and methods picked in the app are never revealed to a page.
@@ -487,6 +512,10 @@ change is done.
     The spec deliberately omits a visibility gate because the worst outcome is confirming the provider the user
     actually clicked on that exact host (possibly creating the site's root Login) or dropping that observation,
     with the provider and host fixed by the observation.
+  - **Save card residual risk (owner-accepted, 2026-12-06).** The page can observe the host
+    inserted under `<html>`. The closed shadow root hides the card contents from ordinary page
+    scripts. The insertion reveals that MyPass is unlocked and has no Login matching the site.
+    See also the Autofill offer residual risk below, where insertion reveals a matching Login.
   - **Browser-profile plaintext.** Unconfirmed observations store the host, provider and timestamps
     in `chrome.storage.local`. Content scripts can read the map, so a compromised renderer on
     any site could read every host's observations (ordinary page scripts cannot), under the same

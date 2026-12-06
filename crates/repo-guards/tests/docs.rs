@@ -460,13 +460,14 @@ fn run_md_has_extension_popup_unlock_section() {
 #[test]
 fn run_md_pins_social_sign_in_v2_checks() {
     let run = read("RUN.md");
-    let range = "(SG1\u{2013}SG11)";
+    let range = "(SG1\u{2013}SG15)";
     assert_eq!(
         run.matches(range).count(),
         1,
         "missing or duplicate {range}"
     );
-    for number in 1..=11 {
+    assert_eq!(run.matches("\n### SG").count(), 15);
+    for number in 1..=15 {
         let heading = format!("\n### SG{number} ");
         assert_eq!(
             run.matches(&heading).count(),
@@ -479,8 +480,14 @@ fn run_md_pins_social_sign_in_v2_checks() {
             section.contains("\n- [ ] "),
             "SG{number} needs an unchecked box"
         );
+        if number >= 12 {
+            assert!(
+                section.contains("\n\u{41e}\u{447}\u{456}\u{43a}\u{443}\u{432}\u{430}\u{43d}\u{438}\u{439} \u{440}\u{435}\u{437}\u{443}\u{43b}\u{44c}\u{442}\u{430}\u{442}:"),
+                "SG{number} needs an expected result"
+            );
+        }
     }
-    assert!(read("AGENTS.md").contains("SG1 to SG11"));
+    assert!(read("AGENTS.md").contains("SG1 to SG15"));
 }
 
 #[test]
