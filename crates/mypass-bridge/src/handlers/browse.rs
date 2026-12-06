@@ -1,4 +1,4 @@
-//! `getCredentials`, `getFavorites`, `listEntries`, `searchEntries`.
+//! `getCredentials`, `getAutofillOffer`, `getFavorites`, `listEntries`, `searchEntries`.
 //!
 //! Every handler reads through ONE `session.with_db` call, which takes the session's own lock: a
 //! lock that races the request makes `with_db` fail and the answer is `Locked` with no data. The
@@ -11,9 +11,11 @@ use mypass_session::fields::{bin_id, is_history_group, EntryFields};
 use mypass_session::queries::{entry_matches, SearchScope};
 use url::Url;
 
-use crate::protocol::{ExtensionCredentialSummary, Response};
+use crate::protocol::{AutofillOfferLogin, ExtensionCredentialSummary, Response};
 use crate::service::Ctx;
-use crate::views::{browse_summary, credential_summary, error};
+use crate::views::{browse_summary, credential_summary, error, session_error_response, wire_id};
+
+pub(super) const OFFER_ID_PREFIX: &str = "offer-v1:";
 
 /// The answer for a failed `with_db`: the vault is not unlocked any more.
 fn rows(
@@ -88,10 +90,7 @@ fn category<'a>(db: &'a Database, name: &str) -> Option<Vec<&'a Entry>> {
 pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str, for_popup: bool) -> Response {
     let url = url.trim();
     // Matching also accepts scheme-less input. A hint requires an actual HTTPS page host.
-    let page = (url.len() <= MAX_MATCH_URL_BYTES)
-        .then(|| Url::parse(url).ok())
-        .flatten()
-        .filter(|url| url.scheme() == "https");
+    let page = https_page(url);
     let page_host = page.as_ref().and_then(Url::host_str);
     rows(ctx.deps.session.with_db(|db| {
         credential_candidates(db, url)
@@ -99,6 +98,41 @@ pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str, for_popup: bool) -> Resp
             .map(|entry| credential_summary(entry, page_host, for_popup))
             .collect()
     }))
+}
+
+pub(crate) fn get_autofill_offer(ctx: &Ctx<'_>, url: &str) -> Response {
+    let url = url.trim();
+    match ctx.deps.session.with_db_and_incarnation(|db, incarnation| {
+        let enabled = ctx.deps.settings.get().offer_autofill_sign_in;
+        let mut logins = Vec::new();
+        if enabled && https_page(url).is_some() {
+            let nonce = ctx.autofill_offer_nonce;
+            logins = credential_candidates(db, url)
+                .into_iter()
+                .filter(|entry| entry.entry_type() == EntryType::Login)
+                .map(|entry| AutofillOfferLogin {
+                    id: format!(
+                        "{OFFER_ID_PREFIX}{nonce}:{incarnation}:{}",
+                        wire_id(entry.uuid)
+                    ),
+                    title: entry.title().to_owned(),
+                    username: entry.field("UserName").unwrap_or("").to_owned(),
+                })
+                .collect();
+        }
+        Response::AutofillOffer { enabled, logins }
+    }) {
+        Ok(response) => response,
+        Err(e) => session_error_response(&e),
+    }
+}
+
+/// Parse an actual HTTPS page URL. The matcher also accepts scheme-less targets for legacy callers.
+pub(super) fn https_page(url: &str) -> Option<Url> {
+    (url.len() <= MAX_MATCH_URL_BYTES)
+        .then(|| Url::parse(url).ok())
+        .flatten()
+        .filter(|url| url.scheme() == "https")
 }
 
 pub(crate) fn get_favorites(ctx: &Ctx<'_>, for_popup: bool) -> Response {
@@ -265,6 +299,115 @@ mod tests {
             .collect();
         flagged.sort();
         assert_eq!(flagged, want);
+    }
+
+    #[test]
+    fn autofill_offer_is_the_ordered_login_subset_with_only_summary_fields() {
+        use crate::testing::{autofill_offer_request, sample_database, A_OTP_SECRET, A_PASSWORD};
+        use crate::views::parse_wire_id;
+        use serde_json::{json, Value};
+
+        let (mut db, ids) = sample_database();
+        let exact_url = "https://gist.github.com/login";
+        let other_path = "https://gist.github.com/other";
+        let broad = db.find_entry_mut(ids.a).unwrap();
+        // On this path the primary URL misses and the secondary URL matches.
+        broad.set_field("URL", "https://example.org", false);
+        let exact = db.find_entry_mut(ids.b).unwrap();
+        exact.set_field("URL", exact_url, false);
+        exact.set_uri_match_mode(UriMatchMode::Exact);
+        for id in [ids.d, ids.e, ids.g, ids.h, ids.never] {
+            db.find_entry_mut(id)
+                .unwrap()
+                .set_field("URL", exact_url, false);
+        }
+
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let offer = |url| f.svc.handle(autofill_offer_request(url, Some(&f.secret)));
+        for (url, want) in [(exact_url, vec![ids.a, ids.b]), (other_path, vec![ids.a])] {
+            let legacy = send(&f, creds(url));
+            let (eligible, rejected_types): (Vec<_>, Vec<_>) = credential_rows(&legacy)
+                .iter()
+                .map(|row| parse_wire_id(&row.id).unwrap())
+                .partition(|&id| id == ids.a || id == ids.b);
+            assert_eq!(eligible, want);
+            assert_eq!(rejected_types.len(), 2);
+            assert!(rejected_types.contains(&ids.d));
+            assert!(rejected_types.contains(&ids.e));
+
+            let response = offer(url);
+            let debug = format!("{response:?}");
+            let json = serde_json::to_value(response).unwrap();
+            let logins = json["logins"].as_array().unwrap();
+            assert_eq!(json["type"], "autofillOffer");
+            assert_eq!(json["enabled"], true);
+            assert_eq!(logins.len(), eligible.len());
+            for (row, id) in logins.iter().zip(eligible) {
+                let wire_id = row["id"].as_str().unwrap();
+                assert!(wire_id.starts_with("offer-v1:"));
+                assert_eq!(parse_wire_id(wire_id.rsplit_once(':').unwrap().1), Some(id));
+                let (title, username) = if id == ids.a {
+                    ("GitHub", "alice")
+                } else {
+                    ("alpha", "bob")
+                };
+                assert_eq!(
+                    *row,
+                    json!({"id": wire_id, "title": title, "username": username})
+                );
+                assert!(!debug.contains(wire_id));
+                assert!(!debug.contains(username));
+            }
+            for sentinel in [A_PASSWORD, A_OTP_SECRET, "recovery-code-xyz"] {
+                assert!(!json.to_string().contains(sentinel));
+                assert!(!debug.contains(sentinel));
+            }
+        }
+        for url in [
+            "http://gist.github.com/login",
+            "gist.github.com/login",
+            "invalid",
+        ] {
+            let json = serde_json::to_value(offer(url)).unwrap();
+            assert_eq!(json["type"], "autofillOffer");
+            assert_eq!(json["logins"], Value::Array(vec![]));
+        }
+    }
+
+    #[test]
+    fn autofill_offer_reads_without_recording_access_or_sign_in_even_when_enabled() {
+        use crate::testing::{autofill_offer_request, sample_fx};
+        use mypass_session::settings::SettingsPatch;
+        use serde_json::json;
+
+        let (f, ids) = sample_fx();
+        let entry = || {
+            f.session
+                .with_db(|db| db.find_entry(ids.a).unwrap().clone())
+                .unwrap()
+        };
+        let before = entry();
+        for enabled in [true, false] {
+            f.settings
+                .update(SettingsPatch {
+                    offer_autofill_sign_in: Some(enabled),
+                    ..Default::default()
+                })
+                .unwrap();
+            let response = f.svc.handle(autofill_offer_request(
+                "https://github.com/login",
+                Some(&f.secret),
+            ));
+            let json = serde_json::to_value(response).unwrap();
+            assert_eq!(json["enabled"], enabled);
+            if enabled {
+                assert_eq!(json["logins"].as_array().unwrap().len(), 1);
+            } else {
+                assert_eq!(json["logins"], json!([]));
+            }
+            assert!(entry() == before);
+            assert!(f.ui.calls().is_empty());
+        }
     }
 
     #[test]

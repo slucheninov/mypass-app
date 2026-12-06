@@ -265,6 +265,7 @@ impl PasskeyHandler for PasskeyService {
             }
             // Not passkey requests: the service never routes them here.
             Request::GetCredentials { .. }
+            | Request::GetAutofillOffer { .. }
             | Request::GetFavorites { .. }
             | Request::ListEntries { .. }
             | Request::SearchEntries { .. }

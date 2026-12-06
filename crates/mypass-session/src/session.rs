@@ -1283,8 +1283,10 @@ impl VaultSession {
         self.with_db_and_incarnation(|db, _| f(db))
     }
 
-    /// Read the vault and its session incarnation under one acquisition of the lock.
-    pub(crate) fn with_db_and_incarnation<R>(
+    /// Snapshot data together with the incarnation of the unlocked vault under one lock.
+    /// The incarnation can fence a later credential use. Like [`Self::with_db`], this read
+    /// works while quitting, so request handlers still apply their normal quit gate.
+    pub fn with_db_and_incarnation<R>(
         &self,
         f: impl FnOnce(&Database, u64) -> R,
     ) -> Result<R, SessionError> {
@@ -1326,7 +1328,27 @@ impl VaultSession {
         settings: &SettingsStore,
         resolve: impl FnOnce(&Database) -> Result<CredentialUse<'a, R>, E>,
     ) -> Result<Result<R, E>, SessionError> {
-        self.change_inner(None, |db, now| {
+        self.use_credential_inner(None, settings, resolve)
+    }
+
+    /// Resolve and record use only within the incarnation that issued a credential offer.
+    /// A mismatch returns `NotFound` without calling the resolver or touching the entry.
+    pub fn use_credential_if_incarnation<'a, R, E>(
+        &self,
+        incarnation: u64,
+        settings: &SettingsStore,
+        resolve: impl FnOnce(&Database) -> Result<CredentialUse<'a, R>, E>,
+    ) -> Result<Result<R, E>, SessionError> {
+        self.use_credential_inner(Some(incarnation), settings, resolve)
+    }
+
+    fn use_credential_inner<'a, R, E>(
+        &self,
+        incarnation: Option<u64>,
+        settings: &SettingsStore,
+        resolve: impl FnOnce(&Database) -> Result<CredentialUse<'a, R>, E>,
+    ) -> Result<Result<R, E>, SessionError> {
+        self.change_inner(incarnation, |db, now| {
             let used = match resolve(db) {
                 Ok(used) => used,
                 Err(refusal) => return Ok((Err(refusal), false)),
@@ -1341,7 +1363,7 @@ impl VaultSession {
             entry.mark_accessed(now);
             Ok((Ok(used.result), changed))
         })?
-        .ok_or(SessionError::Locked)
+        .ok_or(SessionError::NotFound)
     }
 
     fn mutate_inner<R>(

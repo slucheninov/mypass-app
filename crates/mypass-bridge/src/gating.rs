@@ -15,6 +15,7 @@ impl Request {
     pub fn token(&self) -> &str {
         match self {
             Self::GetCredentials { token, .. }
+            | Self::GetAutofillOffer { token, .. }
             | Self::GetFavorites { token, .. }
             | Self::ListEntries { token, .. }
             | Self::SearchEntries { token, .. }
@@ -57,6 +58,7 @@ impl Request {
         match self {
             Self::StartPairing { .. } | Self::CompletePairing { .. } => None,
             Self::GetCredentials { pairing, .. }
+            | Self::GetAutofillOffer { pairing, .. }
             | Self::GetFavorites { pairing, .. }
             | Self::ListEntries { pairing, .. }
             | Self::SearchEntries { pairing, .. }
@@ -96,6 +98,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::GetCredentials { .. } => "getCredentials",
+            Self::GetAutofillOffer { .. } => "getAutofillOffer",
             Self::GetFavorites { .. } => "getFavorites",
             Self::ListEntries { .. } => "listEntries",
             Self::SearchEntries { .. } => "searchEntries",
@@ -149,6 +152,7 @@ impl Request {
             | Self::LockVault { .. }
             | Self::OpenApp { .. } => true,
             Self::GetCredentials { .. }
+            | Self::GetAutofillOffer { .. }
             | Self::GetFavorites { .. }
             | Self::ListEntries { .. }
             | Self::SearchEntries { .. }
@@ -224,6 +228,7 @@ impl Request {
             // detected login form, the social sign-in lookup at page load, and the passkey
             // create/get events forwarded for page-initiated `navigator.credentials` calls.
             Self::GetCredentials { .. }
+            | Self::GetAutofillOffer { .. }
             | Self::GetSocialSignIn { .. }
             | Self::PasskeyCreate { .. }
             | Self::PasskeyGet { .. } => false,
@@ -249,6 +254,7 @@ impl Request {
         match self {
             Self::StartPairing { .. } | Self::CompletePairing { .. } => false,
             Self::GetCredentials { .. }
+            | Self::GetAutofillOffer { .. }
             | Self::GetFavorites { .. }
             | Self::ListEntries { .. }
             | Self::SearchEntries { .. }
@@ -295,6 +301,7 @@ impl Request {
             | Self::GetPasskeyProxyStatus { .. }
             | Self::SetPasskeyProxyEnabled { .. } => true,
             Self::GetCredentials { .. }
+            | Self::GetAutofillOffer { .. }
             | Self::GetFavorites { .. }
             | Self::ListEntries { .. }
             | Self::SearchEntries { .. }
@@ -346,6 +353,7 @@ impl Response {
             Self::PairingStarted
             | Self::Paired { .. }
             | Self::CredentialList { .. }
+            | Self::AutofillOffer { .. }
             | Self::Address { .. }
             | Self::Person { .. }
             | Self::Credential { .. }
@@ -486,6 +494,7 @@ mod tests {
         ];
         let no = [
             "getCredentials",
+            "getAutofillOffer",
             "getSocialSignIn",
             "passkeyCreate",
             "passkeyGet",
@@ -500,7 +509,7 @@ mod tests {
             "openApp",
             "getUnlockOptions",
         ];
-        assert_eq!(yes.len() + no.len(), 35);
+        assert_eq!(yes.len() + no.len(), 36);
         assert_eq!(names_where(Request::resets_auto_lock_timer), sorted(&yes));
         let others = names_where(|r| !r.resets_auto_lock_timer());
         assert_eq!(others, sorted(&no));
@@ -510,7 +519,7 @@ mod tests {
     fn pairing_required_for_all_but_the_two_handshake_requests() {
         let no = names_where(|r| !r.requires_pairing());
         assert_eq!(no, vec!["completePairing", "startPairing"]);
-        assert_eq!(names_where(Request::requires_pairing).len(), 33);
+        assert_eq!(names_where(Request::requires_pairing).len(), 34);
     }
 
     #[test]
@@ -542,9 +551,9 @@ mod tests {
     }
 
     #[test]
-    fn name_matches_serde_tag_for_all_35() {
+    fn name_matches_serde_tag_for_all_36() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 36);
         for (r, expected) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), expected);
             let v = serde_json::to_value(r).unwrap();
@@ -586,6 +595,10 @@ mod tests {
             Response::Paired { secret: "s".into() },
             Response::CredentialList {
                 credentials: vec![],
+            },
+            Response::AutofillOffer {
+                enabled: false,
+                logins: vec![],
             },
             Response::Credential {
                 username: "u".into(),

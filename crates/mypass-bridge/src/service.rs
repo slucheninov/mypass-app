@@ -51,6 +51,8 @@ pub struct BridgeDeps {
 pub(crate) struct Ctx<'a> {
     pub deps: &'a BridgeDeps,
     pub throttle: &'a UnlockThrottle,
+    /// An offer ID is valid only for the bridge instance that issued it.
+    pub autofill_offer_nonce: uuid::Uuid,
     /// The injected wall clock at the start of the request.
     pub now: SystemTime,
     /// Monotonic time of the last `requestUnlock` that was shown to the user (the debounce).
@@ -59,6 +61,7 @@ pub(crate) struct Ctx<'a> {
 
 pub struct BridgeService {
     deps: BridgeDeps,
+    autofill_offer_nonce: uuid::Uuid,
     throttle: Arc<UnlockThrottle>,
     last_unlock_request: Mutex<Option<Duration>>,
 }
@@ -84,6 +87,7 @@ impl BridgeService {
     pub fn new_unobserved(deps: BridgeDeps) -> Arc<Self> {
         Arc::new(Self {
             throttle: Arc::new(UnlockThrottle::new(Arc::clone(&deps.scheduler))),
+            autofill_offer_nonce: uuid::Uuid::new_v4(),
             deps,
             last_unlock_request: Mutex::new(None),
         })
@@ -143,6 +147,7 @@ impl BridgeService {
             now: self.deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
+            autofill_offer_nonce: self.autofill_offer_nonce,
         }
     }
 
@@ -167,6 +172,7 @@ impl BridgeService {
             now: deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
+            autofill_offer_nonce: self.autofill_offer_nonce,
         };
         let response = Self::dispatch(&ctx, &mut request, unlocked_incarnation);
         self.note_activity(&request, &response);
@@ -189,6 +195,7 @@ impl BridgeService {
             Request::GetCredentials { url, for_popup, .. } => {
                 browse::get_credentials(ctx, url, *for_popup)
             }
+            Request::GetAutofillOffer { url, .. } => browse::get_autofill_offer(ctx, url),
             Request::GetFavorites { for_popup, .. } => browse::get_favorites(ctx, *for_popup),
             Request::ListEntries {
                 category,
@@ -339,6 +346,68 @@ mod tests {
     use zeroize::Zeroizing;
 
     #[test]
+    fn autofill_offer_lookup_is_paired_locked_quit_gated_and_does_not_reset_idle() {
+        let (f, _) = sample_fx();
+        let url = "https://github.com/login";
+        let paired = || autofill_offer_request(url, Some(&f.secret));
+        assert_eq!(
+            f.svc.handle(autofill_offer_request(url, None)),
+            Response::PairingRequired
+        );
+        assert!(!resets_timer(&f, || {
+            let reply = f.svc.handle(paired());
+            assert_eq!(serde_json::to_value(reply).unwrap()["enabled"], true);
+        }));
+        assert_eq!(f.svc.handle(paired()), Response::Locked);
+        assert_eq!(
+            f.svc.handle(autofill_offer_request(url, None)),
+            Response::PairingRequired
+        );
+        f.session.begin_quit();
+        for pairing in [None, Some(f.secret.as_str())] {
+            let reply = f.svc.handle(autofill_offer_request(url, pairing));
+            assert_eq!(error_message(&reply), "MyPass is quitting");
+        }
+    }
+
+    #[test]
+    fn autofill_offer_id_from_a_previous_bridge_is_refused_in_the_same_session() {
+        use crate::protocol::Request;
+
+        let (mut f, ids) = sample_fx();
+        let url = "https://github.com/login";
+        let id = autofill_offer_id(&f, url);
+        let incarnation = f.session.unlocked_incarnation().unwrap();
+        let BridgeService { deps, .. } = Arc::try_unwrap(f.svc).unwrap();
+        f.svc = BridgeService::new_unobserved(deps);
+        assert_eq!(f.session.unlocked_incarnation().unwrap(), incarnation);
+        let current = autofill_offer_id(&f, url);
+        assert_ne!(current, id);
+        let fill = |id| {
+            send(&f, |token, pairing| Request::FillCredential {
+                token,
+                pairing,
+                id,
+                url: url.into(),
+            })
+        };
+        let reply = fill(id);
+        assert!(matches!(reply, Response::Error { .. }));
+        let json = serde_json::to_value(reply).unwrap();
+        assert!(json.get("password").is_none());
+        f.session
+            .with_db(|db| {
+                use mypass_session::sign_in::SIGN_IN_PROVIDER;
+                let entry = db.find_entry(ids.a).unwrap();
+                assert_eq!(entry.usage_count, 0);
+                assert!(entry.field(SIGN_IN_PROVIDER).is_none());
+            })
+            .unwrap();
+        assert!(f.ui.calls().is_empty());
+        assert!(matches!(fill(current), Response::Credential { .. }));
+    }
+
+    #[test]
     fn observer_registered_while_unlocked_sees_the_first_vault_switch() {
         let f = fx();
         assert!(f.session.is_unlocked());
@@ -385,7 +454,7 @@ mod tests {
     #[test]
     fn request_table_matches_wire_types() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 36);
         for (r, name) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), name);
         }
@@ -742,7 +811,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 66);
+        assert_eq!(n, 68);
     }
 
     #[test]

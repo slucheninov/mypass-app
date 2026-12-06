@@ -12,7 +12,7 @@
 use std::time::UNIX_EPOCH;
 
 use mypass_core::entry_ext::{EntryExt, EntryType};
-use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
+use mypass_core::matcher::credential_candidates;
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::EntryFields;
 use mypass_session::queries::linked_addresses;
@@ -24,6 +24,8 @@ use zeroize::Zeroizing;
 use crate::protocol::Response;
 use crate::service::Ctx;
 use crate::views::{address, error, parse_wire_id, person, session_error_response};
+
+use super::browse::{https_page, OFFER_ID_PREFIX};
 
 const NOT_FOUND: &str = "entry not found or domain mismatch";
 
@@ -65,20 +67,47 @@ struct Filled {
     urls: Vec<String>,
 }
 
+/// A qualified reference fences the bridge lifetime and the unlocked vault incarnation.
+fn parse_offer_reference(reference: &str, expected_nonce: Uuid) -> Option<(u64, Uuid)> {
+    let (nonce, rest) = reference.split_once(':')?;
+    if Uuid::parse_str(nonce).ok()? != expected_nonce {
+        return None;
+    }
+    let (incarnation, id) = rest.split_once(':')?;
+    Some((incarnation.parse().ok()?, Uuid::parse_str(id).ok()?))
+}
+
 pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
-    let wanted = parse_wire_id(id);
     let now = unix_secs(ctx);
     let url = url.trim();
-    let page = (url.len() <= MAX_MATCH_URL_BYTES)
-        .then(|| url::Url::parse(url).ok())
-        .flatten()
-        .filter(|url| url.scheme() == "https");
-    let found = ctx.deps.session.use_credential(&ctx.deps.settings, |db| {
+    let page = https_page(url);
+    let (wanted, incarnation) = if let Some(reference) = id.strip_prefix(OFFER_ID_PREFIX) {
+        let Some((incarnation, wanted)) =
+            parse_offer_reference(reference, ctx.autofill_offer_nonce)
+        else {
+            return error(NOT_FOUND);
+        };
+        if page.is_none() {
+            return error(NOT_FOUND);
+        }
+        (Some(wanted), Some(incarnation))
+    } else {
+        (parse_wire_id(id), None)
+    };
+    let settings = &ctx.deps.settings;
+    let qualified = incarnation.is_some();
+    let resolve = |db: &Database| {
+        if qualified && !settings.get().offer_autofill_sign_in {
+            return Err(NOT_FOUND);
+        }
         let entry = credential_candidates(db, url)
             .into_iter()
-            .find(|e| Some(e.uuid) == wanted)
+            .find(|e| Some(e.uuid) == wanted && (!qualified || e.entry_type() == EntryType::Login))
             .ok_or(NOT_FOUND)?;
         let password = entry.field("Password").unwrap_or("");
+        if qualified && password.is_empty() {
+            return Err(NOT_FOUND);
+        }
         let sign_in = page
             .as_ref()
             .and_then(url::Url::host_str)
@@ -95,7 +124,12 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
             entry_id: entry.uuid,
             sign_in,
         })
-    });
+    };
+    let session = &ctx.deps.session;
+    let found = match incarnation {
+        Some(incarnation) => session.use_credential_if_incarnation(incarnation, settings, resolve),
+        None => session.use_credential(settings, resolve),
+    };
     let filled = match found {
         Ok(Ok(filled)) => filled,
         Ok(Err(message)) => return error(message),
@@ -228,7 +262,8 @@ mod tests {
     use super::*;
     use crate::protocol::Request;
     use crate::testing::{
-        fx_with_db, resets_timer, sample_database, sample_fx, send, Fx, Ids, RecordingPasskeys,
+        autofill_offer_id, fx_with_db, resets_timer, sample_database, sample_fx, send, Fx, Ids,
+        RecordingPasskeys, A_PASSWORD,
     };
     use crate::views::wire_id;
     use mypass_core::TotpConfig;
@@ -249,10 +284,10 @@ mod tests {
         }
     }
 
-    fn fill_id(
-        id: &'static str,
+    fn fill_id<'a>(
+        id: &'a str,
         url: &'static str,
-    ) -> impl FnOnce(String, Option<String>) -> Request {
+    ) -> impl FnOnce(String, Option<String>) -> Request + 'a {
         move |token, pairing| Request::FillCredential {
             token,
             id: id.into(),
@@ -323,6 +358,127 @@ mod tests {
             panic!("expected Error, got {r:?}");
         };
         message
+    }
+
+    #[test]
+    fn qualified_fill_uses_the_login_and_records_activity() {
+        use mypass_session::sign_in::SIGN_IN_PROVIDER;
+
+        let (f, ids) = sample_fx();
+        let id = autofill_offer_id(&f, GITHUB);
+        let count = f
+            .session
+            .with_db(|db| db.find_entry(ids.a).unwrap().usage_count)
+            .unwrap();
+        assert!(resets_timer(&f, || {
+            let reply = send(&f, fill_id(&id, GITHUB));
+            let (username, password, code, _) = credential(&reply);
+            assert_eq!(username, "alice");
+            assert_eq!(password, A_PASSWORD);
+            assert!(code.is_some());
+            assert!(!format!("{reply:?}").contains(A_PASSWORD));
+        }));
+        f.session
+            .with_db(|db| {
+                let entry = db.find_entry(ids.a).unwrap();
+                assert_eq!(entry.usage_count, count + 1);
+                assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("password"));
+            })
+            .unwrap();
+        assert_eq!(f.ui.calls(), ["credential_filled"]);
+    }
+
+    fn assert_refused_without_credential_use(f: &Fx, entry_id: Uuid, id: &str, url: &'static str) {
+        let entry = || {
+            f.session
+                .with_db(|db| db.find_entry(entry_id).unwrap().clone())
+                .unwrap()
+        };
+        let before = entry();
+        let refusal = send(f, fill_id(id, url));
+        assert!(matches!(refusal, Response::Error { .. }));
+        let json = serde_json::to_value(refusal).unwrap();
+        for key in ["username", "password", "totp"] {
+            assert!(json.get(key).is_none());
+        }
+        assert!(entry() == before);
+        assert!(f.ui.calls().is_empty());
+    }
+
+    #[test]
+    fn qualified_fill_refuses_disabled_setting_but_ordinary_fill_still_works() {
+        let (f, ids) = sample_fx();
+        let id = autofill_offer_id(&f, GITHUB);
+        f.settings
+            .update(mypass_session::settings::SettingsPatch {
+                offer_autofill_sign_in: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_refused_without_credential_use(&f, ids.a, &id, GITHUB);
+        assert_eq!(credential(&send(&f, fill(ids.a, GITHUB))).1, A_PASSWORD);
+    }
+
+    #[test]
+    fn qualified_fill_refuses_old_session_after_reunlock_or_switch_to_a_copy() {
+        use mypass_session::session::LockReason;
+        use secrecy::SecretString;
+
+        let (f, ids) = sample_fx();
+        let id = autofill_offer_id(&f, GITHUB);
+        f.session.lock(LockReason::Manual);
+        assert_eq!(send(&f, fill_id(&id, GITHUB)), Response::Locked);
+        f.session.unlock(SecretString::from("pw")).unwrap();
+        assert_refused_without_credential_use(&f, ids.a, &id, GITHUB);
+
+        let id = autofill_offer_id(&f, GITHUB);
+        let dir = f._dir.path();
+        let copy = dir.join("copy.kdbx");
+        std::fs::copy(dir.join("v.kdbx"), &copy).unwrap();
+        f.session
+            .open_vault(&copy, SecretString::from("pw"))
+            .unwrap();
+        assert_refused_without_credential_use(&f, ids.a, &id, GITHUB);
+        assert_ne!(autofill_offer_id(&f, GITHUB), id);
+    }
+
+    #[test]
+    fn qualified_fill_rechecks_current_entry_and_https_url() {
+        use mypass_core::entry_ext::ENTRY_TYPE_FIELD;
+
+        let (f, ids) = sample_fx();
+        let id = autofill_offer_id(&f, GITHUB);
+        assert_refused_without_credential_use(&f, ids.a, &format!("{id}:extra"), GITHUB);
+        assert_refused_without_credential_use(&f, ids.a, &id, "github.com/login");
+        assert_refused_without_credential_use(&f, ids.a, &id, "http://github.com/login");
+
+        type ChangeEntry = fn(&mut Entry);
+        let edits: [ChangeEntry; 3] = [
+            |entry| entry.set_field("Password", "", true),
+            |entry| {
+                entry.set_field("URL", "https://example.org", false);
+                entry.string_arrays.clear();
+            },
+            |entry| entry.set_field(ENTRY_TYPE_FIELD, "Notes", false),
+        ];
+        for edit in edits {
+            let (f, ids) = sample_fx();
+            let id = autofill_offer_id(&f, GITHUB);
+            f.session
+                .mutate(|db, _| {
+                    edit(db.find_entry_mut(ids.a).unwrap());
+                    Ok(())
+                })
+                .unwrap();
+            assert_refused_without_credential_use(&f, ids.a, &id, GITHUB);
+        }
+        f.session
+            .mutate(|db, now| {
+                db.delete_entry(ids.a, now)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_refused_without_credential_use(&f, ids.a, &id, GITHUB);
     }
 
     #[test]
