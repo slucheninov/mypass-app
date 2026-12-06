@@ -268,6 +268,10 @@ function offerFixture({ host = 'example.com', stored = {}, nativeOffer } = {}) {
     },
     set(values, cb) {
       chrome.runtime.lastError = state.failWrite ? { message: 'private path' } : null;
+      if (state.holdPreferenceWrite && Object.hasOwn(values, 'autofillOfferEnabled')) {
+        state.holdPreferenceWrite(() => { Object.assign(stored, values); cb(); });
+        return;
+      }
       if (!state.failWrite) Object.assign(stored, values);
       if (state.holdWrite && Object.hasOwn(values, 'autofillOfferNeverHosts')) {
         state.holdWrite(cb);
@@ -431,6 +435,31 @@ test('a failed legacy preference backfill still gives the disabled mirror one ca
   t.mock.timers.tick(60_000);
   assert.equal((await request()).type, 'autofillOfferShown');
   assert.deepStrictEqual(f.native, [{ type: 'getAutofillOffer', url: f.sender.url }]);
+});
+
+test('a newer disabled preference is reconciled after an older enable write finishes', async (t) => {
+  const f = offerFixture({ stored: { autofillOfferEnabled: false, autofillOfferCheckedAt: Date.now() } });
+  t.after(f.restore);
+  delete require.cache[require.resolve('../background.js')];
+  const { handleRuntimeMessage: handler } = require('../background.js');
+  const status = (enabled) => {
+    f.state.status.offerAutofillSignIn = enabled;
+    return f.invoke({ type: 'getPasskeyProxyStatus' }, f.sender, handler);
+  };
+  let release;
+  f.state.holdPreferenceWrite = (finish) => { release = finish; };
+  await status(true);
+  assert.equal(typeof release, 'function');
+  assert.equal(f.stored.autofillOfferEnabled, false);
+  await status(false);
+  delete f.state.holdPreferenceWrite;
+  release();
+  await new Promise(setImmediate);
+  assert.equal(f.stored.autofillOfferEnabled, false);
+
+  f.state.holdPreferenceWrite = () => assert.fail('an unchanged recent preference should avoid a storage write');
+  await status(false);
+  await new Promise(setImmediate);
 });
 
 test('a late native lookup cannot mount after route, removal, disable, lock or transport failure', async () => {

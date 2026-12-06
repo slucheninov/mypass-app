@@ -2756,16 +2756,14 @@ function observeAutofillOfferState(message, response, requestId, revision, curre
   }
   const needsMirror = () => autofillOfferMirrored?.enabled !== enabled
     || (!enabled && !autofillOfferRecentlyDisabled(autofillOfferMirrored));
-  if (needsMirror()) {
-    void withAutofillOfferProfile(async () => {
-      if (autofillOfferPreference.enabled !== enabled || !needsMirror()) return;
-      const { checkedAt } = autofillOfferPreference;
-      await writeLocalProfile({
-        [AUTOFILL_OFFER_ENABLED_KEY]: enabled, [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt
-      });
-      autofillOfferMirrored = { enabled, checkedAt };
-    }).catch(() => {});
-  }
+  void withAutofillOfferProfile(async () => {
+    if (autofillOfferPreference.enabled !== enabled || !needsMirror()) return;
+    const { checkedAt } = autofillOfferPreference;
+    await writeLocalProfile({
+      [AUTOFILL_OFFER_ENABLED_KEY]: enabled, [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt
+    });
+    autofillOfferMirrored = { enabled, checkedAt };
+  }).catch(() => {});
 }
 
 function autofillOfferSender(sender) {
