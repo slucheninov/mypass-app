@@ -368,6 +368,22 @@ test('offer authorization binds browser sender and the chosen selection before o
   }]);
 });
 
+test('an intact page gets a retryable reply while its tab or window is in the background', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  f.state.focused = false;
+  assert.equal((await f.request()).type, 'autofillOfferNotNow');
+  f.state.focused = true;
+  f.activate(null);
+  assert.equal((await f.request()).type, 'autofillOfferNotNow');
+  f.activate(f.addPage(102, f.sender.url));
+  assert.equal((await f.request()).type, 'autofillOfferNotNow');
+  assert.equal((await f.request({ ...f.sender, documentId: 'stale' })).type, 'autofillOfferUnavailable');
+  assert.deepStrictEqual(f.native, []);
+  f.activate(f.sender);
+  assert.equal((await f.request()).type, 'autofillOfferShown');
+});
+
 test('a late native lookup cannot mount after route, removal, disable, lock or transport failure', async () => {
   for (const invalidate of [
     (f) => chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 }),

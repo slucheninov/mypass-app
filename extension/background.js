@@ -2751,27 +2751,32 @@ function liveAutofillOffer(record) {
   return autofillOffers.get(record.tabId) === record && Date.now() < record.deadlineMs;
 }
 
-async function currentAutofillOfferPage(record) {
-  if (!liveAutofillOffer(record)) return false;
+const OFFER_UNAVAILABLE = { type: "autofillOfferUnavailable" };
+const OFFER_NOT_NOW = { type: "autofillOfferNotNow" };
+
+async function autofillOfferPageRefusal(record) {
+  if (!liveAutofillOffer(record)) return OFFER_UNAVAILABLE;
   const [tabs, frame, window, pending] = await Promise.all([
     new Promise((resolve) => chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-      resolve(chrome.runtime.lastError ? [] : tabs);
+      resolve(chrome.runtime.lastError ? undefined : tabs);
     })),
     chrome.webNavigation?.getFrame?.({ tabId: record.tabId, frameId: 0 }),
     chrome.windows?.get?.(record.windowId),
     chrome.webAuthenticationProxy && readProfileStorage(chrome.storage?.session, [PENDING_KEY])
       .then((stored) => stored[PENDING_KEY])
   ]);
-  if (!liveAutofillOffer(record) || tabs?.length !== 1 || window?.focused !== true
-    || (pending?.sheet?.documentId === record.documentId && pending.sheet.tabId === record.tabId)) return false;
+  if (!liveAutofillOffer(record) || frame?.url !== record.pageUrl || frame.documentId !== record.documentId
+    || (frame.documentLifecycle && frame.documentLifecycle !== "active")
+    || (pending?.sheet?.documentId === record.documentId && pending.sheet.tabId === record.tabId)) {
+    return OFFER_UNAVAILABLE;
+  }
+  if (window?.focused === false || (window?.focused === true && tabs?.length === 0)) return OFFER_NOT_NOW;
+  if (window?.focused !== true || tabs?.length !== 1) return OFFER_UNAVAILABLE;
   const [tab] = tabs;
+  if (tab.id !== record.tabId) return OFFER_NOT_NOW;
   // The frame URL is available through webNavigation even when Chrome withholds tab.url.
-  return tab.id === record.tabId && tab.windowId === record.windowId
-    && (!tab.url || tab.url === record.pageUrl) && frame?.url === record.pageUrl
-    && frame.documentId === record.documentId && (!frame.documentLifecycle || frame.documentLifecycle === "active");
+  if (tab.windowId !== record.windowId || (tab.url && tab.url !== record.pageUrl)) return OFFER_UNAVAILABLE;
 }
-
-const OFFER_UNAVAILABLE = { type: "autofillOfferUnavailable" };
 
 async function requestAutofillOffer(sender) {
   const source = autofillOfferSender(sender);
@@ -2784,18 +2789,23 @@ async function requestAutofillOffer(sender) {
   let acknowledged = false;
   try {
     const hosts = await withAutofillOfferProfile(readAutofillOfferHosts);
-    if (hosts.includes(record.hostname) || !await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
     const canLookUp = () => liveAutofillOffer(record)
       && !(autofillOfferPreference.enabled === false
         && Date.now() - autofillOfferPreference.checkedAt < AUTOFILL_OFFER_TTL_MS);
+    if (hosts.includes(record.hostname) || !canLookUp()) return OFFER_UNAVAILABLE;
+    const refusal = await autofillOfferPageRefusal(record);
+    if (refusal) return refusal;
     if (!canLookUp()) return OFFER_UNAVAILABLE;
     const response = await sendNativeMessageWithPairing(
       { type: "getAutofillOffer", url: record.pageUrl },
-      async () => canLookUp() && await currentAutofillOfferPage(record) ? undefined : OFFER_UNAVAILABLE,
+      () => canLookUp() ? autofillOfferPageRefusal(record) : OFFER_UNAVAILABLE,
       canLookUp
     );
+    if (response === OFFER_NOT_NOW) return response;
     if (response?.type !== "autofillOffer" || response.enabled !== true || !Array.isArray(response.logins)
-      || !response.logins.length || !await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
+      || !response.logins.length) return OFFER_UNAVAILABLE;
+    const recheck = await autofillOfferPageRefusal(record);
+    if (recheck) return recheck;
     record.selections = new Map();
     const rows = [];
     for (const row of response.logins) {
@@ -2846,14 +2856,14 @@ async function actOnAutofillOffer(message, sender) {
   record.selections.clear();
   let dismiss = true;
   try {
-    if (!await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
+    if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
     if (never) {
       dismiss = false;
       return await withAutofillOfferProfile(async () => {
-        if (!await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
+        if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
         try {
           const hosts = await readAutofillOfferHosts();
-          if (!await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
+          if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
           await writeLocalProfile({
             [AUTOFILL_OFFER_NEVER_KEY]: [...hosts.filter((host) => host !== record.hostname), record.hostname].slice(-500)
           });
@@ -2868,12 +2878,12 @@ async function actOnAutofillOffer(message, sender) {
     }
     const response = await sendNativeMessageWithPairing(
       { type: "fillCredential", id, url: record.pageUrl },
-      async () => await currentAutofillOfferPage(record) ? undefined : OFFER_UNAVAILABLE,
+      () => autofillOfferPageRefusal(record),
       () => liveAutofillOffer(record)
     );
     if (response?.type !== "credential" || !liveAutofillOffer(record)) return OFFER_UNAVAILABLE;
     await noteFilledCredential(response, record.pageUrl);
-    if (!await currentAutofillOfferPage(record)) return OFFER_UNAVAILABLE;
+    if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
     sendApplyFillToSender(record.tabId, record, response, record.pageUrl, { autofillOfferId: record.sheetId });
     dismiss = false;
     return { type: "autofillOfferFillSent" };

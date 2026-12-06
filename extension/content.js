@@ -538,7 +538,7 @@
   // the browser-only wiring below passes attachIcons so newly-inserted fields get an
   // icon on the same debounce that re-checks for TOTP candidates. The frame gating itself
   // lives in buildMutationSweep above, where it can be exercised with spies instead of a DOM.
-  function observeTotpCandidates(state, onMutation, isTopFrame, offerSave, watchOfferForm = false) {
+  function observeTotpCandidates(state, onMutation, isTopFrame, offerSave) {
     const notifyMutation = typeof onMutation === 'function' ? onMutation : () => {};
     const mayOfferSave = typeof offerSave === 'function' ? offerSave : () => true;
     const sweep = buildMutationSweep({
@@ -566,18 +566,8 @@
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(sweep, 400);
     };
-    const observer = new MutationObserver((records) => {
-      if (!watchOfferForm || records.some(({ type, target }) =>
-        type === 'childList' || target.matches?.('form, input, textarea, button, fieldset')
-          || target.querySelector?.('form, input, textarea, button'))) scheduleSweep();
-    });
-    observer.observe(body, {
-      childList: true, subtree: true,
-      ...(watchOfferForm && { attributeFilter: [
-        'id', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'type', 'form', 'disabled', 'readonly',
-        'autocomplete', 'action', 'formaction', 'target', 'formtarget', 'method', 'formmethod', 'value'
-      ] })
-    });
+    const observer = new MutationObserver(scheduleSweep);
+    observer.observe(body, { childList: true, subtree: true });
 
     // A QR image that finishes loading after this sweep already ran — e.g. a slow network
     // image whose <img> node was already in the DOM at mutation time — is otherwise never
@@ -633,6 +623,7 @@
     const { findAutofillOfferFields, isControlOnPage, isRegistrationActionText } = shared.formDetection;
     let attempted = false;
     let active = null;
+    let observer = null;
     const sheet = makeSheet(act);
 
     function findTarget(pageUrl) {
@@ -653,8 +644,9 @@
       return [usernameInput, passwordInput, otpInput].filter(Boolean);
     }
 
-    function stillEligible(attempt, written) {
-      if (active !== attempt || document.hidden || passkeyIsOpen() || location.href !== attempt.pageUrl
+    function stillEligible(attempt, written, requireVisible = true) {
+      if (active !== attempt || (requireVisible && document.hidden)
+        || passkeyIsOpen() || location.href !== attempt.pageUrl
         || now() >= attempt.deadlineMs) return false;
       const current = findTarget(attempt.pageUrl);
       if (!current) return false;
@@ -676,23 +668,55 @@
       attempted = true;
       const attempt = active;
       active = null;
+      observer?.disconnect();
+      observer = null;
       if (!attempt?.sheetId) return;
       sheet.dismiss({ sheetId: attempt.sheetId });
       if (notify) void sendSafely({ type: 'autofillOfferAction', sheetId: attempt.sheetId, action: 'unavailable' });
     }
 
     function sweep() {
-      if (active && active.phase !== 'applying' && !stillEligible(active)) retire();
+      if (active && active.phase !== 'applying') {
+        const requireVisible = active.phase !== 'looking' && active.phase !== 'waiting';
+        if (!stillEligible(active, undefined, requireVisible)) retire();
+      }
       if (attempted || document.hidden || passkeyIsOpen()) return;
       const pageUrl = location.href;
       const target = findTarget(pageUrl);
       if (!target || fieldControls(target).some((node) => node.value !== '')) return;
       attempted = true;
-      const attempt = { pageUrl, target, deadlineMs: Infinity, phase: 'looking' };
+      const attempt = { pageUrl, target, deadlineMs: Infinity };
       active = attempt;
+      const Observer = document.defaultView?.MutationObserver;
+      if (Observer) {
+        observer = new Observer((records) => {
+          const controls = 'form, input, textarea, button, fieldset, base';
+          if (records.some(({ target }) => target.matches(controls) || target.querySelector(controls))) sweep();
+        });
+        observer.observe(document.documentElement, {
+          subtree: true, attributeFilter: [
+            'id', 'name', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'aria-label', 'title',
+            'type', 'form', 'disabled', 'readonly', 'autocomplete', 'action', 'formaction',
+            'target', 'formtarget', 'method', 'formmethod', 'value', 'href'
+          ]
+        });
+      }
+      request(attempt);
+    }
+
+    function request(attempt, retry = false) {
+      attempt.phase = 'looking';
       void sendSafely({ type: 'autofillOfferRequest' }).then((response) => {
-        if (active === attempt && response?.type !== 'autofillOfferShown') retire(false);
+        if (active !== attempt || response?.type === 'autofillOfferShown') return;
+        if (!retry && response?.type === 'autofillOfferNotNow') attempt.phase = 'waiting';
+        else retire(false);
       });
+    }
+
+    function onAvailability(event) {
+      if (event.isTrusted !== true) return;
+      sweep();
+      if (active?.phase === 'waiting' && !document.hidden) request(active, true);
     }
 
     async function act(message) {
@@ -714,7 +738,7 @@
       const response = await sendSafely(message);
       if (active === attempt) {
         if (message.action === 'never') {
-          if (response?.type === 'autofillOfferNeverSaved') active = null;
+          if (response?.type === 'autofillOfferNeverSaved') retire(false);
         } else if (response?.type !== 'autofillOfferFillSent') {
           retire(false);
         }
@@ -788,7 +812,7 @@
       edits.stop();
     }
 
-    return { sweep, retire, routeChanged, onInput, handleMessage, dispose };
+    return { sweep, retire, routeChanged, onInput, onAvailability, handleMessage, dispose };
   }
 
   // The password fields this script has seen, so a field a show-password toggle turned into
@@ -1723,12 +1747,10 @@
     const syncOfferRoute = (event) => {
       if (event.isTrusted === true) offerPage.routeChanged();
     };
-    const syncOfferVisibility = (event) => {
-      if (event.isTrusted === true) offerPage.sweep();
-    };
     if (offerPage) {
       document.addEventListener('input', offerPage.onInput, true);
-      document.addEventListener('visibilitychange', syncOfferVisibility, true);
+      document.addEventListener('visibilitychange', offerPage.onAvailability, true);
+      window.addEventListener('focus', offerPage.onAvailability);
       window.addEventListener('pagehide', retireOffer, true);
       window.addEventListener('popstate', syncOfferRoute, true);
       window.addEventListener('hashchange', syncOfferRoute, true);
@@ -2008,7 +2030,8 @@
       if (offerPage) {
         offerPage.dispose();
         document.removeEventListener('input', offerPage.onInput, true);
-        document.removeEventListener('visibilitychange', syncOfferVisibility, true);
+        document.removeEventListener('visibilitychange', offerPage.onAvailability, true);
+        window.removeEventListener('focus', offerPage.onAvailability);
         window.removeEventListener('pagehide', retireOffer, true);
         window.removeEventListener('popstate', syncOfferRoute, true);
         window.removeEventListener('hashchange', syncOfferRoute, true);
@@ -2595,7 +2618,7 @@
       state, () => {
         attachIcons();
         offerPage?.sweep();
-      }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp, !!offerPage
+      }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
     );
 
     // Social sign-in (shared/social-sign-in.js decides and draws): a trusted click on a "Sign in

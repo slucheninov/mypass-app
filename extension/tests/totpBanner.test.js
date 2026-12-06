@@ -182,7 +182,7 @@ console.log('totpBanner.test.js: decodeQrFromImage memoization OK');
 
   global.MutationObserver = class {
     constructor(callback) { this.callback = callback; }
-    observe() {}
+    observe(_target, options) { this.options = options; }
     disconnect() {}
   };
 
@@ -215,7 +215,12 @@ console.log('totpBanner.test.js: decodeQrFromImage memoization OK');
 
   let mutationCalls = 0;
   const state = { totpBannerDismissed: null, vaultLocked: false };
-  observeTotpCandidates(state, () => { mutationCalls += 1; }, true);
+  const observer = observeTotpCandidates(state, () => { mutationCalls += 1; }, true, () => true, true);
+
+  const attr = { type: 'attributes', target: { matches: () => true }, attributeName: 'style' };
+  if (observer.options.attributes || observer.options.attributeFilter) observer.callback([attr]);
+  assert.strictEqual(mutationCalls, 0, 'attribute churn cannot schedule the icon and TOTP sweep');
+  assert.deepStrictEqual(observer.options, { childList: true, subtree: true });
 
   assert.strictEqual(loadListeners.length, 1, 'observeTotpCandidates attaches exactly one capture-phase load listener when QR scanning is enabled for this frame');
 

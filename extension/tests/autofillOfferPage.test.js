@@ -25,7 +25,9 @@ function copyInto(document, node) {
   return copy;
 }
 
-function fixture(markup = credentialForm(), setup = () => {}) {
+function fixture(markup = credentialForm(), setup = () => {}, requestReply = () => ({
+  type: 'autofillOfferShown', sheetId: model.sheetId
+})) {
   const document = parseHtml('<html><body>' + markup + '</body></html>');
   const location = new URL(url);
   const traffic = [];
@@ -52,7 +54,7 @@ function fixture(markup = credentialForm(), setup = () => {}) {
       traffic.push(message);
       if (message.action === 'signIn') return { type: 'autofillOfferFillSent' };
       if (message.action === 'never') return { type: 'autofillOfferNeverFailed' };
-      return { type: 'autofillOfferShown', sheetId: model.sheetId };
+      return requestReply();
     }
   });
   const el = (selector) => document.querySelector(selector);
@@ -79,6 +81,67 @@ function fixture(markup = credentialForm(), setup = () => {}) {
     }
   };
 }
+
+test('the first availability refusal retries once on a trusted focus or visible event', async () => {
+  for (const eventType of ['focus', 'visibilitychange']) {
+    const h = fixture(credentialForm(), () => {}, () => ({ type: 'autofillOfferNotNow' }));
+    h.page.sweep();
+    h.document.hidden = true;
+    h.page.onAvailability({ type: 'visibilitychange', isTrusted: true });
+    await new Promise(setImmediate);
+    h.document.hidden = false;
+    h.page.sweep();
+    h.page.onAvailability({ type: eventType, isTrusted: false });
+    h.document.hidden = true;
+    h.page.onAvailability({ type: 'visibilitychange', isTrusted: true });
+    assert.equal(h.traffic.length, 1);
+    h.document.hidden = false;
+    h.page.onAvailability({ type: eventType, isTrusted: true });
+    await new Promise(setImmediate);
+    h.page.onAvailability({ type: eventType, isTrusted: true });
+    assert.deepEqual(h.traffic, Array(2).fill({ type: 'autofillOfferRequest' }));
+  }
+});
+
+test('a deferred offer cannot retry on a new route or after its form changes', async () => {
+  for (const invalidate of [
+    (h) => { h.location.pathname = '/other'; h.page.routeChanged(); h.location.pathname = '/start'; },
+    (h) => h.replace(h.el('#pass')),
+    (h) => { h.el('#pass').value = 'prefilled'; },
+    (h) => h.enter(h.el('#pass'), 'typed')
+  ]) {
+    const h = fixture(credentialForm(), () => {}, () => ({ type: 'autofillOfferNotNow' }));
+    h.page.sweep();
+    await new Promise(setImmediate);
+    invalidate(h);
+    h.page.onAvailability({ type: 'focus', isTrusted: true });
+    assert.equal(h.traffic.length, 1);
+  }
+});
+
+test('only the pending offer watches attributes, and retirement disconnects its observer', () => {
+  let observer;
+  const h = fixture('', (doc) => {
+    doc.defaultView.MutationObserver = class {
+      constructor(callback) { Object.assign(this, { callback }); observer = this; }
+      observe(_target, options) { this.options = options; }
+      disconnect() { this.options = null; }
+    };
+  });
+  h.page.sweep();
+  assert.equal(observer, undefined);
+  const form = parseHtml('<html><body>' + credentialForm() + '</body></html>').body.children[0];
+  h.document.body.appendChild(copyInto(h.document, form));
+  h.page.sweep();
+  assert.ok(observer.options.attributeFilter.includes('style'));
+  assert.equal(h.show().type, 'autofillOfferShown');
+  h.el('#pass').setAttribute('disabled', '');
+  observer.callback([{ type: 'attributes', target: h.el('#pass'), attributeName: 'disabled' }]);
+  assert.equal(observer.options, null);
+  assert.deepEqual(h.rendered, [model, { dismiss: model.sheetId }]);
+  h.page.sweep();
+  assert.equal(observer.options, null);
+});
 
 test('initial scan requests summaries only and authenticates a fresh show', async () => {
   const h = fixture(credentialForm(otpField));
