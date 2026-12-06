@@ -1246,13 +1246,13 @@
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt exceptions"
+    "message": "Clear sign-in prompt and offer exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt exceptions cleared."
+    "message": "Sign-in prompt and offer exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt exceptions."
+    "message": "Could not clear sign-in prompt and offer exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",

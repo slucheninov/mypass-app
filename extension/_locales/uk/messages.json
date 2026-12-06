@@ -1241,13 +1241,13 @@
     "message": "Не вдалося оновити цей запит про вхід."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Очистити винятки для запитів про вхід"
+    "message": "Очистити винятки для запитів і пропозицій щодо входу"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Винятки для запитів про вхід очищено."
+    "message": "Винятки для запитів і пропозицій щодо входу очищено."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Не вдалося очистити винятки для запитів про вхід."
+    "message": "Не вдалося очистити винятки для запитів і пропозицій щодо входу."
   },
   "socialSignInPopupRow": {
     "message": "Минулого разу вхід через $PROVIDER$",

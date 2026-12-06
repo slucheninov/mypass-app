@@ -1241,13 +1241,13 @@
     "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Ausnahmen für Anmeldeabfragen löschen"
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote löschen"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Ausnahmen für Anmeldeabfragen gelöscht."
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote gelöscht."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Ausnahmen für Anmeldeabfragen konnten nicht gelöscht werden."
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote konnten nicht gelöscht werden."
   },
   "socialSignInPopupRow": {
     "message": "Zuletzt mit $PROVIDER$ angemeldet",

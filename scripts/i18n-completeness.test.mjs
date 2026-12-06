@@ -70,6 +70,12 @@ test('no_cyrillic_in_english_and_german_catalogs', () => {
   }
 });
 
+test('the German autofill offer hint uses informal address', () => {
+  const hint = de['Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.'];
+  assert.match(hint, /\bdu\b/);
+  assert.doesNotMatch(hint, /\bSie\b/);
+});
+
 const GERMAN_SAME = new Set(['Codes', 'Passkeys', 'Browser']);
 
 test('translations_are_not_identical_to_english_for_ui_words', () => {
