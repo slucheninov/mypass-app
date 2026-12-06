@@ -49,6 +49,12 @@ fn trim_history(e: &mut Entry, items: i32, size: i64) {
     }
 }
 impl Entry {
+    /// Records access without editing entry content or history.
+    pub fn mark_accessed(&mut self, now: Timestamp) {
+        self.accessed = now;
+        self.usage_count = self.usage_count.saturating_add(1);
+    }
+
     /// Drops oldest history snapshots first, using the mutation API's limits.
     /// Negative limits are unlimited; zero items clears history. Size counts
     /// field keys/values and attachment names/bytes, so zero-cost snapshots can
@@ -100,8 +106,7 @@ impl Database {
     /// Records access only, saturating usage count; false for an absent entry.
     pub fn mark_accessed(&mut self, id: Uuid, now: Timestamp) -> bool {
         if let Some(e) = self.find_entry_mut(id) {
-            e.accessed = now;
-            e.usage_count = e.usage_count.saturating_add(1);
+            e.mark_accessed(now);
             true
         } else {
             false

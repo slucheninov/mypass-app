@@ -25,7 +25,7 @@ use crate::app_core::ErrorCode;
 use crate::backups::BackupManager;
 use crate::scheduler::{lock, Scheduler, TaskHandle};
 use crate::settings::{Settings, SettingsPatch, SettingsStore};
-use crate::sign_in::{record_sign_in, SignInProvider};
+use crate::sign_in::{remember_sign_in, SignInProvider};
 use crate::storage::{
     ConflictResolver, IoResolver, ResolvedStorage, StorageObserver, StorageStatus,
     REMOTE_CHANGE_DEBOUNCE,
@@ -1316,7 +1316,7 @@ impl VaultSession {
 
     /// Resolves a credential against the unlocked vault, then tracks its use under the same lock.
     /// A refusal leaves the entry alone. Access metadata stays in memory; a changed sign-in
-    /// record uses the ordinary history and autosave path.
+    /// record schedules an autosave without adding entry history.
     pub fn use_credential<'a, R, E>(
         &self,
         settings: &SettingsStore,
@@ -1327,18 +1327,13 @@ impl VaultSession {
                 Ok(used) => used,
                 Err(refusal) => return Ok((Err(refusal), false)),
             };
-            // update_entry only fails if the entry is missing, before making any change.
-            let changed = match used.sign_in {
-                Some((method, host)) if settings.get().remember_social_sign_in => {
-                    db.update_entry(used.entry_id, now, |entry| {
-                        record_sign_in(entry, method, host, now)
-                    })?
-                }
-                _ => false,
-            };
-            if !db.mark_accessed(used.entry_id, now) {
-                return Err(SessionError::NotFound);
-            }
+            let entry = db
+                .find_entry_mut(used.entry_id)
+                .ok_or(SessionError::NotFound)?;
+            let changed = used.sign_in.is_some_and(|(method, host)| {
+                settings.get().remember_social_sign_in && remember_sign_in(entry, method, host, now)
+            });
+            entry.mark_accessed(now);
             Ok((Ok(used.result), changed))
         })?
         .ok_or(SessionError::Locked)

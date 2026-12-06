@@ -21,8 +21,8 @@ use mypass_kdbx::{Database, Entry, Timestamp};
 use mypass_session::fields::is_valid_user_target;
 use mypass_session::session::SessionError;
 use mypass_session::sign_in::{
-    last_used_rank, record_sign_in, refresh_sign_in_last_used, sign_in_host, sign_in_of,
-    SignInProvider,
+    last_used_rank, record_sign_in, refresh_sign_in_last_used, remember_sign_in, sign_in_host,
+    sign_in_of, SignInProvider,
 };
 use url::Url;
 
@@ -30,9 +30,6 @@ use super::text::{is_clean_line, MAX_URL_CHARS};
 use crate::protocol::{Response, SocialSignInSource};
 use crate::service::Ctx;
 use crate::views::{error, parse_wire_id, session_error_response};
-
-/// Minimum time between click or frame refreshes.
-const REFRESH_AFTER_SECS: i64 = 24 * 60 * 60;
 
 /// An https page: its origin (`https://host[:port]`) and its lowercase host.
 struct HttpsPage {
@@ -143,8 +140,9 @@ fn confirm_sign_in(
             .or_else(|| most_recent(candidates.into_iter())),
     };
     if let Some(id) = target.map(|entry| entry.uuid) {
-        let changed = db.update_entry(id, now, |e| record_sign_in(e, provider, &page.host, now))?;
-        return Ok((answer(db.find_entry(id)), changed));
+        let entry = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+        let changed = remember_sign_in(entry, provider, &page.host, now);
+        return Ok((answer(Some(entry)), changed));
     }
 
     let root = db.root_id();
@@ -173,19 +171,14 @@ fn refresh_sign_in(
     let target = most_recent(candidates.iter().copied().filter(|e| {
         sign_in_host(e) == Some(host) && sign_in_of(e).is_some_and(|m| m.provider == provider)
     }));
-    let due = target.and_then(|e| {
-        sign_in_of(e)
-            .is_some_and(|method| {
-                method
-                    .last_used
-                    .is_none_or(|when| now.0.saturating_sub(when.0) >= REFRESH_AFTER_SECS)
-            })
-            .then_some(e.uuid)
-    });
-    let Some(id) = due else {
+    let Some(id) = target
+        .filter(|entry| sign_in_of(entry).is_some_and(|method| method.refresh_due(now)))
+        .map(|entry| entry.uuid)
+    else {
         return Ok((answer(lookup_target(&candidates, host)), false));
     };
-    let changed = db.update_entry(id, now, |entry| refresh_sign_in_last_used(entry, now))?;
+    let entry = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+    let changed = refresh_sign_in_last_used(entry, now);
     let reply = answer(lookup_target(&matching_logins(db, page_url), host));
     Ok((reply, changed))
 }
@@ -645,6 +638,7 @@ mod tests {
         assert_eq!(provider_of(&confirm(&f, url, "x")).as_deref(), Some("x"));
         let provider_after_same_day_confirm = field(&f, ids.a, SIGN_IN_PROVIDER);
         assert_eq!(provider_after_same_day_confirm.as_deref(), Some("x"));
+        assert_eq!(history_len(&f, ids.a), history_before);
         assert_eq!(
             field(&f, ids.a, SIGN_IN_LAST_USED).as_deref(),
             Some("2023-11-14T22:13:50Z")
@@ -853,7 +847,7 @@ mod tests {
                 field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(),
                 Some("twitter")
             );
-            assert_eq!(history_len(&f, ids.a), history_before + 1);
+            assert_eq!(history_len(&f, ids.a), history_before);
             assert_eq!(field(&f, newer, SIGN_IN_LAST_USED), newer_timestamp);
             assert!(dirty(&f));
         }

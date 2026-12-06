@@ -426,6 +426,7 @@ mod tests {
             if !has_password {
                 entry.remove_field("Password");
             }
+            let history_before = entry.history.clone();
             let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
             f.settings
                 .update(SettingsPatch {
@@ -457,6 +458,7 @@ mod tests {
                 .with_db(|db| {
                     let entry = db.find_entry(ids.a).unwrap();
                     assert_eq!(entry.field(SIGN_IN_PROVIDER), Some(expected));
+                    assert_eq!(entry.history, history_before);
                     if expected == "password" {
                         assert_eq!(entry.field(SIGN_IN_HOST), Some("gist.github.com"));
                         assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
@@ -464,6 +466,86 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn repeated_password_fills_preserve_history_and_do_not_save_within_a_day() {
+        use mypass_kdbx::Timestamp;
+        use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
+
+        let (mut db, ids) = sample_database();
+        db.update_entry(ids.a, Timestamp(1_000), |entry| {
+            entry.set_field("Notes", "An edit with history", false);
+            record_sign_in(
+                entry,
+                SignInProvider::Password,
+                "github.com",
+                Timestamp(1_700_000_000),
+            );
+        })
+        .unwrap();
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let entry = || {
+            f.session
+                .with_db(|db| db.find_entry(ids.a).unwrap().clone())
+                .unwrap()
+        };
+        let before = entry();
+        assert!(!before.history.is_empty());
+        let path = f._dir.path().join("v.kdbx");
+        let before_bytes = std::fs::read(&path).unwrap();
+
+        for seconds in 1..=20 {
+            f.sched
+                .set_wall_clock(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds));
+            credential(&send(&f, fill(ids.a, GITHUB)));
+        }
+        let after = entry();
+        assert_eq!(after.history, before.history);
+        assert_eq!(after.modified, before.modified);
+        assert_eq!(
+            after.field(SIGN_IN_LAST_USED),
+            before.field(SIGN_IN_LAST_USED)
+        );
+        assert_eq!(after.usage_count, before.usage_count + 20);
+        assert_eq!(after.accessed, Timestamp(1_700_000_020));
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        f.sched.advance(Duration::from_secs(2));
+        assert!(std::fs::read(&path).unwrap() == before_bytes);
+    }
+
+    #[test]
+    fn password_fill_refreshes_last_used_at_the_daily_boundary_without_history() {
+        use mypass_kdbx::Timestamp;
+        use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
+
+        let (mut db, ids) = sample_database();
+        db.update_entry(ids.a, Timestamp(1_000), |entry| {
+            record_sign_in(
+                entry,
+                SignInProvider::Password,
+                "github.com",
+                Timestamp(1_699_913_600),
+            );
+        })
+        .unwrap();
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let history_before = f
+            .session
+            .with_db(|db| db.find_entry(ids.a).unwrap().history.clone())
+            .unwrap();
+
+        credential(&send(&f, fill(ids.a, GITHUB)));
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+
+        let bytes = std::fs::read(f._dir.path().join("v.kdbx")).unwrap();
+        let persisted =
+            mypass_kdbx::Database::open(&bytes, &secrecy::SecretString::from("pw".to_owned()))
+                .unwrap();
+        let entry = persisted.find_entry(ids.a).unwrap();
+        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(entry.history, history_before);
     }
 
     #[test]

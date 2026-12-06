@@ -54,10 +54,19 @@ fn metadata(g: &Group) -> Group {
         groups: vec![],
     }
 }
-fn version(e: &Entry) -> impl std::hash::Hash + Eq + '_ {
+fn sign_in_fields(e: &Entry) -> impl Iterator<Item = &mypass_kdbx::Field> {
+    e.fields.iter().filter(|f| is_sign_in_field(&f.key))
+}
+
+fn is_sign_in_field(key: &str) -> bool {
+    use crate::entry_ext::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
+    matches!(key, SIGN_IN_HOST | SIGN_IN_LAST_USED | SIGN_IN_PROVIDER)
+}
+
+fn version(e: &Entry, ignore_sign_in: bool) -> impl std::hash::Hash + Eq + '_ {
     (
         e.uuid,
-        e.modified,
+        (!ignore_sign_in).then_some(e.modified),
         e.string_arrays
             .iter()
             .map(|a| (a.key.as_str(), &a.values))
@@ -71,6 +80,7 @@ fn version(e: &Entry) -> impl std::hash::Hash + Eq + '_ {
         e.expiry_time,
         e.fields
             .iter()
+            .filter(|f| !ignore_sign_in || !is_sign_in_field(&f.key))
             .map(|f| (f.key.as_str(), f.value(), f.protected))
             .collect::<Vec<_>>(),
         e.attachments
@@ -87,6 +97,11 @@ fn merge_entry(l: &Entry, r: &Entry) -> Entry {
     } else {
         (l, r)
     };
+    // A sync of sign-in metadata alone must not replace real history with the previous entry.
+    let sign_in_only = sign_in_fields(winner).ne(sign_in_fields(loser))
+        && winner.extra == loser.extra
+        && version(winner, true) == version(loser, true);
+    let distinct_loser = !sign_in_only && version(winner, false) != version(loser, false);
     let mut out = winner.clone();
     let mut seen = HashSet::new();
     // Swift parity: retain existing snapshots even when identical to current.
@@ -94,8 +109,8 @@ fn merge_entry(l: &Entry, r: &Entry) -> Entry {
         .history
         .iter()
         .chain(&loser.history)
-        .chain((version(winner) != version(loser)).then_some(loser))
-        .filter(|e| seen.insert(version(e)))
+        .chain(distinct_loser.then_some(loser))
+        .filter(|e| seen.insert(version(e, false)))
         .map(|e| {
             let mut s = e.clone();
             if std::ptr::eq(e, loser) {
@@ -492,6 +507,24 @@ mod tests {
     #[test]
     fn edited_equal_timestamps_prefers_local() {
         edits(5000, 5000, "Local", "Remote");
+    }
+    #[test]
+    fn sign_in_metadata_only_does_not_add_history_during_merge() {
+        let mut local = make_db(vec![make_entry(1, "same", 2000)]);
+        local.root.entries[0]
+            .history
+            .push(make_entry(1, "old", 1000));
+        local.meta.history_max_items = 1;
+        let mut remote = local.clone();
+        let entry = &mut remote.root.entries[0];
+        entry.set_field("MyPass.SignIn.provider", "password", false);
+        entry.set_field("MyPass.SignIn.host", "example.com", false);
+        entry.set_field("MyPass.SignIn.lastUsed", "2023-11-14T22:13:20Z", false);
+        entry.modified = Timestamp(3000);
+        let expected = entry.clone();
+
+        assert_eq!(merge(&local, &remote).root.entries[0], expected);
+        assert_eq!(merge(&remote, &local).root.entries[0], expected);
     }
     #[test]
     fn group_metadata_merge_independent_of_child_merge() {

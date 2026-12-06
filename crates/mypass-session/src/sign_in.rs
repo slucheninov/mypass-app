@@ -18,12 +18,10 @@
 use mypass_kdbx::{Entry, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// The custom field holding the provider.
-pub const SIGN_IN_PROVIDER: &str = "MyPass.SignIn.provider";
-/// The custom field holding the last use, RFC 3339 UTC.
-pub const SIGN_IN_LAST_USED: &str = "MyPass.SignIn.lastUsed";
-/// The custom field holding the host the method was recorded on.
-pub const SIGN_IN_HOST: &str = "MyPass.SignIn.host";
+pub use mypass_core::entry_ext::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
+
+/// Minimum time between refreshes of an unchanged sign-in method and host.
+const REFRESH_AFTER_SECS: i64 = 24 * 60 * 60;
 
 /// A sign-in method MyPass recognises.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -94,6 +92,14 @@ pub struct SignIn {
     pub last_used: Option<Timestamp>,
 }
 
+impl SignIn {
+    #[must_use]
+    pub fn refresh_due(&self, now: Timestamp) -> bool {
+        self.last_used
+            .is_none_or(|when| now.0.saturating_sub(when.0) >= REFRESH_AFTER_SECS)
+    }
+}
+
 /// The entry's sign-in method, `None` when it has none (or an unknown provider value).
 #[must_use]
 pub fn sign_in_of(entry: &Entry) -> Option<SignIn> {
@@ -118,7 +124,10 @@ pub fn sign_in_host(entry: &Entry) -> Option<&str> {
 /// The host is stored lowercase.
 pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, now: Timestamp) {
     entry.set_field(SIGN_IN_PROVIDER, provider.as_str(), false);
-    refresh_sign_in_last_used(entry, now);
+    match now.to_iso8601() {
+        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
+        None => entry.remove_field(SIGN_IN_LAST_USED),
+    }
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         entry.remove_field(SIGN_IN_HOST);
@@ -127,12 +136,37 @@ pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, n
     }
 }
 
-/// Updates the last-use field while preserving the stored provider spelling and host.
-pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) {
-    match now.to_iso8601() {
-        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
-        None => entry.remove_field(SIGN_IN_LAST_USED),
+/// Remembers a confirmed or directly used method. An unchanged method and host follow the
+/// daily refresh interval. Write these fields in place so sign-ins never consume password history.
+/// Stamp the modification time so the updated record can win a vault merge.
+pub fn remember_sign_in(
+    entry: &mut Entry,
+    provider: SignInProvider,
+    host: &str,
+    now: Timestamp,
+) -> bool {
+    let host = host.trim();
+    if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
+        && sign_in_host(entry) == Some(host).filter(|host| !host.is_empty())
+    {
+        return refresh_sign_in_last_used(entry, now);
     }
+    record_sign_in(entry, provider, host, now);
+    entry.modified = now;
+    true
+}
+
+/// Refreshes an existing method when due, preserving its stored spelling and host.
+pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) -> bool {
+    if !sign_in_of(entry).is_some_and(|method| method.refresh_due(now)) {
+        return false;
+    }
+    let Some(when) = now.to_iso8601() else {
+        return false;
+    };
+    entry.set_field(SIGN_IN_LAST_USED, &when, false);
+    entry.modified = now;
+    true
 }
 
 /// Writes the canonical spelling of the method chosen in the editor. The same provider as stored

@@ -840,6 +840,7 @@ fn approve_records_passkey_on_its_owner_for_the_exact_origin() {
         })
         .unwrap();
     f.session.flush().unwrap();
+    let history_before = entry_of(&f, ids.b).history;
     let req = request_json(origin, Some(RP), &[b"cred-b"]).to_string();
     assert_eq!(offered(&get_with(&f, 47, &req, origin)), vec![ids.b]);
     assert_eq!(entry_of(&f, ids.b).field(SIGN_IN_PROVIDER), Some("google"));
@@ -849,12 +850,26 @@ fn approve_records_passkey_on_its_owner_for_the_exact_origin() {
     let persisted = on_disk(&f);
     let entry = persisted.find_entry(ids.b).unwrap();
     assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("passkey"));
+    assert_eq!(entry.history, history_before);
     assert_eq!(entry.field(SIGN_IN_HOST), Some("accounts.example.com"));
     assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
     assert_eq!(
         persisted.find_entry(ids.a).unwrap().field(SIGN_IN_PROVIDER),
         None
     );
+
+    let before = entry_of(&f, ids.b);
+    assert_eq!(offered(&get_with(&f, 48, &req, origin)), vec![ids.b]);
+    verify(&f, ids.b, &success(&approve(&f, 48, ids.b)));
+    let after = entry_of(&f, ids.b);
+    assert_eq!(
+        after.field(SIGN_IN_LAST_USED),
+        before.field(SIGN_IN_LAST_USED)
+    );
+    assert_eq!(after.history, before.history);
+    assert_eq!(after.usage_count, before.usage_count + 1);
+    assert_eq!(f.session.status().save.state, SaveState::Idle);
+    assert_eq!(on_disk(&f), persisted);
 }
 
 #[test]
