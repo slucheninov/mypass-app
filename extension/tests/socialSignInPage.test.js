@@ -106,6 +106,42 @@ test('the remembered button is ringed and its clicks are reported', () => {
   assert.deepEqual(w.sent.at(-1), { type: 'recordSocialSignIn', pageUrl: 'https://shop.example/login', provider: 'github', source: 'click' });
 });
 
+for (const [label, aria] of [
+  ['Sign in with a PASSKEY', null],
+  ['', 'Mit Passkey anmelden'],
+  ['\u{423}\u{432}\u{456}\u{439}\u{442}\u{438} \u{437} \u{43a}\u{43b}\u{44e}\u{447}\u{435}\u{43c} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}', null],
+  ['', '\u{412}\u{43e}\u{439}\u{442}\u{438} \u{441} \u{43a}\u{43b}\u{44e}\u{447}\u{43e}\u{43c} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}'],
+]) {
+  test(`a recorded passkey rings a button labeled ${label || aria} without reporting a social click`, () => {
+    const w = world({ stored: true });
+    const passkey = {
+      ...w.button, textContent: label, innerText: label,
+      getAttribute: (name) => name === 'aria-label' ? aria : null,
+    };
+    w.buttons.push(passkey);
+    w.replies.push({ ...remembered, provider: 'passkey' });
+    const page = social.startPage(w.env);
+    assert.equal(page.snapshot().ringed, passkey);
+    const [ring, badge] = w.rendered[0].shadow.children;
+    assert.match(ring.style.cssText, /border:2px solid/);
+    assert.equal(badge.textContent, 'socialSignInLastTimePasskey');
+    assert.equal(badge.children.length, 0);
+    passkey.closest = () => passkey;
+    w.doc.dispatch('click', { isTrusted: true, target: passkey });
+    assert.deepEqual(w.types(), ['getSocialSignIn']);
+  });
+}
+
+for (const provider of ['passkey', 'password']) {
+  test(`a ${provider} record does not ring the social button`, () => {
+    const w = world({ stored: true });
+    w.replies.push({ ...remembered, provider });
+    const page = social.startPage(w.env);
+    assert.equal(page.snapshot().remembered, provider);
+    assert.equal(w.rendered.length, 0);
+  });
+}
+
 test('a method recorded on another host is never ringed', () => {
   const w = world({ stored: true });
   w.replies.push({ ...remembered, host: 'accounts.shop.example' });

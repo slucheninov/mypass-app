@@ -19,13 +19,21 @@ var mypassSocialSignIn = (function () {
   var PROVIDER_COLORS = {
     google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
   };
+  var CREDENTIAL_MARKS = {
+    passkey: { symbol: '⚿', color: '#315b77' },
+    password: { symbol: '●', color: '#5e5374' }
+  };
+  function isCredentialMethod(value) {
+    return value === 'passkey' || value === 'password';
+  }
   function buildProviderMark(doc, provider, label) {
-    if (!isProvider(provider)) return null;
+    if (!isProvider(provider) && !isCredentialMethod(provider)) return null;
+    var credential = isCredentialMethod(provider) ? CREDENTIAL_MARKS[provider] : null;
     var mark = doc.createElement('span');
     mark.setAttribute('class', 'social-sign-in-mark');
     mark.dataset.provider = provider;
-    mark.style.backgroundColor = PROVIDER_COLORS[provider];
-    mark.textContent = PROVIDER_NAMES[provider].charAt(0);
+    mark.style.backgroundColor = credential ? credential.color : PROVIDER_COLORS[provider];
+    mark.textContent = credential ? credential.symbol : PROVIDER_NAMES[provider].charAt(0);
     mark.setAttribute('role', 'img');
     mark.setAttribute('aria-label', label);
     return mark;
@@ -55,8 +63,8 @@ var mypassSocialSignIn = (function () {
   var PUBLIC_PROVIDER_LINK = Symbol('public provider link');
   var PUBLIC_PROVIDER_HOST = /(?:^|\.)(?:google|facebook|apple|microsoft|github|x|twitter|live|microsoftonline)\.com$/;
   // What a click can land on: the clickable element itself, or an SDK container around it.
-  var CLICKABLE = 'a[href],button,[role="button"],input[type="submit"],input[type="button"],'
-    + '[data-provider],.g_id_signin,.fb-login-button,#appleid-signin';
+  var CONTROLS = 'a[href],button,[role="button"],input[type="submit"],input[type="button"]';
+  var CLICKABLE = CONTROLS + ',[data-provider],.g_id_signin,.fb-login-button,#appleid-signin';
   var CANDIDATES = CLICKABLE + ',iframe[src]';
 
   var PROVIDER_WORD = /\b(google|facebook|apple|microsoft|github)\b/;
@@ -327,6 +335,16 @@ var mypassSocialSignIn = (function () {
     return found.map(function (item) { return item.el; });
   }
 
+  function findPasskeyButton(root, isVisible) {
+    // Match the visible label (or the accessible label of an icon-only control).
+    var passkey = /\bpasskeys?\b|ключ(?:ем|ом|ами|і|и|а)? доступ[уа]/iu;
+    return Array.from(root.querySelectorAll(CONTROLS)).find(function (el) {
+      return isVisible(el) && (passkey.test(normalize(attr(el, 'aria-label')))
+        || passkey.test(normalize(el.innerText ?? el.textContent))
+        || (el.tagName === 'INPUT' && passkey.test(normalize(el.value))));
+    });
+  }
+
   // The ring's box in document coordinates: the button's box grown by `pad` on every side.
   function highlightBox(rect, scrollX, scrollY, pad) {
     var grow = typeof pad === 'number' ? pad : 4;
@@ -421,7 +439,7 @@ var mypassSocialSignIn = (function () {
     if (!response || response.type !== 'socialSignIn') return response;
     var host = httpsHost(pageUrl);
     var recorded = typeof response.host === 'string' ? response.host.toLowerCase() : null;
-    if (response.enabled !== false && host && recorded === host && isProvider(response.provider)) {
+    if (response.enabled !== false && host && recorded === host && (isProvider(response.provider) || isCredentialMethod(response.provider))) {
       return { type: 'socialSignIn', enabled: true, provider: response.provider, host: recorded };
     }
     return { type: 'socialSignIn', enabled: response.enabled !== false };
@@ -567,7 +585,9 @@ var mypassSocialSignIn = (function () {
     }
     function show(provider, version) {
       clearHighlight();
-      var target = findProviderButtons(doc, provider, rendered, loc.href)[0];
+      var target = provider === 'passkey'
+        ? findPasskeyButton(doc, rendered)
+        : findProviderButtons(doc, provider, rendered, loc.href)[0];
       if (!target) return false;
       var observation = unconfirmed;
       function act(action) {
@@ -579,7 +599,8 @@ var mypassSocialSignIn = (function () {
         remember: function () { act('confirm'); },
         dismiss: function () { act('dismiss'); }
       } : undefined;
-      var label = env.t(observation ? 'socialSignInRememberQuestion' : 'socialSignInLastTime', [PROVIDER_NAMES[provider]]);
+      var label = provider === 'passkey' ? env.t('socialSignInLastTimePasskey')
+        : env.t(observation ? 'socialSignInRememberQuestion' : 'socialSignInLastTime', [PROVIDER_NAMES[provider]]);
       var overlay = buildHighlight(doc, label, actions);
       doc.documentElement.appendChild(overlay.host);
       highlight = { host: overlay.host, badge: overlay.badge, target: target, observer: null, provider: provider, version: version };
@@ -601,7 +622,7 @@ var mypassSocialSignIn = (function () {
     function render() {
       var version = ++revision;
       var provider = unconfirmed ? unconfirmed.provider : remembered;
-      if (provider) findWithRetries(provider, version, 0);
+      if (provider && provider !== 'password') findWithRetries(provider, version, 0);
       else clearHighlight();
     }
     function turnOff() {
@@ -800,6 +821,7 @@ var mypassSocialSignIn = (function () {
     PENDING_TTL_MS: PENDING_TTL_MS,
     RING_COLOR: RING_COLOR,
     isProvider: isProvider,
+    isCredentialMethod: isCredentialMethod,
     isHttpsUrl: isHttpsUrl,
     httpsHost: httpsHost,
     isCanonicalHttpsHost: isCanonicalHttpsHost,

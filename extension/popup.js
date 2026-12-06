@@ -1611,6 +1611,10 @@ if (typeof document !== 'undefined') {
   }
 
   function providerMark(provider) {
+    if (popupSocialSignIn.isCredentialMethod(provider)) {
+      return popupSocialSignIn.buildProviderMark(document, provider,
+        i18n.t(provider === 'passkey' ? 'passkeyBadge' : 'password'));
+    }
     if (!popupSocialSignIn.isProvider(provider)) return null;
     return popupSocialSignIn.buildProviderMark(document, provider,
       i18n.t('socialSignInProviderMark', popupSocialSignIn.PROVIDER_NAMES[provider]));
@@ -1643,7 +1647,9 @@ if (typeof document !== 'undefined') {
       if (!mark) return;
       socialMark.textContent = '';
       socialMark.appendChild(mark);
-      socialText.textContent = i18n.t('socialSignInPopupRow', popupSocialSignIn.PROVIDER_NAMES[provider]);
+      socialText.textContent = popupSocialSignIn.isCredentialMethod(provider)
+        ? i18n.t(provider === 'passkey' ? 'socialSignInLastTimePasskey' : 'socialSignInLastTimePassword')
+        : i18n.t('socialSignInPopupRow', popupSocialSignIn.PROVIDER_NAMES[provider]);
       socialRow.hidden = false;
       if (observation) showSocialSignInActions(observation, response, render, stillOnSite, url, credentials);
     }

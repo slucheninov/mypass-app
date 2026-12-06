@@ -42,6 +42,18 @@ test('the confirmed row has the existing wording and a provider mark', async () 
   assert.equal(mark.textContent, 'G');
 });
 
+for (const [provider, label] of [['passkey', 'Last time you signed in with a passkey'], ['password', 'Last time you signed in with a password']]) {
+  test(`the popup shows ${provider} in its header and credential row`, async () => {
+    const popup = sitePopup({ social: confirmed(provider), credentials: [{ ...login, signInProvider: provider }] });
+    await popup.advance(0);
+    assert.equal(row(popup).hidden, false);
+    assert.equal(text(popup), label);
+    assert.equal(popup.el('site-social-sign-in-mark').children[0].dataset.provider, provider);
+    const credential = popup.el('list').children[0];
+    assert.equal(markIn(credential)?.dataset.provider, provider);
+  });
+}
+
 test('disabled, invalid and unrelated observations do not show a prompt', async () => {
   for (const social of [
     socialReply,

@@ -1178,6 +1178,12 @@
       }
     }
   },
+  "socialSignInLastTimePasskey": {
+    "message": "Last time you signed in with a passkey"
+  },
+  "socialSignInLastTimePassword": {
+    "message": "Last time you signed in with a password"
+  },
   "socialSignInLastTime": {
     "message": "Last time you signed in with $PROVIDER$",
     "placeholders": {
