@@ -864,8 +864,12 @@
       clearTimeout(attempt.waitTimer);
       attempt.waitTimer = undefined;
       Object.assign(attempt, { sheetId, deadlineMs, phase: 'shown' });
-      if (sheet.show(message, beforeMount)) return { type: 'autofillOfferShown', sheetId };
-      retire(false);
+      if (sheet.show(message, () => {
+        beforeMount?.();
+        // Restoring page focus can synchronously change the route or the form.
+        if (active === attempt && !stillEligible(attempt)) retire(false);
+      })) return { type: 'autofillOfferShown', sheetId };
+      if (active === attempt) retire(false);
       return unavailable;
     }
 
@@ -1046,7 +1050,8 @@
         if (message.cardId === mountedId) dismissMounted(message.reason);
       } else if (message.type === 'socialSaveCardRetry' && samePage && current
         && matchesObservation(message.observation, current)) {
-        current.pendingObservation = message.observation;
+        // A storage change may have replaced the observation sampled by the worker.
+        current.pendingObservation ??= message.observation;
         void requestIfReady();
       } else if (message.type === 'socialSaveCardShow' && samePage && current && inFlight?.trigger === current
         && matchesObservation(message.observation, current) && message.provider === message.observation.provider

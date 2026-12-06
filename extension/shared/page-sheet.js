@@ -373,6 +373,7 @@ var mypassPageSheet = (function () {
     function start(beforeMount) {
       // A replacement may restore focus from the outgoing sheet to the page.
       beforeMount?.();
+      if (closed) return false;
       priorFocus = document.activeElement;
       document.addEventListener('visibilitychange', onVisibilityChange, true);
       keyTarget.addEventListener('keydown', onKeyDown, true);

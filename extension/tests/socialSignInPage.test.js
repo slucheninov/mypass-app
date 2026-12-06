@@ -855,7 +855,7 @@ test('disabling the overlay disconnects its body observer and stops layout check
 
 const { createSocialSaveCardPage } = require('../content.js');
 const createSocialSaveSheet = (env) => require('../shared/social-save-sheet.js').createController(env);
-const { harness: sheetHarness, click: clickSheet } = require('./pageSheetHarness.js');
+const { harness: sheetHarness, click: clickSheet, event: sheetEvent } = require('./pageSheetHarness.js');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { runInNewContext } = require('node:vm');
@@ -938,8 +938,25 @@ test('a landing retry cannot mount a different observation from the one released
   assert.equal(w.coordinator.handleMessage({ ...show, observation }, worker)?.type, 'socialSaveCardMounted');
 });
 
-for (const kind of ['passkey', 'autofill']) {
-  test(`runtime ${kind} preemption restores the page focus when the winning sheet closes`, () => {
+test('a stale priority retry preserves the newer landing observation queued while hidden', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  await settle();
+  w.hide(true);
+  const stale = { provider: 'github', firstSeen: 4997, lastSeen: 4997 };
+  w.coordinator.noteObservationChanged(landingObservation);
+  w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation: stale }, worker);
+  assert.deepEqual(w.requests, [request]);
+  w.hide(false);
+  assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
+  assert.equal(w.coordinator.handleMessage(show, worker)?.type, 'socialSaveCardMounted');
+});
+
+for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'route'], ['autofill', 'form']]) {
+  const name = changeOnFocus
+    ? `runtime autofill refuses to mount after a ${changeOnFocus} change during focus restoration`
+    : `runtime ${kind} preemption restores the page focus when the winning sheet closes`;
+  test(name, () => {
     const h = sheetHarness((env) => env);
     const { document, prior } = h;
     const createElement = document.createElement;
@@ -960,6 +977,8 @@ for (const kind of ['passkey', 'autofill']) {
     const window = document.defaultView;
     window.top = window;
     window.performance.timeOrigin = 5000;
+    window.navigation = document.createElement('div');
+    const location = new URL(pageUrl);
     const now = 6000;
     const fixtureController = (controller) => ({
       createController: (env) => controller({ ...env, now: () => now })
@@ -1000,7 +1019,7 @@ for (const kind of ['passkey', 'autofill']) {
         return path === './shared/form-detection.js'
           ? { ...api, findLoginForm: (root) => root ? api.findLoginForm(root) : null } : api;
       },
-      window, document, URL, location: new URL(pageUrl),
+      window, document, URL, location,
       Date: class extends Date { static now() { return now; } },
       setTimeout: window.setTimeout, clearTimeout: window.clearTimeout,
       requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
@@ -1034,6 +1053,27 @@ for (const kind of ['passkey', 'autofill']) {
       kind === 'passkey' ? 'passkeySheetUnavailable' : 'autofillOfferUnavailable');
     assert.equal(document.activeElement, socialHost);
     assert.equal(socialHost.isConnected, true);
+    if (changeOnFocus) {
+      const restoreFocus = prior.focus.bind(prior);
+      let restored = false;
+      prior.focus = () => {
+        restoreFocus();
+        restored = true;
+        if (changeOnFocus === 'route') {
+          location.pathname = '/other';
+          window.navigation.dispatchEvent(sheetEvent('currententrychange'));
+        } else {
+          document.querySelector('input[type="password"]').value = 'already typed';
+        }
+      };
+      const reply = deliver(winner);
+      assert.equal(restored, true);
+      assert.equal(socialHost.isConnected, false);
+      if (changeOnFocus === 'route') h.elapsed(61_000, { runFrames: false });
+      assert.equal(reply, 'autofillOfferUnavailable');
+      assert.equal(h.host.isConnected, false, 'the refused offer must be detached');
+      return;
+    }
     assert.equal(deliver(winner),
       kind === 'passkey' ? 'passkeySheetShown' : 'autofillOfferShown');
     assert.equal(socialHost.isConnected, false, 'the worker has sent no dismissal');
