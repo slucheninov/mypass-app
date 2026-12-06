@@ -16,7 +16,7 @@
 //! this build does not know reads as no sign-in method, and the editor leaves such a value alone
 //! unless the user picks a method.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use mypass_core::entry_ext::sign_in_time;
 use mypass_kdbx::{Entry, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -166,13 +166,14 @@ fn write_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, when: 
 }
 
 /// Remembers a confirmed social method. An unchanged method and host follow the
-/// daily refresh interval. Sign-in use has its own timestamp, independent of the entry's
-/// modification time and password history.
+/// daily refresh interval. A changed method or host ranks above the latest use on that host,
+/// even if the wall clock went back.
 pub fn remember_sign_in(
     entry: &mut Entry,
     provider: SignInProvider,
     host: &str,
     now: SystemTime,
+    latest_for_host: Option<DateTime<Utc>>,
 ) -> bool {
     let host = host.trim().to_ascii_lowercase();
     if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
@@ -180,12 +181,9 @@ pub fn remember_sign_in(
     {
         return refresh_sign_in_last_used(entry, now);
     }
-    write_sign_in(
-        entry,
-        provider,
-        &host,
-        sign_in_wall_time(now).map(format_sign_in_time),
-    );
+    let when =
+        sign_in_wall_time(now).max(latest_for_host.map(|last| last + TimeDelta::milliseconds(1)));
+    write_sign_in(entry, provider, &host, when.map(format_sign_in_time));
     true
 }
 
@@ -243,7 +241,10 @@ pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>,
     if changed {
         if let Some(when) = sign_in_wall_time(now) {
             let revision = sign_in_time(entry, SIGN_IN_LAST_USED)
-                .max(sign_in_time(entry, SIGN_IN_EDITED))
+                .max(
+                    sign_in_time(entry, SIGN_IN_EDITED)
+                        .map(|last| last + TimeDelta::milliseconds(1)),
+                )
                 .unwrap_or(when)
                 .max(when);
             entry.set_field(SIGN_IN_EDITED, &format_sign_in_time(revision), false);
@@ -373,6 +374,7 @@ mod tests {
             provider,
             " Login.Example.COM ",
             first,
+            None,
         ));
         assert_eq!(sign_in_host(&entry), Some("login.example.com"));
         assert!(!remember_sign_in(
@@ -380,6 +382,7 @@ mod tests {
             provider,
             " Login.Example.COM ",
             UNIX_EPOCH + Duration::from_millis(87_399_500),
+            None,
         ));
         assert_eq!(
             sign_in_of(&entry).unwrap().last_used,
@@ -390,6 +393,7 @@ mod tests {
             provider,
             " Login.Example.COM ",
             UNIX_EPOCH + Duration::from_millis(87_400_500),
+            None,
         ));
         assert_eq!(
             sign_in_of(&entry).unwrap().last_used,
@@ -419,9 +423,12 @@ mod tests {
         assert_eq!(e.field(SIGN_IN_LAST_USED), None);
         assert_eq!(e.field(SIGN_IN_HOST), None);
         assert_eq!(sign_in_host(&e), None);
-        set_sign_in_provider(&mut e, None, UNIX_EPOCH);
+        let revision = sign_in_time(&e, SIGN_IN_EDITED);
+        set_sign_in_provider(&mut e, Some(SignInProvider::Apple), UNIX_EPOCH);
+        assert_eq!(sign_in_time(&e, SIGN_IN_EDITED), revision);
+        set_sign_in_provider(&mut e, None, UNIX_EPOCH + Duration::from_secs(1));
         assert_eq!(e.field(SIGN_IN_PROVIDER), None);
-        assert_eq!(e.field(SIGN_IN_EDITED), Some("2023-11-14T22:13:20Z"));
+        assert!(sign_in_time(&e, SIGN_IN_EDITED) > revision);
         // An unknown stored value survives a save that did not pick a method.
         e.set_field(SIGN_IN_PROVIDER, "mastodon", false);
         set_sign_in_provider(&mut e, None, UNIX_EPOCH);

@@ -122,6 +122,8 @@ fn confirm_sign_in(
     wall_now: SystemTime,
 ) -> Result<(Response, bool), SessionError> {
     let candidates = matching_logins(db, page_url);
+    let exact = exact_host_login(&candidates, &page.host);
+    let latest_for_host = exact.and_then(|entry| sign_in_time(entry, SIGN_IN_LAST_USED));
     let target = match entry_id {
         Some(raw) => {
             let id = parse_wire_id(raw).ok_or(SessionError::NotFound)?;
@@ -132,12 +134,11 @@ fn confirm_sign_in(
                     .ok_or(SessionError::NotFound)?,
             )
         }
-        None => exact_host_login(&candidates, &page.host)
-            .or_else(|| most_recent(candidates.into_iter())),
+        None => exact.or_else(|| most_recent(candidates.into_iter())),
     };
     if let Some(id) = target.map(|entry| entry.uuid) {
         let entry = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
-        let changed = remember_sign_in(entry, provider, &page.host, wall_now);
+        let changed = remember_sign_in(entry, provider, &page.host, wall_now, latest_for_host);
         return Ok((answer(Some(entry)), changed));
     }
 
@@ -148,7 +149,7 @@ fn confirm_sign_in(
     let title = registrable_domain_of(&page.origin).unwrap_or_else(|| page.origin.clone());
     entry.set_field("Title", &title, false);
     entry.set_field("URL", &page.origin, false);
-    remember_sign_in(&mut entry, provider, &page.host, wall_now);
+    remember_sign_in(&mut entry, provider, &page.host, wall_now, None);
     let reply = answer(Some(&entry));
     db.add_entry(root, entry, now)?;
     Ok((reply, true))
@@ -418,6 +419,58 @@ mod tests {
             Timestamp(1_700_000_000 - 7200).to_iso8601().as_deref(),
             "confirmation should update the displayed entry, not the more recently accessed one"
         );
+    }
+
+    #[test]
+    fn sign_in_confirmation_outranks_future_exact_host_records_after_clock_rollback() {
+        let (f, ids) = sample_fx();
+        let url = "https://www.example.org/signin";
+        let newer = f
+            .session
+            .mutate(|db, now| {
+                let first = db.find_entry_mut(ids.b).unwrap();
+                record_sign_in(
+                    first,
+                    SignInProvider::Google,
+                    "www.example.org",
+                    Timestamp(now.0 + 1),
+                );
+                let mut newer = Entry::new(now);
+                newer.set_field("URL", url, false);
+                record_sign_in(
+                    &mut newer,
+                    SignInProvider::Github,
+                    "www.example.org",
+                    Timestamp(now.0 + 2),
+                );
+                let id = newer.uuid;
+                db.add_entry(db.root_id(), newer, now)?;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!(provider_of(&get(&f, url)).as_deref(), Some("github"));
+
+        assert_eq!(
+            provider_of(&confirm(&f, url, "apple")).as_deref(),
+            Some("apple")
+        );
+        assert_eq!(provider_of(&get(&f, url)).as_deref(), Some("apple"));
+        assert_eq!(field(&f, newer, SIGN_IN_PROVIDER).as_deref(), Some("apple"));
+
+        let id = wire_id(ids.b);
+        let reply = send(&f, |token, pairing| {
+            record_request(
+                token,
+                pairing,
+                url,
+                "x",
+                SocialSignInSource::Confirm,
+                Some(&id),
+            )
+        });
+        assert_eq!(provider_of(&reply).as_deref(), Some("x"));
+        assert_eq!(provider_of(&get(&f, url)).as_deref(), Some("x"));
+        assert_eq!(field(&f, ids.b, SIGN_IN_PROVIDER).as_deref(), Some("x"));
     }
 
     #[test]
