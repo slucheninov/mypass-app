@@ -14,7 +14,7 @@
   import PasskeyPopover from "../PasskeyPopover.svelte";
   import IconButton from "../../lib/ui/IconButton.svelte";
   import Select from "../../lib/ui/Select.svelte";
-  import { PROVIDER_NAME, SIGN_IN_PROVIDERS } from "../../lib/sign-in";
+  import { signInMethodName, SIGN_IN_PROVIDERS } from "../../lib/sign-in";
   import type { SignInProvider } from "../../lib/bindings";
   import TextField from "../../lib/ui/TextField.svelte";
   import CustomFields from "./CustomFields.svelte";
@@ -50,7 +50,7 @@
 
   const signInOptions = $derived([
     { value: "", label: t("None") },
-    ...SIGN_IN_PROVIDERS.map((p) => ({ value: p as string, label: PROVIDER_NAME[p] })),
+    ...SIGN_IN_PROVIDERS.map((p) => ({ value: p as string, label: signInMethodName(p) })),
   ]);
 
   function use(value: string) {

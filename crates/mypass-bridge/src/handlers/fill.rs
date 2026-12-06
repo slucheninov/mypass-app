@@ -12,10 +12,12 @@
 use std::time::UNIX_EPOCH;
 
 use mypass_core::entry_ext::{EntryExt, EntryType};
-use mypass_core::matcher::credential_candidates;
+use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::EntryFields;
 use mypass_session::queries::linked_addresses;
+use mypass_session::session::CredentialUse;
+use mypass_session::sign_in::SignInProvider;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -66,26 +68,39 @@ struct Filled {
 pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
     let wanted = parse_wire_id(id);
     let now = unix_secs(ctx);
-    let found = ctx.deps.session.with_db(|db| {
-        credential_candidates(db, url)
+    let url = url.trim();
+    let page = (url.len() <= MAX_MATCH_URL_BYTES)
+        .then(|| url::Url::parse(url).ok())
+        .flatten()
+        .filter(|url| url.scheme() == "https");
+    let found = ctx.deps.session.use_credential(&ctx.deps.settings, |db| {
+        let entry = credential_candidates(db, url)
             .into_iter()
             .find(|e| Some(e.uuid) == wanted)
-            .map(|e| Filled {
-                id: e.uuid,
-                username: Zeroizing::new(e.field("UserName").unwrap_or("").to_owned()),
-                password: Zeroizing::new(e.field("Password").unwrap_or("").to_owned()),
-                totp: live_totp(e, now),
-                urls: e.urls(),
-            })
+            .ok_or(NOT_FOUND)?;
+        let password = entry.field("Password").unwrap_or("");
+        let sign_in = page
+            .as_ref()
+            .and_then(url::Url::host_str)
+            .filter(|_| entry.entry_type() == EntryType::Login && !password.is_empty())
+            .map(|host| (SignInProvider::Password, host));
+        Ok(CredentialUse {
+            result: Filled {
+                id: entry.uuid,
+                username: Zeroizing::new(entry.field("UserName").unwrap_or("").to_owned()),
+                password: Zeroizing::new(password.to_owned()),
+                totp: live_totp(entry, now),
+                urls: entry.urls(),
+            },
+            entry_id: entry.uuid,
+            sign_in,
+        })
     });
     let filled = match found {
-        Ok(Some(f)) => f,
-        Ok(None) => return error(NOT_FOUND),
-        Err(_) => return Response::Locked,
+        Ok(Ok(filled)) => filled,
+        Ok(Err(message)) => return error(message),
+        Err(e) => return session_error_response(&e),
     };
-    if let Err(r) = touch(ctx, filled.id) {
-        return r;
-    }
     ctx.deps.ui.credential_filled(filled.id);
     Response::Credential {
         username: take(filled.username),
@@ -387,8 +402,79 @@ mod tests {
     }
 
     #[test]
+    fn credential_fill_records_password_only_when_enabled_and_delivered() {
+        use mypass_session::settings::SettingsPatch;
+        use mypass_session::sign_in::{
+            record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+        };
+
+        const URL: &str = "https://gist.github.com/login";
+        for (remember, has_password, page_url, expected) in [
+            (true, true, URL, "password"),
+            (false, true, URL, "google"),
+            (true, false, URL, "google"),
+            (true, true, "gist.github.com/login", "google"),
+        ] {
+            let (mut db, ids) = sample_database();
+            let entry = db.find_entry_mut(ids.a).unwrap();
+            record_sign_in(
+                entry,
+                SignInProvider::Google,
+                "github.com",
+                mypass_kdbx::Timestamp(1_000),
+            );
+            if !has_password {
+                entry.remove_field("Password");
+            }
+            let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+            f.settings
+                .update(SettingsPatch {
+                    remember_social_sign_in: Some(remember),
+                    ..SettingsPatch::default()
+                })
+                .unwrap();
+
+            let code = send(&f, totp(ids.a, URL));
+            assert!(matches!(code, Response::Totp { .. }));
+            assert_eq!(f.session.status().save.state, SaveState::Idle);
+            f.session
+                .with_db(|db| {
+                    assert_eq!(
+                        db.find_entry(ids.a).unwrap().field(SIGN_IN_PROVIDER),
+                        Some("google")
+                    );
+                })
+                .unwrap();
+            let reply = send(&f, fill(ids.a, page_url));
+            assert_eq!(!credential(&reply).1.is_empty(), has_password);
+            if expected == "password" {
+                assert_eq!(f.session.status().save.state, SaveState::Pending);
+                f.session.flush().unwrap();
+            } else {
+                assert_eq!(f.session.status().save.state, SaveState::Idle);
+            }
+            f.session
+                .with_db(|db| {
+                    let entry = db.find_entry(ids.a).unwrap();
+                    assert_eq!(entry.field(SIGN_IN_PROVIDER), Some(expected));
+                    if expected == "password" {
+                        assert_eq!(entry.field(SIGN_IN_HOST), Some("gist.github.com"));
+                        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+                    }
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn fill_credential_touches_access_time_without_marking_dirty() {
         let (f, ids) = sample_fx();
+        f.settings
+            .update(mypass_session::settings::SettingsPatch {
+                remember_social_sign_in: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         let usage = |f: &Fx| {
             f.session
                 .with_db(|db| {

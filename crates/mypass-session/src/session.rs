@@ -15,8 +15,8 @@
 //!
 //! Locking discipline: observers and the conflict hook are always called after the session lock
 //! is released, so they may call back into the session. Closures passed to `with_db`, `mutate`,
-//! `touch` and `with_db_and_password` run UNDER the lock and must not call the session. Lock
-//! order: the session lock first, then the settings lock (`SettingsStore` never calls the
+//! `touch`, `use_credential` and `with_db_and_password` run UNDER the lock and must not call the
+//! session. Lock order: the session lock first, then the settings lock (`SettingsStore` never calls the
 //! session), then a scheduler's internal lock (schedulers never run a job while holding it).
 //! No other component (auto-lock, clipboard service) holds its own lock while calling the
 //! session.
@@ -25,6 +25,7 @@ use crate::app_core::ErrorCode;
 use crate::backups::BackupManager;
 use crate::scheduler::{lock, Scheduler, TaskHandle};
 use crate::settings::{Settings, SettingsPatch, SettingsStore};
+use crate::sign_in::{record_sign_in, SignInProvider};
 use crate::storage::{
     ConflictResolver, IoResolver, ResolvedStorage, StorageObserver, StorageStatus,
     REMOTE_CHANGE_DEBOUNCE,
@@ -41,6 +42,14 @@ use std::time::UNIX_EPOCH;
 use subtle::ConstantTimeEq;
 
 type UnlockAuthorization<'a> = (&'a SettingsStore, &'a dyn Fn(&Settings) -> bool);
+
+/// A credential successfully resolved for use against the current vault.
+pub struct CredentialUse<'a, R> {
+    pub result: R,
+    pub entry_id: uuid::Uuid,
+    /// The method and exact HTTPS host to remember, if this use qualifies.
+    pub sign_in: Option<(SignInProvider, &'a str)>,
+}
 
 /// Lifecycle state shown by the UI.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1305,7 +1314,55 @@ impl VaultSession {
         }
     }
 
+    /// Resolves a credential against the unlocked vault, then tracks its use under the same lock.
+    /// A refusal leaves the entry alone. Access metadata stays in memory; a changed sign-in
+    /// record uses the ordinary history and autosave path.
+    pub fn use_credential<'a, R, E>(
+        &self,
+        settings: &SettingsStore,
+        resolve: impl FnOnce(&Database) -> Result<CredentialUse<'a, R>, E>,
+    ) -> Result<Result<R, E>, SessionError> {
+        self.change_inner(None, |db, now| {
+            let used = match resolve(db) {
+                Ok(used) => used,
+                Err(refusal) => return Ok((Err(refusal), false)),
+            };
+            // update_entry only fails if the entry is missing, before making any change.
+            let changed = match used.sign_in {
+                Some((method, host)) if settings.get().remember_social_sign_in => {
+                    db.update_entry(used.entry_id, now, |entry| {
+                        record_sign_in(entry, method, host, now)
+                    })?
+                }
+                _ => false,
+            };
+            if !db.mark_accessed(used.entry_id, now) {
+                return Err(SessionError::NotFound);
+            }
+            Ok((Ok(used.result), changed))
+        })?
+        .ok_or(SessionError::Locked)
+    }
+
     fn mutate_inner<R>(
+        &self,
+        incarnation: Option<u64>,
+        f: impl FnOnce(&mut Database, Timestamp) -> Result<(R, bool), SessionError>,
+    ) -> Result<Option<R>, SessionError> {
+        self.change_inner(incarnation, |db, now| {
+            let mut draft = db.clone();
+            let (result, changed) = f(&mut draft, now)?;
+            if changed {
+                *db = draft;
+            }
+            Ok((result, changed))
+        })
+    }
+
+    /// Applies a change under the session lock and schedules a save when reported dirty.
+    /// The closure owns rollback on error and may update in-memory access metadata without
+    /// requesting a save.
+    fn change_inner<R>(
         &self,
         incarnation: Option<u64>,
         f: impl FnOnce(&mut Database, Timestamp) -> Result<(R, bool), SessionError>,
@@ -1317,18 +1374,17 @@ impl VaultSession {
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
-            let Some(db) = &inner.db else {
+            let current_incarnation = inner.incarnation;
+            let Some(db) = &mut inner.db else {
                 return Err(inner.not_unlocked());
             };
-            if incarnation.is_some_and(|i| i != inner.incarnation) {
+            if incarnation.is_some_and(|i| i != current_incarnation) {
                 return Ok(None);
             }
-            let mut draft = db.clone();
-            let (r, changed) = f(&mut draft, now)?;
+            let (r, changed) = f(db, now)?;
             if !changed {
                 return Ok(Some(r));
             }
-            inner.db = Some(draft);
             inner.dirty_gen = inner.dirty_gen.wrapping_add(1);
             if !inner.in_flight {
                 out.save = inner.set_save(SaveStatus::pending());

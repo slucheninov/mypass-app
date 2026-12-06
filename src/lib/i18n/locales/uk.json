@@ -585,6 +585,8 @@
   "Last used %@": "Останній вхід: {0}",
   "None": "Немає",
   "Sign in with %@": "Вхід через {0}",
+  "Sign in with a passkey": "Вхід із ключем доступу",
+  "Sign in with a password": "Вхід із паролем",
   "Remember social sign-in": "Запам’ятовувати вхід через соцмережі",
   "MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.": "MyPass може запам’ятовувати способи входу через Google, Facebook, Apple, Microsoft, GitHub або X.",
   "To save a sign-in method, confirm it on the website or in the extension popup.": "Щоб зберегти спосіб входу, підтвердьте його на сайті або в спливному вікні розширення.",

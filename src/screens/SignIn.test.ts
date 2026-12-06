@@ -94,6 +94,25 @@ describe("sign-in method", () => {
     expect(calls(fake, "entrySave")[0]!.args.model.signInEdit).toEqual({ op: "set", provider: "x" });
   });
 
+  it.each([
+    { provider: "passkey", label: "Passkey", badge: "Sign in with a passkey" },
+    { provider: "password", label: "Password", badge: "Sign in with a password" },
+  ] as const)("shows $provider in the list, detail and editor", async ({ provider, label, badge }) => {
+    const fake = await openDetail({ ...SIGN_IN_ONLY, signIn: { provider } });
+    expect(within(screen.getByRole("listbox")).getByTestId("sign-in-badge").textContent).toContain(badge);
+    const row = within(pane()).getByRole("group", { name: "Sign-in method" });
+    expect(within(row).getByText(label, { ignore: '[aria-hidden="true"]' })).toBeTruthy();
+    const actions = user();
+    await actions.click(within(pane()).getByRole("button", { name: "Edit" }));
+    const select = screen.getByRole("combobox", { name: "Sign-in method" }) as HTMLSelectElement;
+    expect(select.selectedOptions[0]?.textContent).toBe(label);
+    expect(select.value).toBe(provider);
+    const other = provider === "passkey" ? "password" : "passkey";
+    await actions.selectOptions(select, other);
+    await actions.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls(fake, "entrySave")[0]?.args.model.signInEdit).toEqual({ op: "set", provider: other }));
+  });
+
   it("detail_shows_the_provider_and_the_last_use", async () => {
     await openDetail(SIGN_IN_ONLY);
     const row = within(pane()).getByRole("group", { name: "Sign-in method" });
@@ -153,6 +172,8 @@ describe("sign-in method", () => {
       "Microsoft",
       "GitHub",
       "X",
+      "Passkey",
+      "Password",
     ]);
     await user().selectOptions(select, "x");
     await user().click(screen.getByRole("button", { name: "Save" }));

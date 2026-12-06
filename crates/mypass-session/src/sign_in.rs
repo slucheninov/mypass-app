@@ -1,13 +1,13 @@
-//! The social sign-in method remembered on a login entry: which "Sign in with ..." button the
-//! user clicked on the site last time, recorded by the browser extension and shown (and edited) in
-//! the app.
+//! The last sign-in method remembered on a login entry, from a social provider confirmation,
+//! a passkey approval or a password fill. The app can show and edit it.
 //!
 //! Three unprotected custom fields hold it:
-//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`, `x`;
+//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`, `x`,
+//!   `passkey`, `password`;
 //!   `twitter` is accepted as a legacy spelling of `x`;
-//! - `MyPass.SignIn.lastUsed`: when the extension last saw the click, RFC 3339 UTC
+//! - `MyPass.SignIn.lastUsed`: when the method was last used, RFC 3339 UTC
 //!   (`YYYY-MM-DDTHH:MM:SSZ`), absent when the user picked the method in the editor;
-//! - `MyPass.SignIn.host`: the lowercase host of the page the click happened on, absent when the
+//! - `MyPass.SignIn.host`: the lowercase host of the page where the method was used, absent when the
 //!   user picked the method in the editor. The extension draws its ring only on exactly this
 //!   host, so a sibling site under the same registrable domain never learns the method.
 //!
@@ -22,10 +22,10 @@ use serde::{Deserialize, Serialize};
 pub const SIGN_IN_PROVIDER: &str = "MyPass.SignIn.provider";
 /// The custom field holding the last use, RFC 3339 UTC.
 pub const SIGN_IN_LAST_USED: &str = "MyPass.SignIn.lastUsed";
-/// The custom field holding the host the click was recorded on.
+/// The custom field holding the host the method was recorded on.
 pub const SIGN_IN_HOST: &str = "MyPass.SignIn.host";
 
-/// A social sign-in provider MyPass recognises.
+/// A sign-in method MyPass recognises.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum SignInProvider {
@@ -35,16 +35,20 @@ pub enum SignInProvider {
     Microsoft,
     Github,
     X,
+    Passkey,
+    Password,
 }
 
 impl SignInProvider {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Google,
         Self::Facebook,
         Self::Apple,
         Self::Microsoft,
         Self::Github,
         Self::X,
+        Self::Passkey,
+        Self::Password,
     ];
 
     /// The stored and wire spelling.
@@ -57,7 +61,18 @@ impl SignInProvider {
             Self::Microsoft => "microsoft",
             Self::Github => "github",
             Self::X => "x",
+            Self::Passkey => "passkey",
+            Self::Password => "password",
         }
+    }
+
+    /// Whether this method can be reported by the social button flows.
+    #[must_use]
+    pub fn is_social(self) -> bool {
+        matches!(
+            self,
+            Self::Google | Self::Facebook | Self::Apple | Self::Microsoft | Self::Github | Self::X
+        )
     }
 
     /// Parses canonical stored spellings and the legacy `twitter` alias exactly as written.
@@ -179,6 +194,21 @@ mod tests {
     }
 
     #[test]
+    fn stored_credential_methods_are_read_and_editable() {
+        for method in ["passkey", "password"] {
+            let mut entry = Entry::new(Timestamp(0));
+            entry.set_field(SIGN_IN_PROVIDER, method, false);
+            entry.set_field(SIGN_IN_HOST, "login.example.com", false);
+            entry.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:13:20Z", false);
+            let sign_in = sign_in_of(&entry).unwrap();
+            assert_eq!(sign_in.provider.as_str(), method);
+            assert_eq!(sign_in.last_used, Some(Timestamp(1_700_000_000)));
+            set_sign_in_provider(&mut entry, None);
+            assert_eq!(entry.field(SIGN_IN_PROVIDER), None);
+        }
+    }
+
+    #[test]
     fn sign_in_x_alias_parses_to_a_distinct_canonical_id() {
         use std::collections::HashSet;
 
@@ -193,7 +223,7 @@ mod tests {
             .into_iter()
             .map(SignInProvider::as_str)
             .collect();
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 8);
         assert!(ids.contains("x"));
     }
 

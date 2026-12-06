@@ -11,7 +11,7 @@
 //! Click and frame signals only refresh the `lastUsed` value of the exact-host login with the
 //! same provider, at most once a day.
 //!
-//! A lookup prefers the login with a method recorded on the exact page host. The extension
+//! A lookup prefers the newest sign-in recorded on the exact page host. The extension
 //! draws its ring only on that host. The popup can show a method for a sibling host or a method
 //! without a recorded host.
 
@@ -83,14 +83,20 @@ fn exact_host_login<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entr
 }
 
 fn lookup_target<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> {
-    exact_host_login(candidates, host).or_else(|| {
-        most_recent(
-            candidates
-                .iter()
-                .copied()
-                .filter(|e| sign_in_of(e).is_some()),
-        )
-    })
+    candidates
+        .iter()
+        .rev()
+        .copied()
+        .filter(|e| sign_in_host(e) == Some(host))
+        .max_by_key(|e| sign_in_of(e).and_then(|s| s.last_used).map(|t| t.0))
+        .or_else(|| {
+            most_recent(
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|e| sign_in_of(e).is_some()),
+            )
+        })
 }
 
 fn answer(entry: Option<&Entry>) -> Response {
@@ -197,7 +203,7 @@ pub(crate) fn record_social_sign_in(
     let Some(page) = https_page(page_url) else {
         return error("social sign-in needs an https page");
     };
-    let Some(provider) = SignInProvider::parse(provider) else {
+    let Some(provider) = SignInProvider::parse(provider).filter(|p| p.is_social()) else {
         return error("unknown sign-in provider");
     };
     let page_url = page_url.trim();
@@ -353,6 +359,54 @@ mod tests {
             assert_eq!(error_message(&r), "unknown sign-in provider", "{p}");
         }
         assert!(!dirty(&f));
+    }
+
+    #[test]
+    fn credential_methods_are_rejected_by_every_social_record_source() {
+        let (f, _) = sample_fx();
+        for provider in ["passkey", "password"] {
+            for source in [
+                SocialSignInSource::Click,
+                SocialSignInSource::Frame,
+                SocialSignInSource::Confirm,
+            ] {
+                let r = record_from(&f, "https://github.com/login", provider, source);
+                assert_eq!(error_message(&r), "unknown sign-in provider");
+            }
+        }
+        assert!(!dirty(&f));
+    }
+
+    #[test]
+    fn exact_host_lookup_ranks_sign_in_time_above_access_and_modification() {
+        let (f, ids) = sample_fx();
+        f.session
+            .mutate(|db, now| {
+                let older = db.find_entry_mut(ids.b).unwrap();
+                record_sign_in(
+                    older,
+                    SignInProvider::Google,
+                    "www.example.org",
+                    Timestamp(1_000),
+                );
+                older.accessed = Timestamp(4_000);
+                older.modified = Timestamp(3_000);
+                let mut newer = Entry::new(Timestamp(2_000));
+                newer.set_field("URL", "https://www.example.org", false);
+                record_sign_in(
+                    &mut newer,
+                    SignInProvider::Github,
+                    "www.example.org",
+                    Timestamp(2_000),
+                );
+                db.add_entry(db.root_id(), newer, now)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            provider_of(&get(&f, "https://www.example.org/signin")).as_deref(),
+            Some("github")
+        );
     }
 
     #[test]

@@ -821,8 +821,51 @@ fn approve_after_direct_vault_switch_signs_nothing_in_the_new_vault() {
 }
 
 #[test]
-fn approve_touches_access_time_without_marking_dirty() {
+fn approve_records_passkey_on_its_owner_for_the_exact_origin() {
+    use mypass_session::sign_in::{
+        record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+    };
     let (f, _svc, ids) = sample_fx();
+    let origin = "https://accounts.example.com:8443";
+    f.session
+        .mutate(|db, _| {
+            let entry = db.find_entry_mut(ids.b).unwrap();
+            record_sign_in(
+                entry,
+                SignInProvider::Google,
+                "accounts.example.com",
+                Timestamp(1_000),
+            );
+            Ok(())
+        })
+        .unwrap();
+    f.session.flush().unwrap();
+    let req = request_json(origin, Some(RP), &[b"cred-b"]).to_string();
+    assert_eq!(offered(&get_with(&f, 47, &req, origin)), vec![ids.b]);
+    assert_eq!(entry_of(&f, ids.b).field(SIGN_IN_PROVIDER), Some("google"));
+    verify(&f, ids.b, &success(&approve(&f, 47, ids.b)));
+    assert_eq!(f.session.status().save.state, SaveState::Pending);
+    f.sched.advance(AUTOSAVE_DEBOUNCE + Duration::from_secs(1));
+    let persisted = on_disk(&f);
+    let entry = persisted.find_entry(ids.b).unwrap();
+    assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("passkey"));
+    assert_eq!(entry.field(SIGN_IN_HOST), Some("accounts.example.com"));
+    assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+    assert_eq!(
+        persisted.find_entry(ids.a).unwrap().field(SIGN_IN_PROVIDER),
+        None
+    );
+}
+
+#[test]
+fn approve_with_remembering_off_touches_access_time_without_marking_dirty() {
+    let (f, _svc, ids) = sample_fx();
+    f.settings
+        .update(SettingsPatch {
+            remember_social_sign_in: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
     let on_disk_before = on_disk(&f);
     let before = entry_of(&f, ids.a);
     get(&f, 46, &[]);
