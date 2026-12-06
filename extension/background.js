@@ -2030,8 +2030,11 @@ async function lookUpSocialSignIn(url, fromPopup) {
   return socialSignInPolicyReply(disableEpoch) || reconciled;
 }
 
-async function recordSocialSignInClick(pageUrl, provider) {
-  const clickedAt = Date.now();
+async function recordSocialSignInClick(pageUrl, { provider, clickId, clickedAt = Date.now() }) {
+  if (!Number.isFinite(clickedAt) || clickedAt < 0 || clickedAt > Date.now()
+    || (clickId !== undefined && !socialSignIn.isClickId(clickId))) {
+    return { type: "error", message: "invalid_request" };
+  }
   const disableEpoch = socialSignInDisableEpoch;
   await loadSocialSignInSetting();
   if (disableEpoch !== socialSignInDisableEpoch || socialSignInKnownOff()) {
@@ -2064,7 +2067,7 @@ async function recordSocialSignInClick(pageUrl, provider) {
     const previous = observationForHost(profile.records, host);
     if (previous && previous.lastSeen > clickedAt) return;
     // Insert using the click time without pruning other hosts against that earlier clock.
-    const updated = socialSignIn.addUnconfirmed({ [host]: previous }, host, provider, clickedAt);
+    const updated = socialSignIn.addUnconfirmed({ [host]: previous }, host, provider, clickedAt, clickId);
     profile.records = socialSignIn.pruneUnconfirmed({ ...profile.records, ...updated }, profile.now);
   });
   return socialSignInPolicyReply(disableEpoch) || scoped;
@@ -2164,8 +2167,8 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
     return policy() || (dismissed ? lookUpSocialSignIn(pageUrl, false) : invalid);
   }
 
-  const { provider, firstSeen, lastSeen } = observation;
-  const record = { pageUrl, observation: { provider, firstSeen, lastSeen }, entryId };
+  const { provider, firstSeen, lastSeen, clickId } = observation;
+  const record = { pageUrl, observation: { provider, firstSeen, lastSeen, clickId }, entryId };
   const attempt = await sendSocialSignInConfirmation(record, () => !policy());
   if (policy()) return policy();
   if (!attempt) return invalid;
@@ -2201,7 +2204,7 @@ async function handleSocialSignInMessage(message, sender, fromPopup) {
     return actOnSocialSignIn(message, pageUrl, sender.tab?.id ?? "popup", fromPopup);
   }
   if (!socialSignIn.isProvider(message.provider)) return { type: "error", message: "invalid_request" };
-  if (message.source === "click") return recordSocialSignInClick(pageUrl, message.provider);
+  if (message.source === "click") return recordSocialSignInClick(pageUrl, message);
   // Anything but an explicit click is the weaker frame heuristic.
   const response = await sendNativeMessageWithPairing({
     type: "recordSocialSignIn", pageUrl, provider: message.provider, source: "frame",
@@ -2962,7 +2965,7 @@ async function actOnAutofillOffer(message, sender) {
 }
 
 const SOCIAL_SAVE_CARD_SHOWN_KEY = "socialSaveCardShown";
-const SOCIAL_SAVE_CARD_CLICK_MS = 600_000;
+const SOCIAL_SAVE_CARD_CLICK_MS = socialSignIn.SAVE_CARD_CLICK_MS;
 const SOCIAL_SAVE_CARD_LIFETIME_MS = 60_000;
 const SOCIAL_SAVE_CARD_UNAVAILABLE = { type: "socialSaveCardUnavailable" };
 const SOCIAL_SAVE_CARD_WAITING = { type: "socialSaveCardWaiting" };
@@ -3126,15 +3129,15 @@ function retrySocialSaveCards({ tabId, host }) {
         || socialSaveCards.has(waiter.tabId) || socialSaveCardContender(waiter)) return;
       dropSocialSaveWaiter(waiter);
       void sendSocialSaveCardMessage(waiter, {
-        type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin,
+        type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin, observation: waiter.observation,
       });
     }).catch(() => dropSocialSaveWaiter(waiter));
   }
 }
 
-async function requestSocialSaveCard(sender) {
+async function requestSocialSaveCard({ trigger, observation: expectedObservation }, sender) {
   const source = autofillOfferSender(sender);
-  if (!source) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  if (!source || !trigger) return SOCIAL_SAVE_CARD_UNAVAILABLE;
   const earlier = socialSaveCards.get(source.tabId);
   if (earlier && liveSocialSaveCard(earlier)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
   retireSocialSaveCard(earlier);
@@ -3146,18 +3149,19 @@ async function requestSocialSaveCard(sender) {
   // Track the document even while loading the profile so a navigation or lock can
   // invalidate the request before it has an observation.
   socialSaveCards.set(card.tabId, card);
-  const preparation = prepareSocialSaveCard(card);
+  const preparation = prepareSocialSaveCard(card, trigger, expectedObservation);
   return Promise.race([preparation, card.requestEnded]);
 }
 
-async function prepareSocialSaveCard(card) {
+async function prepareSocialSaveCard(card, trigger, expectedObservation) {
   let mounted = false;
   try {
     await loadSocialSignInSetting();
     if (!liveSocialSaveCard(card) || socialSignInKnownOff()) return SOCIAL_SAVE_CARD_UNAVAILABLE;
     const observation = await currentSocialSignInObservation(card);
     const receipt = await readSocialSaveReceipt(card.host);
-    if (!liveSocialSaveCard(card) || !socialSaveClickIsRecent(observation)
+    if (!liveSocialSaveCard(card) || !socialSignIn.matchesSaveCardTrigger(observation, trigger, Date.now())
+      || (expectedObservation !== undefined && !socialSignIn.sameObservation(observation, expectedObservation))
       || socialSignIn.sameObservation(receipt, observation)) {
       return SOCIAL_SAVE_CARD_UNAVAILABLE;
     }
@@ -3197,7 +3201,7 @@ async function prepareSocialSaveCard(card) {
     const timeout = new Promise((resolve) => { card.ackTimer = setTimeout(resolve, PASSKEY_SHEET_ACK_MS); });
     const ack = await Promise.race([timeout, card.requestEnded, sendSocialSaveCardMessage(card, {
       type: "socialSaveCardShow", cardId: card.cardId, pageUrl: card.pageUrl, origin: card.origin,
-      host: card.host, provider: observation.provider, deadlineMs: card.deadlineMs,
+      host: card.host, provider: observation.provider, deadlineMs: card.deadlineMs, observation,
     })]);
     mounted = Date.now() <= ackBy && liveSocialSaveCard(card)
       && ack?.type === "socialSaveCardMounted" && ack.cardId === card.cardId;
@@ -3330,7 +3334,7 @@ function wirePageOfferCleanup() {
 function handleRuntimeMessage(message, sender, sendResponse) {
   if (message?.type === "socialSaveCardRequest" || message?.type === "socialSaveCardVisible"
     || message?.type === "socialSaveCardAction") {
-    const operation = message.type === "socialSaveCardRequest" ? requestSocialSaveCard(sender)
+    const operation = message.type === "socialSaveCardRequest" ? requestSocialSaveCard(message, sender)
       : message.type === "socialSaveCardVisible" ? noteSocialSaveCardVisible(message, sender)
         : actOnSocialSaveCard(message, sender);
     operation.then(sendResponse, () => sendResponse(SOCIAL_SAVE_CARD_UNAVAILABLE));

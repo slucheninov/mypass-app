@@ -617,9 +617,10 @@ test('overlapping exception writes serialize and retire other offers for the exa
 function socialCompetitionFixture(t, options = {}) {
   resetSocialSignInStateForTests();
   const now = Date.now();
+  const observation = { provider: 'google', firstSeen: now - 1, lastSeen: now - 1 };
   const f = offerFixture({ ...options, stored: {
     pairingSecret: 'proof',
-    socialSignInUnconfirmed: { 'example.com': { provider: 'google', firstSeen: now, lastSeen: now } },
+    socialSignInUnconfirmed: { 'example.com': observation },
   } });
   const reply = { type: 'socialSignIn', enabled: true, hasMatchingLogin: false };
   f.state.social = (send) => send(reply);
@@ -634,8 +635,8 @@ function socialCompetitionFixture(t, options = {}) {
     chrome.action = oldAction;
   });
   return {
-    ...f, reply,
-    requestCard: (from) => f.invoke({ type: 'socialSaveCardRequest' }, from),
+    ...f, reply, observation,
+    requestCard: (from) => f.invoke({ type: 'socialSaveCardRequest', trigger: { navigationStart: now } }, from),
     shows: () => f.delivered.filter(({ message }) => message.type === 'socialSaveCardShow'),
     retries: () => f.delivered.filter(({ message }) => message.type === 'socialSaveCardRetry'),
     visible: (cardId) => f.invoke({ type: 'socialSaveCardVisible', cardId }),
@@ -695,7 +696,7 @@ for (const timing of ['before lookup', 'during lookup', 'before visibility', 'du
     await new Promise(setImmediate);
     assert.deepStrictEqual(f.retries(), [{
       tabId: f.tab.id, options: { frameId: 0, documentId: f.sender.documentId },
-      message: { type: 'socialSaveCardRetry', pageUrl: f.sender.url, origin: f.sender.origin },
+      message: { type: 'socialSaveCardRetry', pageUrl: f.sender.url, origin: f.sender.origin, observation: f.observation },
     }]);
     f.state.social = (reply) => reply(f.reply);
     assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });

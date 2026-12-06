@@ -130,7 +130,7 @@ var mypassPageSheet = (function () {
     dialog.appendChild(header);
     root.appendChild(dialog);
 
-    const priorFocus = document.activeElement;
+    let priorFocus;
     const buttonVisibility = new Map();
     const keyTarget = focusPolicy === 'dialog' ? dialog : document;
     let closed = false;
@@ -370,7 +370,10 @@ var mypassPageSheet = (function () {
       stopGeometryFrame();
     }
 
-    function start() {
+    function start(beforeMount) {
+      // A replacement may restore focus from the outgoing sheet to the page.
+      beforeMount?.();
+      priorFocus = document.activeElement;
       document.addEventListener('visibilitychange', onVisibilityChange, true);
       keyTarget.addEventListener('keydown', onKeyDown, true);
       view.addEventListener('pagehide', onExit);

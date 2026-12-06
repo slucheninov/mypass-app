@@ -528,9 +528,23 @@ var mypassSocialSignIn = (function () {
   // ---- profile observations (the service worker) ---------------------------------------------
   var UNCONFIRMED_TTL_MS = 90 * 24 * 60 * 60 * 1000;
   var UNCONFIRMED_MAX_HOSTS = 200;
+  var SAVE_CARD_CLICK_MS = 600_000;
 
   function isCanonicalHttpsHost(host) {
     return typeof host === 'string' && httpsHost('https://' + host) === host;
+  }
+
+  function isClickId(value) {
+    return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+  }
+
+  function matchesSaveCardTrigger(observation, trigger, now) {
+    var clickedAt = observation?.lastSeen;
+    if (!isProvider(observation?.provider) || !Number.isFinite(clickedAt)
+        || clickedAt < 0 || clickedAt > now || now - clickedAt > SAVE_CARD_CLICK_MS || !trigger) return false;
+    if (Number.isFinite(trigger.navigationStart)) return clickedAt < trigger.navigationStart;
+    return isClickId(trigger.clickId) && observation.clickId === trigger.clickId
+      && observation.provider === trigger.provider && clickedAt === trigger.clickedAt;
   }
 
   function pruneUnconfirmed(records, now) {
@@ -546,7 +560,8 @@ var mypassSocialSignIn = (function () {
           || firstSeen > lastSeen) return;
       lastSeen = Math.min(lastSeen, now);
       if (now - lastSeen >= UNCONFIRMED_TTL_MS) return;
-      live.push([host, { provider: record.provider, firstSeen: Math.min(firstSeen, lastSeen), lastSeen: lastSeen }]);
+      live.push([host, { provider: record.provider, firstSeen: Math.min(firstSeen, lastSeen), lastSeen: lastSeen,
+        ...(isClickId(record.clickId) && { clickId: record.clickId }) }]);
     });
     live.sort(function (a, b) {
       var timeOrder = a[1].lastSeen - b[1].lastSeen;
@@ -558,16 +573,17 @@ var mypassSocialSignIn = (function () {
     return Object.fromEntries(live.slice(-UNCONFIRMED_MAX_HOSTS));
   }
 
-  function addUnconfirmed(records, host, provider, now) {
+  function addUnconfirmed(records, host, provider, now, clickId) {
     var next = pruneUnconfirmed(records, now);
     if (!isCanonicalHttpsHost(host) || !isProvider(provider) || !Number.isFinite(now) || now < 0) return next;
     var previous = Object.hasOwn(next, host) ? next[host] : null;
     var firstSeen = previous && previous.provider === provider ? previous.firstSeen : now;
-    return pruneUnconfirmed({ ...next, [host]: { provider: provider, firstSeen: firstSeen, lastSeen: now } }, now);
+    return pruneUnconfirmed({ ...next, [host]: { provider: provider, firstSeen: firstSeen, lastSeen: now, clickId } }, now);
   }
 
   function sameObservation(a, b) {
-    return !!a && !!b && a.provider === b.provider && a.firstSeen === b.firstSeen && a.lastSeen === b.lastSeen;
+    return !!a && !!b && a.provider === b.provider && a.firstSeen === b.firstSeen
+      && a.lastSeen === b.lastSeen && a.clickId === b.clickId;
   }
 
   // ---- the page (content.js, the top frame of an https page) --------------------------------
@@ -934,7 +950,8 @@ var mypassSocialSignIn = (function () {
         || observation.firstSeen > observation.lastSeen) return null;
     var pending = {
       pageUrl: record.pageUrl,
-      observation: { provider: observation.provider, firstSeen: observation.firstSeen, lastSeen: observation.lastSeen },
+      observation: { provider: observation.provider, firstSeen: observation.firstSeen, lastSeen: observation.lastSeen,
+        ...(isClickId(observation.clickId) && { clickId: observation.clickId }) },
       at: record.at
     };
     if (record.entryId !== undefined) pending.entryId = record.entryId;
@@ -984,6 +1001,9 @@ var mypassSocialSignIn = (function () {
     isHttpsUrl: isHttpsUrl,
     httpsHost: httpsHost,
     isCanonicalHttpsHost: isCanonicalHttpsHost,
+    isClickId: isClickId,
+    SAVE_CARD_CLICK_MS: SAVE_CARD_CLICK_MS,
+    matchesSaveCardTrigger: matchesSaveCardTrigger,
     responseForPage: responseForPage,
     pruneUnconfirmed: pruneUnconfirmed,
     addUnconfirmed: addUnconfirmed,

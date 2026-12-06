@@ -1179,10 +1179,12 @@ test("popup confirmation keeps its selected entry through replay before the unlo
 const noLogin = { ...enabled, hasMatchingLogin: false };
 const unavailableCard = { type: "socialSaveCardUnavailable" };
 const shownKey = "socialSaveCardShown";
+const delayedClickId = "bb95c497-47a5-4d6c-bf67-d37371b47022";
 function cardFixture(t, age = 1000) {
   let now = 1_800_000_000_000;
   t.mock.method(Date, "now", () => now);
   const original = { provider: "google", firstSeen: now - age, lastSeen: now - age };
+  const trigger = { navigationStart: now };
   local[unconfirmedKey] = { [shop]: original };
   const other = page(sender.url, { tab: { id: 8, windowId: 1 }, documentId: "other-doc" });
   const frames = new Map([[7, { ...sender }], [8, { ...other }]]);
@@ -1200,13 +1202,47 @@ function cardFixture(t, age = 1000) {
   return {
     original, frames, shows, delivered, other, state,
     advance: (ms) => { now += ms; },
-    requestCard: (from = sender) => request({ type: "socialSaveCardRequest" }, from),
+    requestCard: (from = sender) => request({ type: "socialSaveCardRequest", trigger }, from),
     visible: (from = sender, cardId = shows.at(-1)?.cardId) =>
       request({ type: "socialSaveCardVisible", cardId }, from),
     action: (action, from = sender, cardId = shows.at(-1)?.cardId) =>
       request({ type: "socialSaveCardAction", cardId, action, provider: "apple",
         pageUrl: "https://ignored.example", host: "ignored.example", entryId: "ignored" }, from),
   };
+}
+
+test("social save rejects a different provider or click before the OAuth observation is written", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin];
+  const trigger = { provider: "github", clickId: delayedClickId, clickedAt: f.original.lastSeen };
+  const requestReturn = () => request({ type: "socialSaveCardRequest", trigger }, sender);
+  assert.deepEqual(await requestReturn(), unavailableCard);
+  local[unconfirmedKey][shop] = { ...f.original, provider: "github", clickId: "9d1c29b1-f7ef-47d7-b6a6-914e0614ad3e" };
+  assert.deepEqual(await requestReturn(), unavailableCard);
+  assert.equal(f.shows.length, 0);
+  assert.equal(nativeCalls.length, 0);
+});
+
+for (const kind of ["landing", "popup return"]) {
+  test(`social save keeps the trusted click time received after ${kind}`, async (t) => {
+    const f = cardFixture(t);
+    delete local[unconfirmedKey];
+    const boundary = Date.now();
+    const clickedAt = boundary - 1;
+    const trigger = kind === "landing" ? { navigationStart: boundary }
+      : { provider: "github", clickId: delayedClickId, clickedAt };
+    const from = kind === "landing" ? f.other : sender;
+    const requestCard = () => request({ type: "socialSaveCardRequest", trigger }, from);
+    assert.deepEqual(await requestCard(), unavailableCard);
+    f.advance(1000);
+    replies = [noLogin, noLogin];
+    await request({ type: "recordSocialSignIn", provider: "github", source: "click",
+      clickedAt, clickId: delayedClickId }, sender);
+    const observation = { provider: "github", firstSeen: clickedAt, lastSeen: clickedAt, clickId: delayedClickId };
+    assert.deepEqual(local[unconfirmedKey][shop], observation);
+    assert.deepEqual(await requestCard(), { type: "socialSaveCardMounted" });
+    assert.deepEqual(f.shows[0].observation, observation);
+  });
 }
 
 for (const [label, age, reply, eligible] of [
@@ -1228,7 +1264,8 @@ for (const [label, age, reply, eligible] of [
       assert.deepEqual(f.delivered[0], {
         tabId: 7, target: { frameId: 0, documentId: "doc" },
         message: { type: "socialSaveCardShow", cardId: f.shows[0].cardId, pageUrl: sender.url,
-          origin: sender.origin, host: shop, provider: "google", deadlineMs: Date.now() + 60_000 },
+          origin: sender.origin, host: shop, provider: "google", deadlineMs: Date.now() + 60_000,
+          observation: f.original },
       });
       assert.equal(local[shownKey], undefined);
       assert.deepEqual(await f.visible(), { type: "ok" });
@@ -1318,7 +1355,12 @@ test("close and deadline preserve the click, and a visible click stays spent acr
   await click();
   assert.equal(local[unconfirmedKey][shop].firstSeen, f.original.firstSeen);
   assert.ok(local[unconfirmedKey][shop].lastSeen > f.original.lastSeen);
-  assert.equal((await f.requestCard(f.other)).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.requestCard(f.other), unavailableCard, "the newer click postdates the original landing");
+  f.advance(1);
+  const next = { ...f.other, documentId: "next-doc" };
+  f.frames.set(next.tab.id, next);
+  assert.deepEqual(await request({ type: "socialSaveCardRequest", trigger: { navigationStart: Date.now() } }, next),
+    { type: "socialSaveCardMounted" });
 });
 
 for (const action of ["notNow", "never"]) {
@@ -1405,7 +1447,7 @@ test("an unseen social contender releases a second tab without spending the clic
   assert.deepEqual(await f.action("unavailable"), { type: "ok" });
   await new Promise(setImmediate);
   assert.deepEqual(f.delivered.at(-1), { tabId: 8, target: { frameId: 0, documentId: "other-doc" },
-    message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin } });
+    message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin, observation: f.original } });
   assert.equal((await f.requestCard(f.other)).type, "socialSaveCardMounted");
   assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
 });
