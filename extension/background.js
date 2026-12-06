@@ -174,6 +174,7 @@ function sendNativeMessage(message, offerCurrent) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
+      observeSocialSaveCardAvailability(message, response);
       observeAutofillOfferState(message, response, requestId, offerRevision, offerCurrent);
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
@@ -194,7 +195,7 @@ function sendNativeMessage(message, offerCurrent) {
 
 async function sendNativeMessageWithPairing(message, beforeSend, offerCurrent) {
   const pairingSecret = await readPairingSecret();
-  const blocked = beforeSend?.();
+  const blocked = beforeSend?.(pairingSecret);
   if (blocked?.then) {
     const reply = await blocked;
     if (reply) return reply;
@@ -952,6 +953,7 @@ async function fallbackFromPasskeySheet(pending) {
   const { sheet, ...fallback } = pending;
   await writePending(fallback);
   dismissPasskeySheet(pending);
+  releaseSocialSavePasskeyTarget(pending.requestId);
   if (!cancelledPasskeys.has(pending.requestId) && Date.now() < pending.startedAt + PASSKEY_WATCHDOG_MS) {
     void openPasskeyPopup(pending.requestId);
   }
@@ -959,6 +961,7 @@ async function fallbackFromPasskeySheet(pending) {
 
 async function showPasskeySheet(record) {
   const { sheet, requestId, kind, rpId, originUrl, preferredEntryId } = record;
+  reserveSocialSavePasskeyTarget(requestId, sheet);
   revokeAutofillOfferInTab(sheet.tabId, sheet.documentId);
   const model = {
     type: "passkeySheetShow", sheetId: sheet.sheetId, requestId, kind, rpId, originUrl, preferredEntryId,
@@ -1092,6 +1095,7 @@ async function completePasskeyRequest(kind, details, expectedPhase) {
 
 async function clearPasskeyReservation(requestId) {
   await clearPending();
+  releaseSocialSavePasskeyTarget(requestId);
   settlingPasskeys.delete(requestId);
   chrome.alarms.clear(PASSKEY_WATCHDOG_ALARM);
   showPasskeyBadge("");
@@ -1117,7 +1121,9 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson, source 
     const reserved = await withPasskeyState(async () => {
       if (await readPending() || cancelledPasskeys.has(requestId)) return false;
       await new Promise((resolve) => chrome.storage.session.remove([PASSKEY_FAILURE_KEY], resolve));
-      await writePending({ kind, requestId, originUrl, startedAt: Date.now(), phase: "checking" });
+      if (await writePending({ kind, requestId, originUrl, startedAt: Date.now(), phase: "checking" })) {
+        socialSavePasskeyTargets.set(requestId, null);
+      }
       chrome.alarms.create(PASSKEY_WATCHDOG_ALARM, { delayInMinutes: PASSKEY_WATCHDOG_MS / 60000 });
       return true;
     });
@@ -1128,10 +1134,19 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson, source 
       return;
     }
     if (cancelledPasskeys.has(requestId)) return;
+    const targetReady = Promise.resolve(source).then((target) => {
+      if (!validPasskeySource(target, originUrl)) return null;
+      // The slot already exists. Its target can block page offers while phase one
+      // is still in flight, and clearing the slot fences a late source resolution.
+      if (socialSavePasskeyTargets.has(requestId) && !cancelledPasskeys.has(requestId)) {
+        reserveSocialSavePasskeyTarget(requestId, target);
+      }
+      return target;
+    }).catch(() => null);
     const messageType = kind === "create" ? "passkeyCreate" : "passkeyGet";
     const response = await sendNativeMessageWithPairing({ type: messageType, requestId, requestDetailsJson, originUrl });
     const ready = !response?.error && response?.type === (kind === "create" ? "passkeyCreatePending" : "passkeyGetPending");
-    const target = ready ? await source : null;
+    const target = ready ? await targetReady : null;
     const record = await withPasskeyState(async () => {
       const current = await readPending();
       if (!samePasskeyRequest(current, kind, requestId) || current.phase !== "checking"
@@ -1144,7 +1159,7 @@ async function handlePasskeyRequest(kind, requestId, requestDetailsJson, source 
       if (kind === "create" && typeof response.preferredEntryId === "string") {
         next.preferredEntryId = response.preferredEntryId;
       }
-      if (validPasskeySource(target, originUrl)) {
+      if (target) {
         next.sheet = { ...target, sheetId: crypto.randomUUID(), ackBy: Date.now() + PASSKEY_SHEET_ACK_MS };
       }
       await writePending(next);
@@ -1711,10 +1726,10 @@ function writeLocalProfile(values) {
   });
 }
 
-function clearUnconfirmedSocialSignIns() {
+function clearUnconfirmedSocialSignIns(keys = SOCIAL_SIGN_IN_UNCONFIRMED_KEY) {
   return new Promise((resolve, reject) => {
     if (!chrome.storage?.local) { reject(new Error("Local storage is unavailable")); return; }
-    chrome.storage.local.remove(SOCIAL_SIGN_IN_UNCONFIRMED_KEY, () => {
+    chrome.storage.local.remove(keys, () => {
       if (chrome.runtime.lastError) reject(new Error("Could not clear unconfirmed social sign-ins"));
       else resolve();
     });
@@ -1755,6 +1770,12 @@ function updateUnconfirmedSocialSignIns(step) {
     } else if (JSON.stringify(profile.records) !== JSON.stringify(previous)) {
       await writeLocalProfile({ [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records });
     }
+    for (const card of socialSaveCards.values()) {
+      if (card.observation && !card.claimed
+        && !socialSignIn.sameObservation(observationForHost(profile.records, card.host), card.observation)) {
+        retireSocialSaveCard(card);
+      }
+    }
     return result;
   });
 }
@@ -1781,7 +1802,7 @@ async function finishSocialSignInDisable(queue) {
     socialSignInStoredEnabled = false;
   }
   await (queue || clearSocialSignInQueue());
-  await clearUnconfirmedSocialSignIns();
+  await clearUnconfirmedSocialSignIns([SOCIAL_SIGN_IN_UNCONFIRMED_KEY, SOCIAL_SAVE_CARD_SHOWN_KEY]);
   if (chrome.storage?.session) await writeSocialSignInSession(SOCIAL_SIGN_IN_DISABLE_PENDING_KEY);
   socialSignInDisableCleanupPending = false;
 }
@@ -1796,7 +1817,10 @@ function noteSocialSignInSetting(response, requestId) {
   socialSignInCheckedAt = Date.now();
   const changed = value !== socialSignInEnabledKnown;
   socialSignInEnabledKnown = value;
-  if (!value && changed) socialSignInDisableEpoch++;
+  if (!value && changed) {
+    socialSignInDisableEpoch++;
+    revokeSocialSaveCards();
+  }
   const queue = !value && changed ? clearSocialSignInQueue() : undefined;
   const profile = withSocialSignInProfile(async () => {
     if (value) await loadSocialSignInPreference();
@@ -1934,6 +1958,8 @@ function flushSocialSignInQueue() {
 }
 
 function resetSocialSignInStateForTests() {
+  revokeSocialSaveCards(undefined, false);
+  socialSavePasskeyTargets.clear();
   socialSignInEnabledKnown = null;
   socialSignInStoredEnabled = undefined;
   socialSignInDisableCleanupPending = false;
@@ -2074,7 +2100,7 @@ async function sendSocialSignInConfirmation(record, canSend, queued = false) {
   const stored = await readSocialSignInProfile([PAIRING_STORAGE_KEY]);
   const current = await currentSocialSignInObservation(record);
   const matches = queued ? matchesQueuedSocialSignInObservation : socialSignIn.sameObservation;
-  if (!canSend() || !matches(current, record.observation)) return null;
+  if (!matches(current, record.observation) || !canSend(stored[PAIRING_STORAGE_KEY])) return null;
   const request = {
     type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: current.provider, source: "confirm",
   };
@@ -2107,6 +2133,18 @@ async function queueSocialSignInConfirmation(record, tabId, disableEpoch) {
   return queued;
 }
 
+function dismissSocialSignInObservation(pageUrl, observation, never, canDismiss) {
+  const host = socialSignIn.httpsHost(pageUrl);
+  return updateUnconfirmedSocialSignIns((profile) => {
+    if (!socialSignIn.sameObservation(observationForHost(profile.records, host), observation) || !canDismiss()) {
+      return false;
+    }
+    delete profile.records[host];
+    if (never) profile.neverAsk = pruneSocialSignInNeverAsk([...profile.neverAsk, host]);
+    return true;
+  });
+}
+
 async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
   const host = socialSignIn.httpsHost(pageUrl);
   const invalid = { type: "error", message: "invalid_request" };
@@ -2121,14 +2159,7 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
   const blocked = policy();
   if (blocked) return blocked;
   if (action !== "confirm") {
-    const dismissed = await updateUnconfirmedSocialSignIns((profile) => {
-      if (policy() || !socialSignIn.sameObservation(observationForHost(profile.records, host), observation)) {
-        return false;
-      }
-      delete profile.records[host];
-      if (action === "never") profile.neverAsk = pruneSocialSignInNeverAsk([...profile.neverAsk, host]);
-      return true;
-    });
+    const dismissed = await dismissSocialSignInObservation(pageUrl, observation, action === "never", () => !policy());
     if (dismissed && fromPopup) return { type: "ok" };
     return policy() || (dismissed ? lookUpSocialSignIn(pageUrl, false) : invalid);
   }
@@ -2718,6 +2749,7 @@ function autofillOfferHostname(url) {
 function revokeAutofillOffer(record, dismiss = true) {
   if (autofillOffers.get(record.tabId) !== record) return;
   autofillOffers.delete(record.tabId);
+  retrySocialSaveCards({ tabId: record.tabId });
   clearTimeout(record.timer);
   if (dismiss && record.showSent) {
     try {
@@ -2820,6 +2852,7 @@ async function requestAutofillOffer(sender) {
     ...source, sheetId: crypto.randomUUID(), deadlineMs: Date.now() + AUTOFILL_OFFER_TTL_MS
   };
   autofillOffers.set(record.tabId, record);
+  preemptSocialSaveCard(record.tabId);
   record.timer = setTimeout(() => revokeAutofillOffer(record), AUTOFILL_OFFER_TTL_MS);
   let acknowledged = false;
   try {
@@ -2928,18 +2961,358 @@ async function actOnAutofillOffer(message, sender) {
   }
 }
 
-function wireAutofillOfferCleanup() {
+const SOCIAL_SAVE_CARD_SHOWN_KEY = "socialSaveCardShown";
+const SOCIAL_SAVE_CARD_CLICK_MS = 600_000;
+const SOCIAL_SAVE_CARD_LIFETIME_MS = 60_000;
+const SOCIAL_SAVE_CARD_UNAVAILABLE = { type: "socialSaveCardUnavailable" };
+const SOCIAL_SAVE_CARD_WAITING = { type: "socialSaveCardWaiting" };
+const socialSaveCards = new Map();
+const socialSaveWaiters = new Map();
+const socialSavePasskeyTargets = new Map();
+
+function sameSocialSaveDocument(a, b) {
+  return a?.tabId === b.tabId && a?.documentId === b.documentId;
+}
+
+async function liveSocialSaveDocument(record) {
+  const frame = await chrome.webNavigation?.getFrame?.({ tabId: record.tabId, frameId: 0 });
+  return frame?.url === record.pageUrl && frame.documentId === record.documentId
+    && (!frame.documentLifecycle || frame.documentLifecycle === "active");
+}
+
+function liveSocialSaveCard(card) {
+  return socialSaveCards.get(card.tabId) === card && Date.now() < card.deadlineMs;
+}
+
+function socialSaveCardPriority(record) {
+  return autofillOffers.has(record.tabId) || [...socialSavePasskeyTargets.values()]
+    .some((target) => target?.tabId === record.tabId);
+}
+
+async function socialSaveCardPageStatus(record) {
+  const [live, pending] = await Promise.all([
+    liveSocialSaveDocument(record),
+    chrome.webAuthenticationProxy && readProfileStorage(chrome.storage?.session, [PENDING_KEY])
+      .then((stored) => stored[PENDING_KEY]),
+  ]);
+  if (!live) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  if (socialSaveCardPriority(record) || pending?.sheet?.tabId === record.tabId) {
+    return SOCIAL_SAVE_CARD_WAITING;
+  }
+}
+
+function socialSaveCardContender(record) {
+  return [...socialSaveCards.values()].some((card) =>
+    card !== record && liveSocialSaveCard(card) && card.host === record.host
+    && socialSignIn.sameObservation(card.observation, record.observation));
+}
+
+function socialSaveClickIsRecent(observation, now = Date.now()) {
+  return !!observation && now - observation.lastSeen <= SOCIAL_SAVE_CARD_CLICK_MS;
+}
+
+function socialSaveReceipts(stored, now) {
+  // Reuse the observation schema and its 200-host cap. Receipts expire with their click.
+  const receipts = socialSignIn.pruneUnconfirmed(stored[SOCIAL_SAVE_CARD_SHOWN_KEY], now);
+  return Object.fromEntries(Object.entries(receipts).filter(([, observation]) => socialSaveClickIsRecent(observation, now)));
+}
+
+function readSocialSaveReceipts() {
+  return withSocialSignInProfile(async () => socialSaveReceipts(
+    await readSocialSignInProfile([SOCIAL_SAVE_CARD_SHOWN_KEY]), Date.now(),
+  ));
+}
+
+function sendSocialSaveCardMessage(record, message) {
+  // A retired or replaced document may no longer be reachable.
+  try {
+    return Promise.resolve(sendPasskeySheetMessage(record, message)).catch(() => undefined);
+  } catch (_) {
+    return Promise.resolve();
+  }
+}
+
+function dropSocialSaveWaiter(waiter) {
+  if (!waiter || socialSaveWaiters.get(waiter.tabId) !== waiter) return;
+  socialSaveWaiters.delete(waiter.tabId);
+  clearTimeout(waiter.timer);
+}
+
+function retireSocialSaveCard(card, reason, dismiss = true) {
+  if (!card || socialSaveCards.get(card.tabId) !== card) return;
+  socialSaveCards.delete(card.tabId);
+  card.locked = reason === "locked";
+  clearTimeout(card.timer);
+  clearTimeout(card.ackTimer);
+  card.endRequest(card.parked ? SOCIAL_SAVE_CARD_WAITING : SOCIAL_SAVE_CARD_UNAVAILABLE);
+  if (dismiss && card.cardId && !(card.locked && card.claimed === "save")) {
+    void sendSocialSaveCardMessage(card, {
+      type: "socialSaveCardDismiss", cardId: card.cardId, ...(reason && { reason }),
+    });
+  }
+  if (card.observation) retrySocialSaveCards({ host: card.host });
+}
+
+function revokeSocialSaveCards(reason, dismiss = true) {
+  for (const waiter of socialSaveWaiters.values()) dropSocialSaveWaiter(waiter);
+  for (const card of socialSaveCards.values()) retireSocialSaveCard(card, reason, dismiss);
+}
+
+function observeSocialSaveCardAvailability(message, response) {
+  const locked = socialSignInVaultState(message, response) === "locked";
+  const unpaired = response.type === "pairingRequired"
+    || (response.type === "passkeyProxyStatus" && response.paired === false);
+  if (locked || unpaired || nativeConnectionUnavailable(response) || response.message === "MyPass is quitting") {
+    revokeSocialSaveCards(locked ? "locked" : undefined);
+  }
+}
+
+function parkSocialSaveCard(card) {
+  if (liveSocialSaveCard(card) && !card.visible && socialSaveClickIsRecent(card.observation)) {
+    dropSocialSaveWaiter(socialSaveWaiters.get(card.tabId));
+    const { tabId, documentId, pageUrl, origin, host, observation } = card;
+    const waiter = { tabId, documentId, pageUrl, origin, host, observation };
+    socialSaveWaiters.set(tabId, waiter);
+    waiter.timer = setTimeout(() => dropSocialSaveWaiter(waiter),
+      observation.lastSeen + SOCIAL_SAVE_CARD_CLICK_MS + 1 - Date.now());
+    card.parked = true;
+  }
+  retireSocialSaveCard(card);
+}
+
+function preemptSocialSaveCard(tabId) {
+  const card = socialSaveCards.get(tabId);
+  if (card?.observation) parkSocialSaveCard(card);
+}
+
+function reserveSocialSavePasskeyTarget(requestId, target) {
+  socialSavePasskeyTargets.set(requestId, target);
+  preemptSocialSaveCard(target.tabId);
+}
+
+function releaseSocialSavePasskeyTarget(requestId) {
+  socialSavePasskeyTargets.delete(requestId);
+  // A recovered sheet may be in session storage without an in-memory target.
+  retrySocialSaveCards({});
+}
+
+function retrySocialSaveCards({ tabId, host }) {
+  // Release may happen inside a profile or passkey transaction. Do not send retry
+  // messages until those queues can service a fresh request.
+  for (const waiter of socialSaveWaiters.values()) {
+    if ((tabId !== undefined && waiter.tabId !== tabId) || (host !== undefined && waiter.host !== host)) continue;
+    void Promise.all([passkeyStateQueue, socialSignInProfileChain]).then(async () => {
+      if (socialSaveWaiters.get(waiter.tabId) !== waiter) return;
+      const status = await socialSaveCardPageStatus(waiter);
+      const current = await currentSocialSignInObservation(waiter);
+      const receipts = await readSocialSaveReceipts();
+      if (socialSaveWaiters.get(waiter.tabId) !== waiter) return;
+      if (status === SOCIAL_SAVE_CARD_UNAVAILABLE || !socialSaveClickIsRecent(waiter.observation)
+        || !socialSignIn.sameObservation(current, waiter.observation)
+        || socialSignIn.sameObservation(observationForHost(receipts, waiter.host), waiter.observation)) {
+        dropSocialSaveWaiter(waiter);
+        return;
+      }
+      if (status === SOCIAL_SAVE_CARD_WAITING || socialSaveCardPriority(waiter)
+        || socialSaveCards.has(waiter.tabId) || socialSaveCardContender(waiter)) return;
+      dropSocialSaveWaiter(waiter);
+      void sendSocialSaveCardMessage(waiter, {
+        type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin,
+      });
+    }).catch(() => dropSocialSaveWaiter(waiter));
+  }
+}
+
+async function requestSocialSaveCard(sender) {
+  const source = autofillOfferSender(sender);
+  if (!source) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  const earlier = socialSaveCards.get(source.tabId);
+  if (earlier && liveSocialSaveCard(earlier)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  retireSocialSaveCard(earlier);
+  const host = socialSignIn.httpsHost(source.pageUrl);
+  if (!host) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  dropSocialSaveWaiter(socialSaveWaiters.get(source.tabId));
+  const card = { ...source, host, deadlineMs: Infinity };
+  card.requestEnded = new Promise((resolve) => { card.endRequest = resolve; });
+  // Track the document even while loading the profile so a navigation or lock can
+  // invalidate the request before it has an observation.
+  socialSaveCards.set(card.tabId, card);
+  const preparation = prepareSocialSaveCard(card);
+  return Promise.race([preparation, card.requestEnded]);
+}
+
+async function prepareSocialSaveCard(card) {
+  let mounted = false;
+  try {
+    await loadSocialSignInSetting();
+    if (!liveSocialSaveCard(card) || socialSignInKnownOff()) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    const observation = await currentSocialSignInObservation(card);
+    const receipts = await readSocialSaveReceipts();
+    if (!liveSocialSaveCard(card) || !socialSaveClickIsRecent(observation)
+      || socialSignIn.sameObservation(observationForHost(receipts, card.host), observation)) {
+      return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    }
+
+    card.observation = observation;
+    card.deadlineMs = observation.lastSeen + SOCIAL_SAVE_CARD_CLICK_MS + 1;
+    card.timer = setTimeout(() => retireSocialSaveCard(card), card.deadlineMs - Date.now());
+    if (socialSaveCardContender(card)) {
+      parkSocialSaveCard(card);
+      return SOCIAL_SAVE_CARD_WAITING;
+    }
+
+    const pageRefusal = async () => {
+      const status = await socialSaveCardPageStatus(card);
+      if (!liveSocialSaveCard(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      if (status === SOCIAL_SAVE_CARD_WAITING) parkSocialSaveCard(card);
+      return status;
+    };
+    const refusal = await pageRefusal();
+    if (refusal) return refusal;
+    const response = await sendNativeMessageWithPairing({ type: "getSocialSignIn", url: card.pageUrl },
+      (secret) => !secret || !liveSocialSaveCard(card) ? SOCIAL_SAVE_CARD_UNAVAILABLE : pageRefusal(),
+      () => liveSocialSaveCard(card) && !socialSaveCardPriority(card));
+    if (response?.type !== "socialSignIn" || response.enabled !== true || response.hasMatchingLogin !== false
+      || !liveSocialSaveCard(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    const finalRefusal = await pageRefusal();
+    if (finalRefusal) return finalRefusal;
+    const current = await currentSocialSignInObservation(card);
+    if (!liveSocialSaveCard(card) || socialSignInEnabledKnown !== true
+      || !socialSignIn.sameObservation(current, observation)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+
+    clearTimeout(card.timer);
+    card.cardId = crypto.randomUUID();
+    card.deadlineMs = Date.now() + SOCIAL_SAVE_CARD_LIFETIME_MS;
+    card.timer = setTimeout(() => retireSocialSaveCard(card), SOCIAL_SAVE_CARD_LIFETIME_MS);
+    const ackBy = Date.now() + PASSKEY_SHEET_ACK_MS;
+    const timeout = new Promise((resolve) => { card.ackTimer = setTimeout(resolve, PASSKEY_SHEET_ACK_MS); });
+    const ack = await Promise.race([timeout, card.requestEnded, sendSocialSaveCardMessage(card, {
+      type: "socialSaveCardShow", cardId: card.cardId, pageUrl: card.pageUrl, origin: card.origin,
+      host: card.host, provider: observation.provider, deadlineMs: card.deadlineMs,
+    })]);
+    mounted = Date.now() <= ackBy && liveSocialSaveCard(card)
+      && ack?.type === "socialSaveCardMounted" && ack.cardId === card.cardId;
+    return mounted ? { type: "socialSaveCardMounted" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
+  } finally {
+    clearTimeout(card.ackTimer);
+    if (!mounted) retireSocialSaveCard(card);
+  }
+}
+
+function boundSocialSaveCard(message, sender) {
+  const source = autofillOfferSender(sender);
+  const card = socialSaveCards.get(source?.tabId);
+  if (!card?.cardId || message.cardId !== card.cardId || !sameSocialSaveDocument(source, card)
+    || source.origin !== card.origin || source.pageUrl !== card.pageUrl || source.windowId !== card.windowId) return null;
+  if (!liveSocialSaveCard(card)) {
+    retireSocialSaveCard(card);
+    return null;
+  }
+  return card;
+}
+
+async function noteSocialSaveCardVisible(message, sender) {
+  const card = boundSocialSaveCard(message, sender);
+  if (!card || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  return withSocialSignInProfile(async () => {
+    try {
+      const status = await socialSaveCardPageStatus(card);
+      if (!liveSocialSaveCard(card) || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      if (status) {
+        if (status === SOCIAL_SAVE_CARD_WAITING) parkSocialSaveCard(card);
+        else retireSocialSaveCard(card);
+        return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      }
+      if (card.visible) return { type: "ok" };
+
+      const stored = await readSocialSignInProfile([
+        SOCIAL_SIGN_IN_UNCONFIRMED_KEY, SOCIAL_SIGN_IN_NEVER_ASK_KEY, SOCIAL_SAVE_CARD_SHOWN_KEY,
+      ]);
+      const now = Date.now();
+      const records = socialSignIn.pruneUnconfirmed(stored[SOCIAL_SIGN_IN_UNCONFIRMED_KEY], now);
+      if (!liveSocialSaveCard(card) || card.claimed || socialSaveCardPriority(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      if (pruneSocialSignInNeverAsk(stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY]).includes(card.host)
+        || !socialSignIn.sameObservation(observationForHost(records, card.host), card.observation)) {
+        retireSocialSaveCard(card);
+        return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      }
+      const receipts = socialSaveReceipts(stored, now);
+      await writeLocalProfile({
+        [SOCIAL_SAVE_CARD_SHOWN_KEY]: socialSaveReceipts({
+          [SOCIAL_SAVE_CARD_SHOWN_KEY]: { ...receipts, [card.host]: card.observation },
+        }, now),
+      });
+      if (!liveSocialSaveCard(card) || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+      card.visible = true;
+      return { type: "ok" };
+    } catch (_) {
+      retireSocialSaveCard(card);
+      return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    }
+  });
+}
+
+async function actOnSocialSaveCard(message, sender) {
+  const card = boundSocialSaveCard(message, sender);
+  const { action } = message;
+  if (!card || card.claimed || !["save", "never", "notNow", "close", "unavailable"].includes(action)
+    || ((action === "save" || action === "never") && !card.visible)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+
+  card.claimed = action;
+  const permitted = () => liveSocialSaveCard(card) && !socialSaveCardPriority(card) && socialSignInEnabledKnown === true;
+  const refused = () => card.locked && action === "save" ? { type: "locked" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
+  try {
+    if (action === "close" || action === "unavailable") {
+      return await liveSocialSaveDocument(card) && liveSocialSaveCard(card)
+        ? { type: "ok" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
+    }
+    const status = await socialSaveCardPageStatus(card);
+    if (status || !permitted()) return refused();
+    if (action !== "save") {
+      const dismissed = await dismissSocialSignInObservation(card.pageUrl, card.observation, action === "never", permitted);
+      return dismissed && permitted() ? { type: "ok" } : refused();
+    }
+
+    const attempt = await sendSocialSignInConfirmation(card, (secret) => Boolean(secret) && permitted());
+    if (!permitted() || !confirmationView(attempt?.response, card)) return refused();
+    await clearMatchingSocialSignInObservation(card, permitted);
+    return permitted() ? { type: "ok" } : refused();
+  } catch (_) {
+    return refused();
+  } finally {
+    retireSocialSaveCard(card, undefined, false);
+  }
+}
+
+function wirePageOfferCleanup() {
+  function retireTab(tabId) {
+    dropSocialSaveWaiter(socialSaveWaiters.get(tabId));
+    retireSocialSaveCard(socialSaveCards.get(tabId));
+    revokeAutofillOfferInTab(tabId);
+  }
   function retire({ tabId, frameId }) {
-    if (frameId === 0) revokeAutofillOfferInTab(tabId);
+    if (frameId === 0) retireTab(tabId);
   }
   chrome.webNavigation?.onCommitted?.addListener(retire);
   chrome.webNavigation?.onHistoryStateUpdated?.addListener(retire);
   chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(retire);
-  chrome.tabs?.onRemoved?.addListener((tabId) => revokeAutofillOfferInTab(tabId));
-  chrome.tabs?.onReplaced?.addListener((_added, removed) => revokeAutofillOfferInTab(removed));
+  chrome.tabs?.onRemoved?.addListener(retireTab);
+  chrome.tabs?.onReplaced?.addListener((_added, removed) => retireTab(removed));
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    const pairing = changes[PAIRING_STORAGE_KEY];
+    if (area === "local" && pairing && pairing.oldValue !== pairing.newValue) revokeSocialSaveCards();
+  });
 }
 
 function handleRuntimeMessage(message, sender, sendResponse) {
+  if (message?.type === "socialSaveCardRequest" || message?.type === "socialSaveCardVisible"
+    || message?.type === "socialSaveCardAction") {
+    const operation = message.type === "socialSaveCardRequest" ? requestSocialSaveCard(sender)
+      : message.type === "socialSaveCardVisible" ? noteSocialSaveCardVisible(message, sender)
+        : actOnSocialSaveCard(message, sender);
+    operation.then(sendResponse, () => sendResponse(SOCIAL_SAVE_CARD_UNAVAILABLE));
+    return true;
+  }
   if (message?.type === "autofillOfferRequest" || message?.type === "autofillOfferAction") {
     const operation = message.type === "autofillOfferRequest"
       ? requestAutofillOffer(sender) : actOnAutofillOffer(message, sender);
@@ -3087,6 +3460,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       const { sheet, ...popupPending } = pending;
       if (!await writePending(popupPending)) return false;
       dismissPasskeySheet(pending);
+      releaseSocialSavePasskeyTarget(pending.requestId);
       return true;
     }).then(sendResponse, () => sendResponse(false));
     return true;
@@ -3304,7 +3678,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 }
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
-wireAutofillOfferCleanup();
+wirePageOfferCleanup();
 if (chrome.storage?.local) void withAutofillOfferProfile(loadAutofillOfferPreference).catch(() => {});
 
 // MV3 requires proxy listeners to be registered synchronously in the first turn of the

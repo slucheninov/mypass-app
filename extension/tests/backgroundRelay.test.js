@@ -48,7 +48,10 @@ global.chrome = {
   }
 };
 
-const { resolveSenderFillTarget, relayFillToActiveTab, hostnameMatches, handleRuntimeMessage } = require('../background.js');
+const {
+  resolveSenderFillTarget, relayFillToActiveTab, hostnameMatches, handleRuntimeMessage,
+  handlePasskeyRequest, resetSocialSignInStateForTests,
+} = require('../background.js');
 
 // --- resolveSenderFillTarget: the pure branch-selection decision ---------------------
 
@@ -293,11 +296,18 @@ function offerFixture({ host = 'example.com', stored = {}, nativeOffer } = {}) {
       if (nativeOffer) nativeOffer(reply, validOffer);
       else reply(validOffer);
     } else if (message.type === 'fillCredential') state.fill(reply);
+    else if (message.type === 'getSocialSignIn' && state.social) state.social(reply);
+    else if (message.type === 'passkeyGet' && state.passkey) state.passkey(reply);
     else reply(state.status);
   };
   chrome.tabs.sendMessage = (tabId, message, options, callback) => {
     delivered.push({ tabId, message, options });
     if (callback) callback();
+    if (message.type === 'socialSaveCardShow') {
+      return Promise.resolve(state.socialAck ? state.socialAck(message)
+        : { type: 'socialSaveCardMounted', cardId: message.cardId });
+    }
+    if (message.type === 'passkeySheetShow') return Promise.resolve();
     if (message.type !== 'autofillOfferShow') return Promise.resolve();
     return Promise.resolve(state.ack ? state.ack(message) : { type: 'autofillOfferShown', sheetId: message.sheetId });
   };
@@ -601,4 +611,149 @@ test('overlapping exception writes serialize and retire other offers for the exa
   assert.deepEqual(f.stored.autofillOfferNeverHosts, ['example.com', 'sibling.example.com']);
   assert.deepEqual(f.delivered.filter(({ message }) => message.type === 'autofillOfferDismiss')
     .map(({ tabId }) => tabId), [same.tab.id]);
+});
+
+function socialCompetitionFixture(t, options = {}) {
+  resetSocialSignInStateForTests();
+  const now = Date.now();
+  const f = offerFixture({ ...options, stored: {
+    pairingSecret: 'proof',
+    socialSignInUnconfirmed: { 'example.com': { provider: 'google', firstSeen: now, lastSeen: now } },
+  } });
+  const reply = { type: 'socialSignIn', enabled: true, hasMatchingLogin: false };
+  f.state.social = (send) => send(reply);
+  const oldProxy = chrome.webAuthenticationProxy;
+  const oldAlarms = chrome.alarms;
+  const oldAction = chrome.action;
+  t.after(() => {
+    f.restore();
+    resetSocialSignInStateForTests();
+    chrome.webAuthenticationProxy = oldProxy;
+    chrome.alarms = oldAlarms;
+    chrome.action = oldAction;
+  });
+  return {
+    ...f, reply,
+    requestCard: (from) => f.invoke({ type: 'socialSaveCardRequest' }, from),
+    shows: () => f.delivered.filter(({ message }) => message.type === 'socialSaveCardShow'),
+    retries: () => f.delivered.filter(({ message }) => message.type === 'socialSaveCardRetry'),
+    visible: (cardId) => f.invoke({ type: 'socialSaveCardVisible', cardId }),
+  };
+}
+
+for (const timing of ['before lookup', 'during lookup', 'before visibility']) {
+  test(`an autofill reservation parks an unseen social card (${timing})`, async (t) => {
+    let finishOffer;
+    let finishLookup;
+    const f = socialCompetitionFixture(t, {
+      nativeOffer(reply, valid) { finishOffer = () => reply(valid); },
+    });
+    let social;
+    if (timing === 'during lookup') {
+      f.state.social = (reply) => { finishLookup = () => reply(f.reply); };
+      social = f.requestCard();
+      await new Promise(setImmediate);
+      assert.equal(typeof finishLookup, 'function');
+    }
+    if (timing === 'before visibility') {
+      assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+    }
+    const offer = f.request();
+    await new Promise(setImmediate);
+    assert.equal(typeof finishOffer, 'function');
+    if (finishLookup) finishLookup();
+    if (timing !== 'before visibility') {
+      assert.deepStrictEqual(await (social || f.requestCard()), { type: 'socialSaveCardWaiting' });
+    }
+    const earlierShows = timing === 'before visibility' ? 1 : 0;
+    assert.equal(f.shows().length, earlierShows);
+    if (earlierShows) {
+      const { cardId } = f.shows()[0].message;
+      assert.deepStrictEqual(await f.visible(cardId), { type: 'socialSaveCardUnavailable' });
+      assert.ok(f.delivered.some(({ message }) => message.type === 'socialSaveCardDismiss' && message.cardId === cardId));
+    }
+    assert.equal(f.retries().length, 0);
+    finishOffer();
+    await offer;
+    await f.action('dismiss');
+    await new Promise(setImmediate);
+    assert.deepStrictEqual(f.retries(), [{
+      tabId: f.tab.id, options: { frameId: 0, documentId: f.sender.documentId },
+      message: { type: 'socialSaveCardRetry', pageUrl: f.sender.url, origin: f.sender.origin },
+    }]);
+    f.state.social = (reply) => reply(f.reply);
+    assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+    assert.equal(f.shows().length, earlierShows + 1);
+    assert.deepStrictEqual(await f.visible(f.shows().at(-1).message.cardId), { type: 'ok' });
+    assert.equal(f.native.filter(({ type }) => type === 'getSocialSignIn').length, timing === 'before lookup' ? 1 : 2);
+  });
+}
+
+test('a checking passkey target blocks social until it releases the page sheet', async (t) => {
+  const f = socialCompetitionFixture(t);
+  const session = {};
+  chrome.storage.local.remove = (keys, cb) => { for (const key of [].concat(keys)) delete f.stored[key]; cb(); };
+  chrome.storage.session = {
+    get: (_keys, cb) => cb({ ...session }),
+    set: (values, cb) => { Object.assign(session, values); cb(); },
+    remove: (keys, cb) => { for (const key of [].concat(keys)) delete session[key]; cb(); },
+  };
+  chrome.alarms = { create() {}, clear() {} };
+  chrome.webAuthenticationProxy = {};
+  chrome.action = { openPopup: async () => {} };
+  let finishPasskey;
+  f.state.passkey = (reply) => {
+    finishPasskey = () => reply({ type: 'passkeyGetPending', rpId: 'example.com', matches: [] });
+  };
+  const passkey = handlePasskeyRequest('get', 301, JSON.stringify({
+    extensions: { remoteDesktopClientOverride: { origin: f.sender.origin } },
+  }),
+    Promise.resolve({ tabId: f.tab.id, frameId: 0, windowId: f.tab.windowId,
+      documentId: f.sender.documentId, origin: f.sender.origin }));
+  await new Promise(setImmediate);
+  assert.equal(typeof finishPasskey, 'function');
+  assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardWaiting' });
+  assert.equal(f.shows().length, 0);
+  assert.equal(f.retries().length, 0);
+  finishPasskey();
+  await passkey;
+  await new Promise(setImmediate);
+  assert.equal(f.retries().length, 1);
+  assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+  assert.equal(f.shows().length, 1);
+});
+
+test('navigation retires a social lookup before its native reply', async (t) => {
+  const f = socialCompetitionFixture(t);
+  let finish;
+  f.state.social = (reply) => { finish = () => reply(f.reply); };
+  const requesting = f.requestCard();
+  await new Promise(setImmediate);
+  assert.equal(typeof finish, 'function');
+  chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 });
+  assert.deepStrictEqual(await requesting, { type: 'socialSaveCardUnavailable' });
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(f.shows().length, 0);
+});
+
+test('route changes invalidate a claimed Save before the native-send boundary', async (t) => {
+  const f = socialCompetitionFixture(t);
+  assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
+  const { cardId } = f.shows()[0].message;
+  assert.deepStrictEqual(await f.visible(cardId), { type: 'ok' });
+  const get = chrome.storage.local.get;
+  let finish;
+  chrome.storage.local.get = (keys, cb) => {
+    if (Array.isArray(keys) && keys.length === 1 && keys[0] === 'pairingSecret') {
+      finish = () => get(keys, cb);
+    } else get(keys, cb);
+  };
+  const saving = f.invoke({ type: 'socialSaveCardAction', cardId, action: 'save' });
+  await new Promise(setImmediate);
+  assert.equal(typeof finish, 'function');
+  chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 });
+  finish();
+  assert.deepStrictEqual(await saving, { type: 'socialSaveCardUnavailable' });
+  assert.equal(f.native.filter(({ source }) => source === 'confirm').length, 0);
 });
