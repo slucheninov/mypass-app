@@ -200,8 +200,9 @@ change is done.
   open or unlock, the selected main file establishes the budget for conflict versions. After a
   backup restore, readback uses the validated backup's cost as its baseline.
 - **Merge.** Two-way merge keyed by UUID. Recording sign-in use leaves the entry's `modified`
-  timestamp intact, and merge selects the sign-in fields together by the latest `lastUsed`
-  independently of entry content.
+  timestamp intact. Merge selects the sign-in fields together by the latest use or editor revision
+  independently of entry content. An explicit editor change or clear takes priority over use
+  at the same timestamp.
 - **Domain matching.** Always through the Public Suffix List; never suffix heuristics. Credentials
   are offered only on `https` pages: a target whose parsed scheme is not `https` never matches (no
   localhost or IP exception), an `http://` entry is treated as `https://`, and a scheme-less target is
@@ -431,13 +432,16 @@ change is done.
 - **Social sign-in.** `mypass_session::sign_in` stores the method on a login as the custom fields
   `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github, x, passkey, password),
   `MyPass.SignIn.lastUsed`
-  (RFC 3339) and `MyPass.SignIn.host` (the page host, when recorded). It reads `twitter` as an alias
+  (RFC 3339), `MyPass.SignIn.host` (the page host, when recorded) and `MyPass.SignIn.edited`
+  (the revision of an explicit change or clear in the editor). It reads `twitter` as an alias
   of `x`. The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
   are paired and refused while locked; https only and PSL-matched like credentials. The bridge
   requires explicit confirmation to set or change a social method or create a root Login titled with the
-  registrable domain. With remembering on, only successful credential flows record `passkey` or
-  `password`: a passkey get approval on the owning entry for the validated origin host, or an HTTPS
-  password fill on the selected Login for the page host. The lookup prefers the exact-host record
+  registrable domain. With remembering on, a successful passkey get approval records `passkey`
+  on the owning entry for the validated origin host. When the bridge returns an HTTPS credential
+  response containing a password, it records `password` on the selected Login for the page host.
+  Recording happens before the extension attempts to fill the page. Direct credential use records
+  a fresh millisecond timestamp. The lookup prefers the exact-host record
   with the latest sign-in timestamp. Click and frame records can refresh the existing method for the same provider
   on the exact host at most once a day. A `source: frame` record follows a trusted pointer over a
   provider's own button frame, e.g. `accounts.google.com`, within 1.5 s before the page lost focus

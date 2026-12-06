@@ -484,6 +484,27 @@ fn run_md_pins_social_sign_in_v2_checks() {
 }
 
 #[test]
+fn agents_md_explains_when_a_password_response_records_use() {
+    let agents = squash(&read("AGENTS.md"));
+    assert!(agents.contains(
+        "When the bridge returns an HTTPS credential response containing a password, it records `password` on the selected Login for the page host. Recording happens before the extension attempts to fill the page."
+    ));
+}
+
+#[test]
+fn sg11_checks_the_google_ring_before_approving_the_passkey() {
+    let run = read("RUN.md");
+    let (_, sg11) = run.split_once("\n### SG11 ").unwrap();
+    let instructions = sg11.split("\n- [ ] ").next().unwrap();
+    let press_passkey = instructions.find("Continue with passkey");
+    let approve_in_mypass =
+        instructions.find("\u{432}\u{438}\u{431}\u{440}\u{430}\u{432}\u{448}\u{438}");
+    assert!(
+        matches!((press_passkey, approve_in_mypass), (Some(press), Some(approve)) if press < approve)
+    );
+}
+
+#[test]
 fn run_md_pins_tray_extension_and_duplicate_regressions() {
     let run = read("RUN.md");
     assert_eq!(run.matches("**P14 ").count(), 1);
