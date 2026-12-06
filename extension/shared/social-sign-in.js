@@ -701,7 +701,21 @@ var mypassSocialSignIn = (function () {
       if (record.type === 'childList') return true;
       var name = record.attributeName;
       // MutationObserver's attributeFilter cannot express the aria-* prefix.
-      return name === 'class' || name === 'style' || name === 'hidden' || (name && name.startsWith('aria-'));
+      return name === 'class' || name === 'style' || name === 'hidden' || name === 'role'
+        || (name && name.startsWith('aria-'));
+    }
+    function containsBadgeControl(node) {
+      return node?.matches?.(INTERACTIVE_CONTROLS) || node?.querySelector?.(INTERACTIVE_CONTROLS);
+    }
+    function affectsBadgeCollisions(record) {
+      if (!affectsLayout(record)) return false;
+      if (record.target?.closest?.(INTERACTIVE_CONTROLS)) return true;
+      if (record.type === 'childList') {
+        return Array.prototype.some.call(record.addedNodes || [], containsBadgeControl)
+          || Array.prototype.some.call(record.removedNodes || [], containsBadgeControl);
+      }
+      // Changing a role can remove a control from the selector as well as add one.
+      return record.attributeName === 'role' || containsBadgeControl(record.target);
     }
     function show(provider, version) {
       clearHighlight();
@@ -741,7 +755,7 @@ var mypassSocialSignIn = (function () {
             shown.probedStableRect = true;
             startLayoutPoll(shown);
           }
-          schedulePlace(false);
+          schedulePlace(!shown.hasActions && records.some(affectsBadgeCollisions));
         }));
         shown.mutationObserver.observe(doc.body, { childList: true, subtree: true, attributes: true });
       }

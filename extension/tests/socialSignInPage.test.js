@@ -660,6 +660,27 @@ test('the badge moves below the Google button to clear the passkey button above'
   assert.equal(ringParts(w).badge.style.top, '100%');
 });
 
+test('adding and removing an absolute control repositions the badge without a resize', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  const { host, badge } = ringParts(w);
+  assert.equal(badge.style.bottom, '100%');
+  const blocker = addNearbyControl(w, 'Continue with passkey', 100, 154, 260, 38);
+  blocker.nodeType = 1;
+  blocker.style = { position: 'absolute' };
+  blocker.matches = (selector) => selector.includes('button');
+  w.mutate({ type: 'childList', target: w.doc.body, addedNodes: [blocker], removedNodes: [] });
+  w.flushFrames();
+  assert.equal(host.style.top, '196px');
+  assert.equal(badge.style.top, '100%');
+
+  w.buttons.pop();
+  w.mutate({ type: 'childList', target: w.doc.body, addedNodes: [], removedNodes: [blocker] });
+  w.flushFrames();
+  assert.equal(host.style.top, '196px');
+  assert.equal(badge.style.bottom, '100%');
+});
+
 for (const blockInside of [false, true]) {
   test(`a badge blocked above and below ${blockInside ? 'leaves only the ring' : 'sits on the top-right border'}`, () => {
     const w = layoutWorld();
