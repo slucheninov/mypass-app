@@ -453,6 +453,23 @@
   "unknownOrigin": {
     "message": "Неизвестный источник"
   },
+  "autofillOfferTitle": {
+    "message": "Войти на $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Войти"
+  },
+  "autofillOfferNever": {
+    "message": "Не предлагать на этом сайте"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Не удалось сохранить исключение для этого сайта."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Время на подтверждение истекло. Повторите попытку на сайте."
   },

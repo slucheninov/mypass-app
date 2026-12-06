@@ -453,6 +453,23 @@
   "unknownOrigin": {
     "message": "Невідоме джерело"
   },
+  "autofillOfferTitle": {
+    "message": "Увійти на $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Увійти"
+  },
+  "autofillOfferNever": {
+    "message": "Не пропонувати на цьому сайті"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Не вдалося зберегти виняток для цього сайту."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Час на підтвердження минув. Спробуйте ще раз на сайті."
   },

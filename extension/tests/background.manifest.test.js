@@ -77,7 +77,9 @@ assert.deepStrictEqual(
     'shared/placement.js',
     'shared/social-sign-in.js',
     'shared/passkey-approval.js',
+    'shared/page-sheet.js',
     'shared/passkey-sheet.js',
+    'shared/autofill-offer-sheet.js',
     'content.js',
   ],
   'shared scripts load before content.js, which reads them'

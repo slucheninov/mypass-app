@@ -69,7 +69,9 @@
         "shared/placement.js",
         "shared/social-sign-in.js",
         "shared/passkey-approval.js",
+        "shared/page-sheet.js",
         "shared/passkey-sheet.js",
+        "shared/autofill-offer-sheet.js",
         "content.js"
       ],
       "run_at": "document_idle"

@@ -453,6 +453,23 @@
   "unknownOrigin": {
     "message": "Unbekannter Ursprung"
   },
+  "autofillOfferTitle": {
+    "message": "Bei $HOST$ anmelden",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Anmelden"
+  },
+  "autofillOfferNever": {
+    "message": "Auf dieser Website nicht anbieten"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Die Ausnahme für diese Website konnte nicht gespeichert werden."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Die Zeit für die Bestätigung ist abgelaufen. Versuchen Sie es erneut auf der Website."
   },
