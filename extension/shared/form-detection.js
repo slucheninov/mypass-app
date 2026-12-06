@@ -31,7 +31,13 @@ function labelTextFor(input, idAttr, scope) {
   const wrapping = typeof input.closest === 'function' ? input.closest('label') : null;
   if (wrapping) return (wrapping.textContent || '').toLowerCase();
   if (idAttr && scope && typeof scope.querySelector === 'function') {
-    const forLabel = scope.querySelector('label[for="' + idAttr + '"]');
+    const escaped = idAttr.replace(/["\\]/g, '\\$&');
+    let forLabel;
+    try {
+      forLabel = scope.querySelector('label[for="' + escaped + '"]');
+    } catch (_) {
+      // A malformed site-supplied ID is no label evidence.
+    }
     if (forLabel) return (forLabel.textContent || '').toLowerCase();
   }
   return '';
@@ -144,12 +150,12 @@ function findBestUsernameInput(candidates, scope) {
   return best;
 }
 
-function scoreOtpLikeness(input) {
+function scoreOtpLikeness(input, { includeUnwritable = false } = {}) {
   if (!input) return 0;
   const type = (input.getAttribute('type') || 'text').toLowerCase();
   const isDisabled = input.getAttribute('disabled') !== null || input.disabled === true;
   const isReadOnly = input.getAttribute('readonly') !== null || input.readOnly === true;
-  if (type === 'password' || type === 'hidden' || isDisabled || isReadOnly) {
+  if (type === 'password' || type === 'hidden' || (!includeUnwritable && (isDisabled || isReadOnly))) {
     return 0;
   }
 
@@ -302,6 +308,63 @@ function findLoginForm(root) {
     passwordInput: passwordField.input,
     usernameInput: usernameField ? usernameField.input : null,
   };
+}
+
+function offerAutocompleteTokens(control) {
+  return (control.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+}
+
+function hasOfferAutocomplete(control, token) {
+  return offerAutocompleteTokens(control).includes(token);
+}
+
+function offerFieldWritable(control) {
+  return isControlOnPage(control) && !isEffectivelyDisabled(control)
+    && !control.readOnly && control.getAttribute('readonly') === null;
+}
+
+// Proactive fills need a single native form with exact, browser-associated controls.
+// Ordinary inline/popup discovery is deliberately independent of this narrower policy.
+function findAutofillOfferFields(doc) {
+  const controls = Array.from(doc.querySelectorAll('input, textarea'));
+  const passwords = controls.filter((node) => node.tagName === 'INPUT' && node.type === 'password');
+  const current = passwords.filter(offerFieldWritable);
+  if (current.length !== 1) return null;
+  const [passwordInput] = current;
+  const form = passwordInput.form;
+  if (!form?.isConnected || passwords.some((node) => node !== passwordInput && node.form === form)
+    || hasOfferAutocomplete(passwordInput, 'one-time-code')) return null;
+  const passwordHints = [...controlHints(passwordInput), normalizedHint(passwordInput.getAttribute('title'))];
+  if (passwordHints.some((hint) => SENSITIVE_PASSWORD_HINT.test(hint)
+    || CONFIRM_PASSWORD_HINT.test(hint) || NEW_PASSWORD_HINT.test(hint))) return null;
+
+  const associated = controls.filter((node) => node.form === form);
+  if (associated.some((node) => hasOfferAutocomplete(node, 'new-password'))) return null;
+  const fields = associated.filter((node) => node !== passwordInput
+    && !offerAutocompleteTokens(node).some((token) => token.startsWith('cc-')));
+  const ambiguousCodes = new Set();
+  const otps = fields.filter((node) => {
+    if (hasOfferAutocomplete(node, 'one-time-code')) return true;
+    if (node.type === 'hidden') return false;
+    const hints = controlHints(node);
+    if (hints.some((hint) => OFFER_OTP_HINT.test(hint))) return true;
+    if (hints.some((hint) => AMBIGUOUS_CODE_HINT.test(hint))) {
+      if (isControlOnPage(node)) ambiguousCodes.add(node);
+      return false;
+    }
+    return scoreOtpLikeness(node, { includeUnwritable: true }) >= MIN_OTP_FIELD_SCORE;
+  });
+  const [otpInput = null] = otps;
+  if (otps.length > 1 || (otpInput && (!offerFieldWritable(otpInput)
+    || (otpInput.tagName !== 'TEXTAREA' && !['text', 'tel', 'number'].includes(otpInput.type))))) return null;
+
+  const usernames = fields.filter((node) => node !== otpInput && !ambiguousCodes.has(node)
+    && node.tagName === 'INPUT' && ['text', 'email', 'tel'].includes(node.type) && offerFieldWritable(node)
+    && !isAddressContactField(node, form) && !isSensitiveFieldHint(node));
+  const usernameInput = findBestUsernameInput(usernames, form);
+  if (usernameInput && usernames.some((node) => node !== usernameInput
+    && scoreUsernameLikeness(node, form) === scoreUsernameLikeness(usernameInput, form))) return null;
+  return { form, passwordInput, usernameInput, otpInput, ambiguousOtp: ambiguousCodes.size > 0 };
 }
 
 // Match whole normalized hints so fields such as username, email confirmation,
@@ -457,6 +520,20 @@ const CURRENT_PASSWORD_HINT = WORD([
   'поточний(?: пароль)?', 'старий(?: пароль)?', 'чинний(?: пароль)?', 'теперішній(?: пароль)?',
   'текущий(?: пароль)?', 'старый(?: пароль)?', 'действующий(?: пароль)?', 'прежний(?: пароль)?',
 ].join('|'));
+
+// Replacement-password hints and strong OTP hints used only by the proactive offer.
+const NEW_PASSWORD_HINT = WORD([
+  'new ?(?:password|pass|pwd)', 'neue[sn]?(?: passwort| kennwort)',
+  'новий пароль', 'нового пароля', 'новый пароль',
+].join('|'));
+const OFFER_OTP_HINT = WORD([
+  'verification code', 'verify code', 'one ?time (?:code|password|passcode|pin)',
+  'otp', 'totp', '2fa', 'mfa', 'two ?factor(?: code)?', 'auth(?:entication)? code',
+  'verifizierungscode', 'authentifizierungscode', 'einmalcode', 'einmalpasswort',
+  'код підтвердження', 'код автентифікації', 'одноразовий код',
+  'код подтверждения', 'код аутентификации', 'одноразовый код',
+].join('|'));
+const AMBIGUOUS_CODE_HINT = /^(?:code|pin|passcode|security code|confirmation code|pin code|sicherheitscode|bestätigungscode|код|пін|пин|код безпеки|код безопасности)$/;
 
 // A password field that repeats the new password ("confirm password", "repeat password",
 // "password again", a name such as password_confirmation or password2), in the four languages.
@@ -680,6 +757,7 @@ var mypassFormDetection = {
   isNewPasswordCandidate,
   findFillableFields,
   findLoginForm,
+  findAutofillOfferFields,
   addressFieldHint,
   labelTexts,
   identityFieldHint,

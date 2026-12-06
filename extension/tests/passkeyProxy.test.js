@@ -220,6 +220,43 @@ function sheetHarness({
   };
 }
 
+async function passkeyDisplacesAutofillOffer() {
+  const h = sheetHarness();
+  chrome.windows = { get: async () => ({ focused: true }) };
+  const page = { ...senderA, url: requestOrigin + '/sign-in' };
+  const send = chrome.tabs.sendMessage;
+  const native = nativeResponder;
+  const traffic = [];
+  nativeResponder = (msg) => msg.type === 'getAutofillOffer' ? {
+    type: 'autofillOffer', enabled: true,
+    logins: [{ id: 'offer-v1:bridge:1:login', title: 'Example', username: 'alice' }]
+  } : native(msg);
+  chrome.tabs.sendMessage = async (id, message, options) => {
+    traffic.push(message);
+    if (message.type === 'autofillOfferShow') return { type: 'autofillOfferShown', sheetId: message.sheetId };
+    if (message.type !== 'autofillOfferDismiss') return send(id, message, options);
+  };
+  const invoke = (message) => new Promise((resolve) => handleRuntimeMessage(message, page, resolve));
+  const lookup = { type: 'autofillOfferRequest' };
+  assert.equal((await invoke(lookup)).type, 'autofillOfferShown');
+  await h.request(93);
+  await h.showing;
+  assert.deepEqual(traffic.map(({ type }) => type), [
+    'autofillOfferShow', 'autofillOfferDismiss', 'passkeySheetShow'
+  ]);
+  assert.equal((await invoke(lookup)).type, 'autofillOfferUnavailable');
+  const offer = traffic[0];
+  const lateClick = await invoke({
+    type: 'autofillOfferAction', sheetId: offer.sheetId, action: 'signIn',
+    selectionId: offer.rows[0].selectionId
+  });
+  assert.equal(lateClick.type, 'autofillOfferUnavailable');
+  assert.equal(sentNativeMessages.filter(({ type }) => type === 'getAutofillOffer').length, 1);
+  assert.equal(sentNativeMessages.some(({ type }) => type === 'fillCredential'), false);
+  await canceledListener({ requestId: 93 });
+  await tick();
+}
+
 function sheetAction(model, sender = senderA, overrides = {}, handler = handleRuntimeMessage) {
   return new Promise((resolve) => {
     const accepted = handler({
@@ -1185,6 +1222,7 @@ async function sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony() 
   await test('only the bound live sheet can request visibility fallback', hiddenSheetFallsBackOnlyForTheBoundRequest);
   await test('the watchdog frees a stuck browser completion after three deferrals', watchdogClearsAStuckBrowserCompletion);
   await test('a failed storage notice does not prevent the error completion', browserRetrySurvivesAFailedNoticeWrite);
+  await test('passkey sheet revokes an offer before mounting and blocks a new lookup', passkeyDisplacesAutofillOffer);
   await sheet_requires_proven_source_and_single_current_claim();
   await sheet_fallback_and_dismiss_do_not_reanimate_cancelled_ceremony();
 

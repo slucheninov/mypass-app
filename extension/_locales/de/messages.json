@@ -421,7 +421,7 @@
     "message": "2FA-Code"
   },
   "saveHintAfterSubmit": {
-    "message": "MyPass bietet an, diese Anmeldung zu speichern, sobald Sie das Formular absenden."
+    "message": "MyPass bietet an, diese Anmeldung zu speichern, sobald du das Formular absendest."
   },
   "totpInvalid": {
     "message": "Gib eine gültige Authenticator-URL oder einen geheimen Schlüssel ein"
@@ -453,8 +453,25 @@
   "unknownOrigin": {
     "message": "Unbekannter Ursprung"
   },
+  "autofillOfferTitle": {
+    "message": "Bei $HOST$ anmelden",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Anmelden"
+  },
+  "autofillOfferNever": {
+    "message": "Auf dieser Website nicht anbieten"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Die Ausnahme für diese Website konnte nicht gespeichert werden."
+  },
   "passkeySheetApprovalExpired": {
-    "message": "Die Zeit für die Bestätigung ist abgelaufen. Versuchen Sie es erneut auf der Website."
+    "message": "Die Zeit für die Bestätigung ist abgelaufen. Versuch es erneut auf der Website."
   },
   "passkeyNewEntryNote": {
     "message": "Es wird ein neuer Eintrag angelegt."
@@ -1174,13 +1191,13 @@
     }
   },
   "socialSignInLastTimePasskey": {
-    "message": "Letztes Mal haben Sie sich mit einem Passkey angemeldet"
+    "message": "Letztes Mal hast du dich mit einem Passkey angemeldet"
   },
   "socialSignInLastTimePassword": {
-    "message": "Letztes Mal haben Sie sich mit einem Passwort angemeldet"
+    "message": "Letztes Mal hast du dich mit einem Passwort angemeldet"
   },
   "socialSignInLastTime": {
-    "message": "Zuletzt haben Sie sich mit $PROVIDER$ angemeldet",
+    "message": "Zuletzt hast du dich mit $PROVIDER$ angemeldet",
     "placeholders": {
       "provider": {
         "content": "$1",
@@ -1224,13 +1241,13 @@
     "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Ausnahmen für Anmeldeabfragen löschen"
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote löschen"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Ausnahmen für Anmeldeabfragen gelöscht."
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote gelöscht."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Ausnahmen für Anmeldeabfragen konnten nicht gelöscht werden."
+    "message": "Ausnahmen für Anmeldeabfragen und -angebote konnten nicht gelöscht werden."
   },
   "socialSignInPopupRow": {
     "message": "Zuletzt mit $PROVIDER$ angemeldet",

@@ -4,6 +4,7 @@
 const assert = require('node:assert');
 const { test } = require('node:test');
 const { openPopup, html } = require('./popupHarness.js');
+const en = require('../_locales/en/messages.json');
 
 function menuPopup({ lock = { type: 'ok' }, openApp = { type: 'ok' } } = {}) {
   // `openApp` may be a function of the message (to answer a newEntry request differently).
@@ -97,7 +98,7 @@ test('the + menu holds only creation items: New login, card, note, address, file
   assert.doesNotMatch(markup, /lock-vault-btn|help|lockMyPass/);
 });
 
-test('Clear sign-in prompt exceptions is reachable from More and reports completion', async () => {
+test('the sign-in exceptions reset is reachable from More and reports completion', async () => {
   const h = openPopup({ reply(message) {
     if (message.type === 'getCredentials') return { type: 'credentialList', credentials: [] };
     if (message.type === 'clearSocialSignInNeverAsk') return { type: 'ok' };
@@ -113,7 +114,7 @@ test('Clear sign-in prompt exceptions is reachable from More and reports complet
   assert.equal(h.focused(), 'more-menu-btn');
   assert.equal(h.sent.filter((message) => message.type === 'clearSocialSignInNeverAsk').length, 1);
   assert.equal(h.el('lock-vault-error').hidden, false);
-  assert.equal(h.el('lock-vault-error').textContent, 'Sign-in prompt exceptions cleared.');
+  assert.equal(h.el('lock-vault-error').textContent, en.socialSignInExceptionsCleared.message);
 });
 
 test('the more menu lists Open MyPass, Password generator, a separator, Lock MyPass, the exceptions reset and Help', () => {

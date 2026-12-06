@@ -453,6 +453,23 @@
   "unknownOrigin": {
     "message": "Невідоме джерело"
   },
+  "autofillOfferTitle": {
+    "message": "Увійти на $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Увійти"
+  },
+  "autofillOfferNever": {
+    "message": "Не пропонувати на цьому сайті"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Не вдалося зберегти виняток для цього сайту."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Час на підтвердження минув. Спробуйте ще раз на сайті."
   },
@@ -1224,13 +1241,13 @@
     "message": "Не вдалося оновити цей запит про вхід."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Очистити винятки для запитів про вхід"
+    "message": "Очистити винятки для запитів і пропозицій щодо входу"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Винятки для запитів про вхід очищено."
+    "message": "Винятки для запитів і пропозицій щодо входу очищено."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Не вдалося очистити винятки для запитів про вхід."
+    "message": "Не вдалося очистити винятки для запитів і пропозицій щодо входу."
   },
   "socialSignInPopupRow": {
     "message": "Минулого разу вхід через $PROVIDER$",

@@ -587,6 +587,8 @@
   "Sign in with %@": "Вхід через {0}",
   "Sign in with a passkey": "Вхід із ключем доступу",
   "Sign in with a password": "Вхід із паролем",
+  "Offer to sign in on websites": "Пропонувати вхід на сайтах",
+  "Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.": "Відповідні сайти HTTPS можуть помітити появу пропозиції. Якщо вибрати пропозицію, MyPass заповнить і надішле форму входу.",
   "Remember social sign-in": "Запам’ятовувати спосіб входу",
   "MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.": "MyPass запам’ятовує, як ви ввійшли востаннє: за допомогою ключа доступу, пароля або через Google, Apple, Microsoft, Facebook, GitHub чи X.",
   "To save a sign-in method, confirm it on the website or in the extension popup.": "Щоб запам’ятати вхід через зовнішній сервіс, наприклад Google, підтвердьте його на сайті або у спливному вікні розширення.",

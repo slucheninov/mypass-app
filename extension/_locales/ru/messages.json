@@ -453,6 +453,23 @@
   "unknownOrigin": {
     "message": "Неизвестный источник"
   },
+  "autofillOfferTitle": {
+    "message": "Войти на $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Войти"
+  },
+  "autofillOfferNever": {
+    "message": "Не предлагать на этом сайте"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Не удалось сохранить исключение для этого сайта."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Время на подтверждение истекло. Повторите попытку на сайте."
   },
@@ -1224,13 +1241,13 @@
     "message": "Не удалось обновить этот запрос о входе."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Очистить исключения для запросов о входе"
+    "message": "Очистить исключения для запросов и предложений входа"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Исключения для запросов о входе очищены."
+    "message": "Исключения для запросов и предложений входа очищены."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Не удалось очистить исключения для запросов о входе."
+    "message": "Не удалось очистить исключения для запросов и предложений входа."
   },
   "socialSignInPopupRow": {
     "message": "В прошлый раз вход через $PROVIDER$",

@@ -21,6 +21,7 @@
   },
   "passkeyProxyEnabled": true,
   "rememberSocialSignIn": true,
+  "offerAutofillSignIn": true,
   "unlockTouchIdEnabled": false,
   "unlockMacPasswordEnabled": false,
   "unlockWithDeviceWindow": "eightHours",

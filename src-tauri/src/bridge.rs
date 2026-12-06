@@ -1650,7 +1650,7 @@ mod tests {
             reply,
             serde_json::json!({
                 "type": "passkeyProxyStatus", "unlocked": true, "paired": true,
-                "attachAllowed": true, "enabled": true, "rememberSocialSignIn": true
+                "attachAllowed": true, "enabled": true, "rememberSocialSignIn": true, "offerAutofillSignIn": true
             })
         );
     }

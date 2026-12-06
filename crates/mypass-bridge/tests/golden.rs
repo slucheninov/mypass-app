@@ -53,6 +53,14 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             r#"{"type":"getCredentials","token":"tok-1","url":"https://example.com"}"#,
         ),
         (
+            Request::GetAutofillOffer {
+                token: t(),
+                url: s("https://example.com/login"),
+                pairing: so("pair"),
+            },
+            r#"{"type":"getAutofillOffer","token":"tok-1","url":"https://example.com/login","pairing":"pair"}"#,
+        ),
+        (
             Request::GetFavorites {
                 token: t(),
                 for_popup: false,
@@ -425,9 +433,29 @@ fn fill_person_carries_the_picked_address_id() {
 }
 
 #[test]
+fn autofill_offer_wire_round_trip_uses_summary_only() {
+    let request = json!({
+        "type": "getAutofillOffer", "token": "tok-1", "url": "https://example.com/login",
+        "pairing": "pair"
+    });
+    let decoded: Request = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(format!("{decoded:?}"), "Request::GetAutofillOffer { .. }");
+    assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+    let response = json!({
+        "type": "autofillOffer", "enabled": true, "logins": [{
+            "id": "offer-v1:75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42:8b644b03-7a73-4e5e-86da-90365e3165f2",
+            "title": "Account", "username": "alice"
+        }]
+    });
+    let decoded: Response = serde_json::from_value(response.clone()).unwrap();
+    assert_eq!(format!("{decoded:?}"), "Response::AutofillOffer { .. }");
+    assert_eq!(serde_json::to_value(decoded).unwrap(), response);
+}
+
+#[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 35);
+    assert_eq!(set.len(), 36);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
@@ -873,6 +901,13 @@ fn response_cases() -> Vec<(Response, Value)> {
             json!({"type":"paired","secret":"sec"}),
         ),
         (
+            Response::AutofillOffer {
+                enabled: false,
+                logins: vec![],
+            },
+            json!({"type":"autofillOffer","enabled":false,"logins":[]}),
+        ),
+        (
             Response::CredentialList {
                 credentials: vec![summary(vec![]), summary(vec![s("+1")])],
             },
@@ -944,8 +979,9 @@ fn response_cases() -> Vec<(Response, Value)> {
                 attach_allowed: false,
                 enabled: false,
                 remember_social_sign_in: Some(true),
+                offer_autofill_sign_in: Some(true),
             },
-            json!({"type":"passkeyProxyStatus","unlocked":true,"paired":true,"attachAllowed":false,"enabled":false,"rememberSocialSignIn":true}),
+            json!({"type":"passkeyProxyStatus","unlocked":true,"paired":true,"attachAllowed":false,"enabled":false,"rememberSocialSignIn":true,"offerAutofillSignIn":true}),
         ),
         (
             // Locked: the social sign-in preference is withheld, the key is absent.
@@ -955,6 +991,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 attach_allowed: false,
                 enabled: true,
                 remember_social_sign_in: None,
+                offer_autofill_sign_in: None,
             },
             json!({"type":"passkeyProxyStatus","unlocked":false,"paired":true,"attachAllowed":false,"enabled":true}),
         ),
@@ -1144,6 +1181,7 @@ fn passkey_proxy_status_decodes_without_enabled() {
             attach_allowed: true,
             enabled: false,
             remember_social_sign_in: None,
+            offer_autofill_sign_in: None,
         }
     );
 }

@@ -214,6 +214,17 @@ pub(crate) fn fx_build(
     db: mypass_kdbx::Database,
     make_passkeys: impl FnOnce(Arc<ManualScheduler>, Arc<RecordingUi>) -> Arc<dyn PasskeyHandler>,
 ) -> Fx {
+    fx_build_optional(Some(db), make_passkeys)
+}
+
+pub(crate) fn passkey_fx_without_vault() -> Fx {
+    fx_build_optional(None, |sched, ui| PasskeyService::new(sched, ui))
+}
+
+fn fx_build_optional(
+    db: Option<mypass_kdbx::Database>,
+    make_passkeys: impl FnOnce(Arc<ManualScheduler>, Arc<RecordingUi>) -> Arc<dyn PasskeyHandler>,
+) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let settings = SettingsStore::in_memory();
     settings
@@ -257,13 +268,15 @@ pub(crate) fn fx_build(
         passkeys,
         unlocker: unlocker.clone(),
     });
-    session
-        .create_vault_with(
-            &dir.path().join("v.kdbx"),
-            SecretString::from("pw".to_owned()),
-            db,
-        )
-        .unwrap();
+    if let Some(db) = db {
+        session
+            .create_vault_with(
+                &dir.path().join("v.kdbx"),
+                SecretString::from("pw".to_owned()),
+                db,
+            )
+            .unwrap();
+    }
     Fx {
         svc,
         unlocker,
@@ -304,6 +317,11 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             token: t(),
             url: "https://a.example".into(),
             for_popup: false,
+            pairing: p(),
+        },
+        Request::GetAutofillOffer {
+            token: t(),
+            url: "https://a.example".into(),
             pairing: p(),
         },
         Request::GetFavorites {
@@ -516,6 +534,22 @@ pub(crate) fn named(name: &str, pairing: Option<&str>) -> Request {
         .into_iter()
         .find(|r| r.name() == name)
         .unwrap()
+}
+
+pub(crate) fn autofill_offer_request(url: &str, pairing: Option<&str>) -> Request {
+    serde_json::from_value(serde_json::json!({
+        "type": "getAutofillOffer", "token": "tok", "url": url, "pairing": pairing
+    }))
+    .unwrap()
+}
+
+pub(crate) fn autofill_offer_id(f: &Fx, url: &str) -> String {
+    let reply = f.svc.handle(autofill_offer_request(url, Some(&f.secret)));
+    let json = serde_json::to_value(reply).unwrap();
+    assert_eq!(json["type"], "autofillOffer");
+    assert_eq!(json["enabled"], true);
+    assert_eq!(json["logins"].as_array().unwrap().len(), 1);
+    json["logins"][0]["id"].as_str().unwrap().to_owned()
 }
 
 pub(crate) fn error_message(r: &Response) -> &str {

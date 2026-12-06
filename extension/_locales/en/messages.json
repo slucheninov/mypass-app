@@ -457,6 +457,23 @@
   "unknownOrigin": {
     "message": "Unknown origin"
   },
+  "autofillOfferTitle": {
+    "message": "Sign in to $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "autofillOfferSignIn": {
+    "message": "Sign in"
+  },
+  "autofillOfferNever": {
+    "message": "Don’t offer on this site"
+  },
+  "autofillOfferNeverFailed": {
+    "message": "Couldn’t save the exception for this site."
+  },
   "passkeySheetApprovalExpired": {
     "message": "Approval timed out. Try again on the website."
   },
@@ -1229,13 +1246,13 @@
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt exceptions"
+    "message": "Clear sign-in prompt and offer exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt exceptions cleared."
+    "message": "Sign-in prompt and offer exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt exceptions."
+    "message": "Could not clear sign-in prompt and offer exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",

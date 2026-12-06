@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 61 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 63 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG11), the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG11), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), and the autofill offer checks (AF1 to AF8) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -477,7 +477,7 @@ change is done.
   unexpired queued confirmation into the vault that is unlocked next.
   The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
-  also adds the exact host to the never-ask list. More actions can clear sign-in prompt exceptions.
+  also adds the exact host to the never-ask list. More actions clears both sign-in prompt and offer exceptions.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
   summaries carry the mark only when the login's recorded host matches the page host.
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
@@ -491,6 +491,63 @@ change is done.
     in `chrome.storage.local`. Content scripts can read the map, so a compromised renderer on
     any site could read every host's observations (ordinary page scripts cannot), under the same
     threat model as passkey residual risk 6.
+- **Autofill offer.** Settings → Browser owns `offerAutofillSignIn`, enabled by default for new
+  settings and upgrades. The paired bridge's read-only, non-activity `getAutofillOffer` lookup uses
+  the full HTTPS URL and the Rust credential matcher, projects the titles and usernames of Logins
+  with passwords in match order, and qualifies selection handles with the bridge instance and vault
+  session. Only an unlocked, enabled reply can show a card. The worker mirrors explicit booleans from paired, unlocked
+  status and offer replies to `autofillOfferEnabled` and reloads the mirror at startup. A recent
+  disabled value suppresses lookups for up to 60 seconds from the cached check.
+
+  Only the active, visible HTTPS top-frame document can show the card. The content script makes
+  one attempt for an unambiguous supported native login form with a native submit control,
+  an effective POST method and empty writable credential fields. Trusted edits to text-like fields mark the form from
+  `document_start`, including when the edited field is later cleared or replaced. A late SPA form
+  can qualify on the first attempt. A background tab or unfocused window defers the attempt once.
+  The next trusted focus or visibility event while visible retries only while the same route and
+  empty form still qualify. Dismissal, pagehide and changes to an attempted route retire the
+  document's offer. Passkey sheets take priority at the worker and in the page.
+
+  The closed shadow root under `<html>` shares the passkey visibility guard. Sign in and persistent
+  dismissal require a trusted click and 500 ms of stable visibility, with a 1 CSS px tolerance and
+  a 100 ms maximum frame gap. Missing visibility support or no visible panel within 1.5 s retires
+  the offer. Sustained occlusion after the panel becomes visible also retires it after 1.5 s.
+  The card expires after 60 s and does not take focus on entry. The worker keeps offers
+  only in memory, binds them to tab, top frame, document, URL and origin, and consumes each selection
+  once. A missing show acknowledgement retires the record after 1 s. Site exceptions persist in
+  `autofillOfferNeverHosts` as the newest 500 distinct canonical exact hosts, ignoring ports and
+  trailing DNS root dots. The toolbar popup's More menu can clear these exceptions. A failed write
+  leaves a localized message with Close for the current document.
+
+  After a valid click, native fill rechecks the instance, session, setting, Login type, nonempty
+  password and URL match. Only a correlated reply can write to the captured controls. Checks before
+  each write and submission reject edits, replacement controls and routing changes. The offer can
+  click the original enabled native submit control on the current form if its effective action is on
+  the exact HTTPS origin, its method remains POST and its effective target is the current context.
+  An omitted or invalid method defaults to GET, unless the submit control overrides it with POST.
+  A recognized same-form OTP field needs a live code for submission. Ambiguous code fields are
+  left for manual completion. Field icons, inline and toolbar fills retain their
+  own settings and behavior.
+
+  - **Residual risks (owner-accepted).** Before a click, the existing field icon depends on the
+    page's fields and local preferences. The existing page-load lookup uses matches internally for
+    duplicate-save suppression while leaving that icon independent of the result. The offer's host
+    appears only on a match, so a site can passively learn that a matching Login exists. It can observe
+    host geometry, which may reveal details about the list. Summary text appears as CSS generated
+    content in the closed shadow root, so `window.find()` cannot match it. A compromised renderer
+    can read it. The page can remove or cover the card. Occlusion reports lag by about 100 ms plus
+    a frame, and the guard can miss motion between samples and pinch zoom that leaves layout
+    rectangles unchanged. After a fill,
+    the site can read the field values and run handlers. The native form destination check cannot
+    constrain those handlers. The exception list reveals opted-out hosts to the browser profile.
+  - The worker revokes offers after observing a lock, disable, lost pairing or native transport
+    failure. The app does not directly push lock events to the extension, so an already visible card
+    can linger until the next status poll, other native reply or expiry. Native checks refuse new
+    reads from stale offers after lock or vault replacement. A lock after native resolution cannot
+    recall data already resolved. The worker and content script drop replies when they observe a
+    revocation or the form intent has expired. If a reply expires after 60 seconds or fails the
+    page recheck, the bridge may already have recorded entry use and a password sign-in.
+
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,
   the rpId must be a registrable suffix of the origin host through the Public Suffix List, no IP literals, no
   localhost exception, so passkeys never work on `localhost`), the ES256 ceremonies (`perform_create`,
@@ -557,8 +614,8 @@ change is done.
        Movement between sampled frames can escape geometry sampling. Browser pinch zoom
        scales the visual viewport without changing the layout rectangles from `getBoundingClientRect()`.
        The macOS device presence prompt names only the validated rpId.
-       The sheet renders the candidate titles and user names inside the page's renderer process.
-       The closed shadow root keeps them from page scripts, but a compromised renderer can read them.
+       The sheet renders candidate titles and user names as CSS generated content in the closed
+       shadow root, so `window.find()` cannot match them. A compromised renderer can read them.
        The page can also infer the number of candidates from the size of the sheet host.
 - **Signing.** Stage 5 uses the stable team `W645B93PPQ` with an Apple Development certificate,
   explicit app/host identifier-plus-team designated requirements and hardened runtime. The release

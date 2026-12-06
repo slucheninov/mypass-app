@@ -587,6 +587,8 @@
   "Sign in with %@": "Anmelden mit {0}",
   "Sign in with a passkey": "Mit einem Passkey anmelden",
   "Sign in with a password": "Mit einem Passwort anmelden",
+  "Offer to sign in on websites": "Anmeldung auf Websites anbieten",
+  "Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.": "Passende HTTPS-Websites können erkennen, wenn ein Angebot erscheint. Wenn du das Angebot auswählst, füllt MyPass das Anmeldeformular aus und sendet es ab.",
   "Remember social sign-in": "Anmeldemethode merken",
   "MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.": "MyPass merkt sich, ob du dich zuletzt mit einem Passkey, einem Passwort oder über Google, Apple, Microsoft, Facebook, GitHub oder X angemeldet hast.",
   "To save a sign-in method, confirm it on the website or in the extension popup.": "Bestätige die Anmeldung über einen Anbieter wie Google auf der Website oder im Popup der Erweiterung, um sie zu speichern.",

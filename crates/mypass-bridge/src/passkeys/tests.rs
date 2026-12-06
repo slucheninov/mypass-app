@@ -79,6 +79,45 @@ fn status_reports_the_social_sign_in_setting_only_while_unlocked() {
 }
 
 #[test]
+fn status_mirrors_autofill_offer_only_to_paired_unlocked_clients() {
+    let (f, _) = passkey_fx();
+    let status = || {
+        f.svc
+            .handle(named("getPasskeyProxyStatus", Some(&f.secret)))
+    };
+    for enabled in [true, false] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "offerAutofillSignIn": enabled
+        }))
+        .unwrap();
+        f.settings.update(patch).unwrap();
+        let json = serde_json::to_value(status()).unwrap();
+        assert_eq!(json["offerAutofillSignIn"], enabled);
+    }
+    f.session.lock(LockReason::Manual);
+    let json = serde_json::to_value(status()).unwrap();
+    assert_eq!(json["type"], "passkeyProxyStatus");
+    assert_eq!(json["unlocked"], false);
+    assert!(json.get("offerAutofillSignIn").is_none());
+    assert_eq!(
+        f.svc.handle(named("getPasskeyProxyStatus", None)),
+        Response::PairingRequired
+    );
+}
+
+#[test]
+fn status_omits_autofill_offer_without_a_vault() {
+    let f = passkey_fx_without_vault();
+    let status = f
+        .svc
+        .handle(named("getPasskeyProxyStatus", Some(&f.secret)));
+    let json = serde_json::to_value(status).unwrap();
+    assert_eq!(json["type"], "passkeyProxyStatus");
+    assert_eq!(json["unlocked"], false);
+    assert!(json.get("offerAutofillSignIn").is_none());
+}
+
+#[test]
 fn status_reports_enabled_and_attach_allowed_from_lock_state_and_toggle() {
     let (f, svc) = passkey_fx();
     let status = named("getPasskeyProxyStatus", Some(&f.secret));
@@ -97,6 +136,7 @@ fn status_reports_enabled_and_attach_allowed_from_lock_state_and_toggle() {
                 attach_allowed: attach,
                 enabled: on,
                 remember_social_sign_in: unlocked.then_some(true),
+                offer_autofill_sign_in: unlocked.then_some(true),
             },
             "unlocked {unlocked}, enabled {on}"
         );
@@ -113,6 +153,7 @@ fn status_reports_enabled_and_attach_allowed_from_lock_state_and_toggle() {
             attach_allowed: false,
             enabled: true,
             remember_social_sign_in: None,
+            offer_autofill_sign_in: None,
         }
     );
 }
@@ -129,6 +170,7 @@ fn status_is_enabled_when_toggle_never_touched() {
             attach_allowed: true,
             enabled: true,
             remember_social_sign_in: Some(true),
+            offer_autofill_sign_in: Some(true),
         }
     );
 }
@@ -358,6 +400,7 @@ fn status_polling_never_resets_idle_timer_or_unlocks() {
                 attach_allowed: false,
                 enabled: true,
                 remember_social_sign_in: None,
+                offer_autofill_sign_in: None,
             }
         );
         f.sched.advance(Duration::from_secs(30));

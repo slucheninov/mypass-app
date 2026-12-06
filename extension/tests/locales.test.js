@@ -187,3 +187,22 @@ assert.strictEqual(i18n.t('socialSignInRemember'), 'Remember');
 assert.strictEqual(i18n.t('socialSignInDismiss'), 'Dismiss');
 
 console.log(`locales.test.js: ${englishKeys.length} messages x ${LANGUAGES.length} languages OK`);
+
+const { test } = require("node:test");
+
+test('the German catalog uses informal address', () => {
+  const formal = Object.entries(catalogs.de)
+    .filter(([, { message }]) => /\b(?:Sie|Ihnen|Ihr(?:e[rmns]?)?)\b/.test(message))
+    .map(([key]) => key);
+  assert.deepStrictEqual(formal, []);
+});
+
+test('autofill offer strings are available in all four catalogs', () => {
+  for (const locale of ['en', 'uk', 'ru', 'de']) {
+    const catalog = require(`../_locales/${locale}/messages.json`);
+    for (const key of ['autofillOfferTitle', 'autofillOfferSignIn', 'autofillOfferNever', 'autofillOfferNeverFailed']) {
+      assert.ok(catalog[key]?.message, `${locale}: ${key}`);
+    }
+    assert.ok(catalog.autofillOfferTitle.placeholders?.host);
+  }
+});

@@ -494,6 +494,7 @@ export function defaultSettings(): Settings_Serialize {
     generator: { length: 20, lowercase: true, uppercase: true, digits: true, symbols: true },
     passkeyProxyEnabled: true,
     rememberSocialSignIn: true,
+    offerAutofillSignIn: true,
     unlockTouchIdEnabled: false,
     unlockMacPasswordEnabled: false,
     unlockWithDeviceWindow: "eightHours",

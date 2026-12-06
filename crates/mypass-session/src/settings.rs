@@ -225,6 +225,7 @@ pub struct Settings {
     // neither reports clicks nor highlights a button while it is off. A plain comment, like the
     // one above, so the generated bindings carry no doc text.
     pub remember_social_sign_in: bool,
+    pub offer_autofill_sign_in: bool,
     pub unlock_touch_id_enabled: bool,
     pub unlock_mac_password_enabled: bool,
     pub unlock_with_device_window: UnlockWithDeviceWindow,
@@ -282,6 +283,7 @@ impl Default for Settings {
             generator: GeneratorOptionsDto::default(),
             passkey_proxy_enabled: true,
             remember_social_sign_in: true,
+            offer_autofill_sign_in: true,
             unlock_touch_id_enabled: false,
             unlock_mac_password_enabled: false,
             unlock_with_device_window: UnlockWithDeviceWindow::EightHours,
@@ -388,6 +390,8 @@ pub struct SettingsPatch {
     pub passkey_proxy_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remember_social_sign_in: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_autofill_sign_in: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlock_with_device_window: Option<UnlockWithDeviceWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -676,6 +680,7 @@ fn apply_patch(s: &mut Settings, p: SettingsPatch) -> Result<(), SettingsError> 
         show_menu_bar_extra,
         passkey_proxy_enabled,
         remember_social_sign_in,
+        offer_autofill_sign_in,
         unlock_with_device_window,
         require_account_password_window,
         update_check_enabled,
@@ -854,6 +859,42 @@ mod tests {
             serde_json::to_value(UnlockWithDeviceWindow::TwentyFourHours).unwrap(),
             "twentyFourHours"
         );
+    }
+
+    #[test]
+    fn settings_autofill_offer_defaults_on_with_missing_or_malformed_flag() {
+        for json in [
+            r#"{"language":"uk"}"#,
+            r#"{"language":"uk","offerAutofillSignIn":"invalid"}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            fs::write(&path, json).unwrap();
+            let settings = SettingsStore::load(path).get();
+            assert_eq!(settings.language, Language::Uk);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["offerAutofillSignIn"],
+                true
+            );
+        }
+    }
+
+    #[test]
+    fn settings_autofill_offer_persists_both_toggle_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = store_in(dir.path());
+        for enabled in [false, true] {
+            let patch = serde_json::from_value(serde_json::json!({
+                "offerAutofillSignIn": enabled
+            }))
+            .unwrap();
+            store.update(patch).unwrap();
+            let reloaded = SettingsStore::load(path.clone()).get();
+            assert_eq!(
+                serde_json::to_value(reloaded).unwrap()["offerAutofillSignIn"],
+                enabled
+            );
+        }
     }
 
     #[test]
@@ -1113,6 +1154,7 @@ mod tests {
             }),
             passkey_proxy_enabled: Some(false),
             remember_social_sign_in: Some(false),
+            offer_autofill_sign_in: Some(false),
             unlock_with_device_window: Some(UnlockWithDeviceWindow::Never),
             require_account_password_window: Some(RequireAccountPasswordWindow::SevenDays),
             update_check_enabled: Some(false),

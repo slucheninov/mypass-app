@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The wire `type` of every [`Request`] variant, in declaration order.
-pub const REQUEST_TYPES: [&str; 35] = [
+pub const REQUEST_TYPES: [&str; 36] = [
     "getCredentials",
+    "getAutofillOffer",
     "getFavorites",
     "listEntries",
     "searchEntries",
@@ -134,6 +135,12 @@ pub enum Request {
         url: String,
         #[serde(default, skip_serializing_if = "is_false")]
         for_popup: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
+    GetAutofillOffer {
+        token: String,
+        url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -436,6 +443,10 @@ pub enum Response {
     CredentialList {
         credentials: Vec<ExtensionCredentialSummary>,
     },
+    AutofillOffer {
+        enabled: bool,
+        logins: Vec<AutofillOfferLogin>,
+    },
     Address {
         address: Box<ExtensionAddress>,
     },
@@ -497,6 +508,9 @@ pub enum Response {
         /// value it has cached (absent means unknown, not off).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remember_social_sign_in: Option<bool>,
+        /// The app's autofill offer preference, omitted without an unlocked vault.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer_autofill_sign_in: Option<bool>,
     },
     PasskeyProxyEnabled {
         enabled: bool,
@@ -559,6 +573,14 @@ pub enum Response {
     Error {
         message: String,
     },
+}
+
+/// The only entry data exposed by the proactive lookup. The ID is opaque to the extension.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutofillOfferLogin {
+    pub id: String,
+    pub title: String,
+    pub username: String,
 }
 
 /// One credential offered to the extension. It never carries a password, and a person row never
@@ -1015,8 +1037,8 @@ mod unlock_protocol_tests {
     }
 
     #[test]
-    fn request_types_lists_35_names_ending_with_the_social_sign_in_requests() {
-        assert_eq!(REQUEST_TYPES.len(), 35);
+    fn request_types_lists_36_names_ending_with_the_social_sign_in_requests() {
+        assert_eq!(REQUEST_TYPES.len(), 36);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
             "unlockWithDevice",

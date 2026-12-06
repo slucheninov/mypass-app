@@ -159,7 +159,8 @@ function readPairingSecret() {
   });
 }
 
-function sendNativeMessage(message) {
+function sendNativeMessage(message, offerCurrent) {
+  const offerRevision = autofillOfferRevision;
   const requestId = ++socialSignInNativeRequestId;
   const lockRevision = socialSignInLockRevision;
   return new Promise((resolve) => {
@@ -173,6 +174,7 @@ function sendNativeMessage(message) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
+      observeAutofillOfferState(message, response, requestId, offerRevision, offerCurrent);
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
       const vaultState = socialSignInVaultState(message, response);
@@ -190,16 +192,21 @@ function sendNativeMessage(message) {
   });
 }
 
-async function sendNativeMessageWithPairing(message, beforeSend) {
+async function sendNativeMessageWithPairing(message, beforeSend, offerCurrent) {
   const pairingSecret = await readPairingSecret();
   const blocked = beforeSend?.();
-  if (blocked) return blocked;
-  return sendPairedNativeMessage(message, pairingSecret);
+  if (blocked?.then) {
+    const reply = await blocked;
+    if (reply) return reply;
+  }
+  else if (blocked) return blocked;
+  if (offerCurrent?.() === false) return OFFER_UNAVAILABLE;
+  return sendPairedNativeMessage(message, pairingSecret, offerCurrent);
 }
 
-async function sendPairedNativeMessage(message, pairingSecret) {
+async function sendPairedNativeMessage(message, pairingSecret, offerCurrent) {
   const enriched = attachPairingField(message, pairingSecret);
-  const response = await sendNativeMessage(enriched);
+  const response = await sendNativeMessage(enriched, offerCurrent);
   await clearStaleSecretOnPairingRequired(response, pairingSecret);
   await persistPairingResponse(response);
   return response;
@@ -361,15 +368,14 @@ function sendApplyFill(tabId, credentialResponse, requestUrl) {
 // so no version guard is needed. Only used on the sender (content-script) branch — the
 // popup branch has no sender.frameId/documentId and scopes to frameId 0 instead, see
 // sendApplyFill above.
-function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, inlineRequestId) {
-  const message = buildApplyFillMessage(credentialResponse, requestUrl);
-  if (inlineRequestId !== undefined) message.inlineRequestId = inlineRequestId;
+function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, correlation) {
+  const message = { ...buildApplyFillMessage(credentialResponse, requestUrl), ...correlation };
   chrome.tabs.sendMessage(
     tabId,
     message,
     { frameId: sender.frameId, documentId: sender.documentId },
     () => {
-      if (chrome.runtime.lastError) {
+      if (chrome.runtime.lastError && !correlation?.autofillOfferId) {
         // Expected whenever the tab navigated away between request and delivery: the
         // targeted document no longer exists, so Chrome correctly drops the message
         // instead of letting it land in whatever document replaced it.
@@ -570,7 +576,7 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequ
       console.warn("MyPass: applyFill aborted — no documentId on the sender; refusing an unscoped tab-wide delivery");
       return;
     }
-    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId);
+    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId === undefined ? undefined : { inlineRequestId });
     return;
   }
 
@@ -953,6 +959,7 @@ async function fallbackFromPasskeySheet(pending) {
 
 async function showPasskeySheet(record) {
   const { sheet, requestId, kind, rpId, originUrl, preferredEntryId } = record;
+  revokeAutofillOfferInTab(sheet.tabId, sheet.documentId);
   const model = {
     type: "passkeySheetShow", sheetId: sheet.sheetId, requestId, kind, rpId, originUrl, preferredEntryId,
     approvalCutoffMs: record.startedAt + PASSKEY_APPROVAL_WINDOW_MS,
@@ -1659,25 +1666,25 @@ function withSocialSignInProfile(step) {
   return run;
 }
 
-function readSocialSignInStorage(storage, keys) {
+function readProfileStorage(storage, keys) {
   return new Promise((resolve, reject) => {
     if (!storage) { reject(new Error("Storage is unavailable")); return; }
     storage.get(keys, (stored) => {
-      if (chrome.runtime.lastError) reject(new Error("Could not read social sign-in storage"));
+      if (chrome.runtime.lastError) reject(new Error("Could not read profile storage"));
       else resolve(stored || {});
     });
   });
 }
 
 function readSocialSignInProfile(keys) {
-  return readSocialSignInStorage(chrome.storage?.local, keys);
+  return readProfileStorage(chrome.storage?.local, keys);
 }
 
 async function loadSocialSignInPreference() {
   if (socialSignInStoredEnabled !== undefined) return;
   const [stored, session] = await Promise.all([
     readSocialSignInProfile([SOCIAL_SIGN_IN_ENABLED_KEY]),
-    chrome.storage?.session && readSocialSignInStorage(chrome.storage.session, [SOCIAL_SIGN_IN_DISABLE_PENDING_KEY]),
+    chrome.storage?.session && readProfileStorage(chrome.storage.session, [SOCIAL_SIGN_IN_DISABLE_PENDING_KEY]),
   ]);
   const enabled = stored[SOCIAL_SIGN_IN_ENABLED_KEY];
   socialSignInStoredEnabled = typeof enabled === "boolean" ? enabled : null;
@@ -1694,11 +1701,11 @@ function loadSocialSignInSetting() {
   });
 }
 
-function writeSocialSignInProfile(values) {
+function writeLocalProfile(values) {
   return new Promise((resolve, reject) => {
     if (!chrome.storage?.local) { reject(new Error("Local storage is unavailable")); return; }
     chrome.storage.local.set(values, () => {
-      if (chrome.runtime.lastError) reject(new Error("Could not write the social sign-in profile"));
+      if (chrome.runtime.lastError) reject(new Error("Could not write the local profile"));
       else resolve();
     });
   });
@@ -1739,14 +1746,14 @@ function updateUnconfirmedSocialSignIns(step) {
     const profile = { now, records: socialSignIn.pruneUnconfirmed(previous, now), neverAsk };
     const result = step(profile);
     if (profile.neverAsk !== neverAsk || neverAskNeedsCleanup) {
-      await writeSocialSignInProfile({
+      await writeLocalProfile({
         [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records,
         [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: profile.neverAsk,
       });
     } else if (Object.keys(profile.records).length === 0) {
       if (previous !== undefined) await clearUnconfirmedSocialSignIns();
     } else if (JSON.stringify(profile.records) !== JSON.stringify(previous)) {
-      await writeSocialSignInProfile({ [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records });
+      await writeLocalProfile({ [SOCIAL_SIGN_IN_UNCONFIRMED_KEY]: profile.records });
     }
     return result;
   });
@@ -1767,7 +1774,7 @@ async function finishSocialSignInDisable(queue) {
   if (!socialSignInDisableCleanupPending) return;
   if (socialSignInStoredEnabled !== false) {
     const [mirror] = await Promise.allSettled([
-      writeSocialSignInProfile({ [SOCIAL_SIGN_IN_ENABLED_KEY]: false }),
+      writeLocalProfile({ [SOCIAL_SIGN_IN_ENABLED_KEY]: false }),
       writeSocialSignInSession(SOCIAL_SIGN_IN_DISABLE_PENDING_KEY, true),
     ]);
     if (mirror.status === "rejected") throw mirror.reason;
@@ -1796,7 +1803,7 @@ function noteSocialSignInSetting(response, requestId) {
     else if (changed || socialSignInStoredEnabled !== false) socialSignInDisableCleanupPending = true;
     await finishSocialSignInDisable(queue);
     if (value && socialSignInStoredEnabled !== true) {
-      await writeSocialSignInProfile({ [SOCIAL_SIGN_IN_ENABLED_KEY]: true });
+      await writeLocalProfile({ [SOCIAL_SIGN_IN_ENABLED_KEY]: true });
       socialSignInStoredEnabled = true;
     }
   });
@@ -1864,7 +1871,7 @@ async function readSocialSignInQueue() {
     await removeSocialSignInConfirmations();
     return {};
   }
-  const stored = await readSocialSignInStorage(chrome.storage?.session, [SOCIAL_SIGN_IN_CONFIRMATIONS_KEY]);
+  const stored = await readProfileStorage(chrome.storage?.session, [SOCIAL_SIGN_IN_CONFIRMATIONS_KEY]);
   return socialSignIn.prunePending(stored[SOCIAL_SIGN_IN_CONFIRMATIONS_KEY], Date.now());
 }
 
@@ -2143,7 +2150,9 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
 
 async function handleSocialSignInMessage(message, sender, fromPopup) {
   if (message.type === "clearSocialSignInNeverAsk") {
-    await withSocialSignInProfile(() => writeSocialSignInProfile({ [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [] }));
+    await withSocialSignInProfile(() => withAutofillOfferProfile(() => writeLocalProfile({
+      [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: []
+    })));
     return { type: "ok" };
   }
   if (message.type === "getSocialSignIn") {
@@ -2639,7 +2648,309 @@ function wirePromptCleanup() {
 }
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.storage) wirePromptCleanup();
 
+const AUTOFILL_OFFER_ENABLED_KEY = "autofillOfferEnabled";
+const AUTOFILL_OFFER_CHECKED_AT_KEY = "autofillOfferCheckedAt";
+const AUTOFILL_OFFER_NEVER_KEY = "autofillOfferNeverHosts";
+const AUTOFILL_OFFER_TTL_MS = 60_000;
+const autofillOffers = new Map();
+let autofillOfferProfile = Promise.resolve();
+let autofillOfferPreference = { requestId: 0 };
+let autofillOfferRevision = 0;
+let autofillOfferMirrored;
+
+function withAutofillOfferProfile(step) {
+  const operation = autofillOfferProfile.then(step);
+  autofillOfferProfile = operation.catch(() => {});
+  return operation;
+}
+
+function autofillOfferRecentlyDisabled(preference) {
+  const age = Date.now() - preference?.checkedAt;
+  return preference?.enabled === false && age >= 0 && age < AUTOFILL_OFFER_TTL_MS;
+}
+
+async function loadAutofillOfferPreference() {
+  if (autofillOfferMirrored !== undefined) return;
+  const stored = await readProfileStorage(chrome.storage?.local, [
+    AUTOFILL_OFFER_ENABLED_KEY, AUTOFILL_OFFER_CHECKED_AT_KEY
+  ]);
+  const enabled = stored[AUTOFILL_OFFER_ENABLED_KEY];
+  if (typeof enabled !== "boolean") {
+    autofillOfferMirrored = null;
+    return;
+  }
+  let checkedAt = stored[AUTOFILL_OFFER_CHECKED_AT_KEY];
+  if (!enabled && checkedAt === undefined) {
+    // Older profiles only stored the boolean. Give it one bounded cache interval.
+    checkedAt = Date.now();
+    await writeLocalProfile({ [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt }).catch(() => {
+      // Keep the bounded cache interval in memory if this profile cannot be updated.
+    });
+  }
+  autofillOfferMirrored = { enabled, checkedAt: Number.isFinite(checkedAt) ? checkedAt : undefined };
+  if (autofillOfferPreference.requestId === 0) {
+    autofillOfferPreference = { ...autofillOfferMirrored, requestId: 0 };
+  }
+}
+
+function readAutofillOfferHosts() {
+  return readProfileStorage(chrome.storage?.local, [AUTOFILL_OFFER_NEVER_KEY]).then((stored) => {
+    const hosts = stored[AUTOFILL_OFFER_NEVER_KEY];
+    if (hosts === undefined) return [];
+    if (!Array.isArray(hosts)) throw new Error("Invalid autofill offer exceptions");
+    const unique = new Set();
+    for (const host of hosts) {
+      if (typeof host !== "string" || /[\s/@%?#\\]/.test(host)) throw new Error("Invalid exception host");
+      const parsed = new URL(`https://${host}/`);
+      if (parsed.port || (host.includes(":") && !host.endsWith("]"))) throw new Error("Invalid exception port");
+      const canonical = autofillOfferHostname(parsed);
+      unique.delete(canonical);
+      unique.add(canonical);
+    }
+    return [...unique].slice(-500);
+  });
+}
+
+function autofillOfferHostname(url) {
+  return url.hostname.replace(/\.$/, "");
+}
+
+function revokeAutofillOffer(record, dismiss = true) {
+  if (autofillOffers.get(record.tabId) !== record) return;
+  autofillOffers.delete(record.tabId);
+  clearTimeout(record.timer);
+  if (dismiss && record.showSent) {
+    try {
+      void sendPasskeySheetMessage(record, {
+        type: "autofillOfferDismiss", sheetId: record.sheetId
+      }).catch(() => {});
+    } catch (_) {
+      // The recipient may have navigated or closed.
+    }
+  }
+}
+
+function revokeAutofillOfferInTab(tabId, documentId) {
+  const record = autofillOffers.get(tabId);
+  if (record && (documentId === undefined || record.documentId === documentId)) revokeAutofillOffer(record);
+}
+
+function observeAutofillOfferState(message, response, requestId, revision, current) {
+  const status = response.type === "passkeyProxyStatus" && message.type === "getPasskeyProxyStatus";
+  const locked = response.type === "locked" || response.type === "pairingRequired"
+    || (status && (response.unlocked !== true || response.paired !== true))
+    || (message.type === "lockVault" && response.type === "ok");
+  if (locked || nativeConnectionUnavailable(response) || response.message === "MyPass is quitting") {
+    autofillOfferRevision++;
+    for (const record of autofillOffers.values()) revokeAutofillOffer(record);
+    return;
+  }
+  if (revision !== autofillOfferRevision || requestId < autofillOfferPreference.requestId || current?.() === false) return;
+  const enabled = status ? response.offerAutofillSignIn
+    : message.type === "getAutofillOffer" && response.type === "autofillOffer" ? response.enabled : undefined;
+  if (typeof enabled !== "boolean") return;
+  autofillOfferPreference = { enabled, requestId, checkedAt: Date.now() };
+  if (!enabled) {
+    autofillOfferRevision++;
+    for (const record of autofillOffers.values()) revokeAutofillOffer(record);
+  }
+  const needsMirror = () => autofillOfferMirrored?.enabled !== enabled
+    || (!enabled && !autofillOfferRecentlyDisabled(autofillOfferMirrored));
+  void withAutofillOfferProfile(async () => {
+    if (autofillOfferPreference.enabled !== enabled || !needsMirror()) return;
+    const { checkedAt } = autofillOfferPreference;
+    await writeLocalProfile({
+      [AUTOFILL_OFFER_ENABLED_KEY]: enabled, [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt
+    });
+    autofillOfferMirrored = { enabled, checkedAt };
+  }).catch(() => {});
+}
+
+function autofillOfferSender(sender) {
+  if (!isContentScriptSender(sender) || sender.frameId !== 0 || !Number.isInteger(sender.tab.id)
+    || !Number.isInteger(sender.tab.windowId) || typeof sender.documentId !== "string" || !sender.documentId
+    || (sender.documentLifecycle && sender.documentLifecycle !== "active")) return null;
+  try {
+    const url = new URL(sender.url);
+    if (url.protocol !== "https:" || url.origin !== sender.origin) return null;
+    return {
+      tabId: sender.tab.id, windowId: sender.tab.windowId, documentId: sender.documentId,
+      frameId: 0, pageUrl: sender.url, origin: url.origin, hostname: autofillOfferHostname(url)
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function liveAutofillOffer(record) {
+  return autofillOffers.get(record.tabId) === record && Date.now() < record.deadlineMs;
+}
+
+const OFFER_UNAVAILABLE = { type: "autofillOfferUnavailable" };
+const OFFER_NOT_NOW = { type: "autofillOfferNotNow" };
+
+async function autofillOfferPageRefusal(record) {
+  if (!liveAutofillOffer(record)) return OFFER_UNAVAILABLE;
+  const [tabs, frame, window, pending] = await Promise.all([
+    new Promise((resolve) => chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+      resolve(chrome.runtime.lastError ? undefined : tabs);
+    })),
+    chrome.webNavigation?.getFrame?.({ tabId: record.tabId, frameId: 0 }),
+    chrome.windows?.get?.(record.windowId),
+    chrome.webAuthenticationProxy && readProfileStorage(chrome.storage?.session, [PENDING_KEY])
+      .then((stored) => stored[PENDING_KEY])
+  ]);
+  if (!liveAutofillOffer(record) || frame?.url !== record.pageUrl || frame.documentId !== record.documentId
+    || (frame.documentLifecycle && frame.documentLifecycle !== "active")
+    || (pending?.sheet?.documentId === record.documentId && pending.sheet.tabId === record.tabId)) {
+    return OFFER_UNAVAILABLE;
+  }
+  if (window?.focused === false || (window?.focused === true && tabs?.length === 0)) return OFFER_NOT_NOW;
+  if (window?.focused !== true || tabs?.length !== 1) return OFFER_UNAVAILABLE;
+  const [tab] = tabs;
+  if (tab.id !== record.tabId) return OFFER_NOT_NOW;
+  // The frame URL is available through webNavigation even when Chrome withholds tab.url.
+  if (tab.windowId !== record.windowId || (tab.url && tab.url !== record.pageUrl)) return OFFER_UNAVAILABLE;
+}
+
+async function requestAutofillOffer(sender) {
+  const source = autofillOfferSender(sender);
+  if (!source || autofillOffers.has(source.tabId)) return OFFER_UNAVAILABLE;
+  const record = {
+    ...source, sheetId: crypto.randomUUID(), deadlineMs: Date.now() + AUTOFILL_OFFER_TTL_MS
+  };
+  autofillOffers.set(record.tabId, record);
+  record.timer = setTimeout(() => revokeAutofillOffer(record), AUTOFILL_OFFER_TTL_MS);
+  let acknowledged = false;
+  try {
+    const hosts = await withAutofillOfferProfile(async () => {
+      await loadAutofillOfferPreference();
+      return readAutofillOfferHosts();
+    });
+    const canLookUp = () => liveAutofillOffer(record) && !autofillOfferRecentlyDisabled(autofillOfferPreference);
+    if (hosts.includes(record.hostname) || !canLookUp()) return OFFER_UNAVAILABLE;
+    const refusal = await autofillOfferPageRefusal(record);
+    if (refusal) return refusal;
+    if (!canLookUp()) return OFFER_UNAVAILABLE;
+    const response = await sendNativeMessageWithPairing(
+      { type: "getAutofillOffer", url: record.pageUrl },
+      () => canLookUp() ? autofillOfferPageRefusal(record) : OFFER_UNAVAILABLE,
+      canLookUp
+    );
+    if (response === OFFER_NOT_NOW) return response;
+    if (response?.type !== "autofillOffer" || response.enabled !== true || !Array.isArray(response.logins)
+      || !response.logins.length) return OFFER_UNAVAILABLE;
+    const recheck = await autofillOfferPageRefusal(record);
+    if (recheck) return recheck;
+    record.selections = new Map();
+    const rows = [];
+    for (const row of response.logins) {
+      if (typeof row?.id !== "string" || !row.id.startsWith("offer-v1:")
+        || typeof row.title !== "string" || typeof row.username !== "string") return OFFER_UNAVAILABLE;
+      const selectionId = crypto.randomUUID();
+      record.selections.set(selectionId, row.id);
+      rows.push({ selectionId, title: row.title, username: row.username });
+    }
+
+    const ackBy = Date.now() + PASSKEY_SHEET_ACK_MS;
+    let timer;
+    try {
+      const timeout = new Promise((resolve) => { timer = setTimeout(resolve, PASSKEY_SHEET_ACK_MS); });
+      record.showSent = true;
+      const ack = await Promise.race([sendPasskeySheetMessage(record, {
+        type: "autofillOfferShow", sheetId: record.sheetId, pageUrl: record.pageUrl, origin: record.origin,
+        hostname: record.hostname, deadlineMs: record.deadlineMs, rows
+      }), timeout]);
+      acknowledged = Date.now() <= ackBy && liveAutofillOffer(record)
+        && ack?.type === "autofillOfferShown" && ack.sheetId === record.sheetId;
+      record.acknowledged = acknowledged;
+      return acknowledged ? { type: "autofillOfferShown", sheetId: record.sheetId } : OFFER_UNAVAILABLE;
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    if (!acknowledged) revokeAutofillOffer(record);
+  }
+}
+
+async function actOnAutofillOffer(message, sender) {
+  const source = autofillOfferSender(sender);
+  const record = autofillOffers.get(source?.tabId);
+  if (!record || !liveAutofillOffer(record) || record.sheetId !== message.sheetId
+    || record.documentId !== source.documentId || record.pageUrl !== source.pageUrl
+    || record.windowId !== source.windowId || record.origin !== source.origin || !record.showSent) return OFFER_UNAVAILABLE;
+
+  if (message.action === "dismiss" || message.action === "unavailable") {
+    revokeAutofillOffer(record, false);
+    return OFFER_UNAVAILABLE;
+  }
+  const never = message.action === "never";
+  const id = message.action === "signIn" && record.selections.get(message.selectionId);
+  if (!record.acknowledged || record.claimed || (!never && !id)) return OFFER_UNAVAILABLE;
+
+  record.claimed = true;
+  record.selections.clear();
+  let dismiss = true;
+  try {
+    if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
+    if (never) {
+      dismiss = false;
+      return await withAutofillOfferProfile(async () => {
+        if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
+        try {
+          const hosts = await readAutofillOfferHosts();
+          if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
+          await writeLocalProfile({
+            [AUTOFILL_OFFER_NEVER_KEY]: [...hosts.filter((host) => host !== record.hostname), record.hostname].slice(-500)
+          });
+        } catch (_) {
+          return { type: "autofillOfferNeverFailed" };
+        }
+        for (const other of autofillOffers.values()) {
+          if (other !== record && other.hostname === record.hostname) revokeAutofillOffer(other);
+        }
+        return { type: "autofillOfferNeverSaved" };
+      });
+    }
+    const response = await sendNativeMessageWithPairing(
+      { type: "fillCredential", id, url: record.pageUrl },
+      () => autofillOfferPageRefusal(record),
+      () => liveAutofillOffer(record)
+    );
+    if (response?.type !== "credential" || !liveAutofillOffer(record)) return OFFER_UNAVAILABLE;
+    await noteFilledCredential(response, record.pageUrl);
+    if (await autofillOfferPageRefusal(record)) return OFFER_UNAVAILABLE;
+    sendApplyFillToSender(record.tabId, record, response, record.pageUrl, { autofillOfferId: record.sheetId });
+    dismiss = false;
+    return { type: "autofillOfferFillSent" };
+  } finally {
+    revokeAutofillOffer(record, dismiss);
+  }
+}
+
+function wireAutofillOfferCleanup() {
+  function retire({ tabId, frameId }) {
+    if (frameId === 0) revokeAutofillOfferInTab(tabId);
+  }
+  chrome.webNavigation?.onCommitted?.addListener(retire);
+  chrome.webNavigation?.onHistoryStateUpdated?.addListener(retire);
+  chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(retire);
+  chrome.tabs?.onRemoved?.addListener((tabId) => revokeAutofillOfferInTab(tabId));
+  chrome.tabs?.onReplaced?.addListener((_added, removed) => revokeAutofillOfferInTab(removed));
+}
+
 function handleRuntimeMessage(message, sender, sendResponse) {
+  if (message?.type === "autofillOfferRequest" || message?.type === "autofillOfferAction") {
+    const operation = message.type === "autofillOfferRequest"
+      ? requestAutofillOffer(sender) : actOnAutofillOffer(message, sender);
+    operation.then(sendResponse, () => sendResponse(OFFER_UNAVAILABLE));
+    return true;
+  }
+  if (message && (Object.hasOwn(message, "autofillOfferId")
+    || (message.type === "fillCredential" && typeof message.id === "string" && message.id.startsWith("offer-v1:")))) {
+    sendResponse(OFFER_UNAVAILABLE);
+    return false;
+  }
   if (message && (message.type === "getIdentitySuggestions" || message.type === "fillIdentity")) {
     if (!isIdentitySender(message, sender)) {
       sendResponse(addressError("address_unauthorized"));
@@ -2993,6 +3304,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 }
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+wireAutofillOfferCleanup();
+if (chrome.storage?.local) void withAutofillOfferProfile(loadAutofillOfferPreference).catch(() => {});
 
 // MV3 requires proxy listeners to be registered synchronously in the first turn of the
 // event loop — never inside a callback — or Chrome will not deliver events to a worker
