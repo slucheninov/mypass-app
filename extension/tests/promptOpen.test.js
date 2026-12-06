@@ -14,7 +14,7 @@ const behavior = {
   windowsCreateFails: false,
   existingWindows: new Set()
 };
-let tabRemovedListener = null;
+const tabRemovedListeners = [];
 let windowRemovedListener = null;
 let nextWindowId = 100;
 
@@ -68,7 +68,7 @@ global.chrome = {
       if (reply === null) { chrome.runtime.lastError = { message: 'Could not establish connection' }; cb(undefined); chrome.runtime.lastError = null; return; }
       cb(reply);
     },
-    onRemoved: { addListener: (fn) => { tabRemovedListener = fn; } }
+    onRemoved: { addListener: (fn) => { tabRemovedListeners.push(fn); } }
   },
   windows: {
     get: async () => ({ focused: behavior.windowFocused }),
@@ -287,7 +287,7 @@ function dispatch(message, sender) {
   await dispatch({ ...loginRequest, password: 'edge-2' }, contentSender());
   assert.strictEqual(log.popup.length, 1, 'an expired throttle lets a trusted request open again');
   // closing the tab forgets its allowance
-  tabRemovedListener(7);
+  for (const listener of tabRemovedListeners) listener(7);
   await new Promise((r) => setTimeout(r, 20));
   resetLogs();
   await dispatch({ ...loginRequest, password: 'after-close' }, contentSender());
@@ -557,7 +557,7 @@ function dispatch(message, sender) {
   await dispatch(loginRequest, contentSender());
   await dispatch(loginRequest, contentSender({ tab: { id: 9, windowId: 3 }, documentId: 'DOC-9' }));
   assert.strictEqual((await bg.readPrompts()).length, 2);
-  tabRemovedListener(7);
+  for (const listener of tabRemovedListeners) listener(7);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepStrictEqual((await bg.readPrompts()).map((r) => r.tabId), [9], 'closing tab 7 only drops tab 7');
 

@@ -10,12 +10,22 @@ const queriedTabs = [];
 let activeTabQueryResult = [];
 let nextSendMessageLastError = null;
 
+function browserEvent() {
+  const listeners = [];
+  return { addListener: (listener) => listeners.push(listener), fire: (...args) => {
+    for (const listener of listeners) listener(...args);
+  } };
+}
+
 global.chrome = {
   runtime: {
     lastError: null,
     onMessage: { addListener: () => {} }
   },
+  webNavigation: { onCommitted: browserEvent(), onHistoryStateUpdated: browserEvent() },
   tabs: {
+    onRemoved: browserEvent(),
+    onReplaced: browserEvent(),
     query: (opts, cb) => {
       queriedTabs.push(opts);
       cb(activeTabQueryResult);
@@ -232,4 +242,269 @@ test('inline fill correlation stays in the sending document and never goes to na
   assert.deepEqual(queriedTabs, [], 'inline replies never fall back to the active tab');
   const expectedNative = { type: 'fillCredential', id: 'entry-a', url };
   assert.deepEqual(nativeMessages, [expectedNative, expectedNative]);
+});
+
+function offerFixture({ host = 'example.com', stored = {}, nativeOffer } = {}) {
+  const url = `https://${host}/login`;
+  const tab = { id: 101, windowId: 7, url };
+  const page = { url, documentId: 'live-doc', documentLifecycle: 'active' };
+  const sender = { id: 'mypass', origin: new URL(url).origin, frameId: 0, tab, ...page };
+  const native = [];
+  const delivered = [];
+  const previous = chrome.tabs.sendMessage;
+  const qualified = 'offer-v1:bridge:1:private-entry';
+  const state = { focused: true, failRead: false, failWrite: false };
+  chrome.runtime.id = 'mypass';
+  chrome.runtime.getURL = (path) => 'chrome-extension://mypass/' + path;
+  chrome.windows = { get: async () => ({ focused: state.focused }) };
+  const pages = new Map([[tab.id, page]]);
+  chrome.webNavigation.getFrame = async ({ tabId }) => pages.get(tabId);
+  activeTabQueryResult = [tab];
+  chrome.storage = { local: {
+    get(keys, cb) {
+      chrome.runtime.lastError = state.failRead && Array.isArray(keys) ? { message: 'private path' } : null;
+      cb(stored);
+      chrome.runtime.lastError = null;
+    },
+    set(values, cb) {
+      chrome.runtime.lastError = state.failWrite ? { message: 'private path' } : null;
+      if (!state.failWrite) Object.assign(stored, values);
+      if (state.holdWrite && Object.hasOwn(values, 'autofillOfferNeverHosts')) {
+        state.holdWrite(cb);
+      } else {
+        cb();
+      }
+      chrome.runtime.lastError = null;
+    }
+  } };
+  const validOffer = {
+    type: 'autofillOffer', enabled: true,
+    logins: [{ id: qualified, title: '<title>', username: 'alice', password: 'summary-secret' }]
+  };
+  state.status = { type: 'passkeyProxyStatus', paired: true, unlocked: true };
+  state.fill = (reply) => reply({ type: 'credential', username: 'alice', password: 'private', totp: '123456' });
+  chrome.runtime.sendNativeMessage = (_host, message, reply) => {
+    native.push(message);
+    if (message.type === 'getAutofillOffer') {
+      if (nativeOffer) nativeOffer(reply, validOffer);
+      else reply(validOffer);
+    } else if (message.type === 'fillCredential') state.fill(reply);
+    else reply(state.status);
+  };
+  chrome.tabs.sendMessage = (tabId, message, options, callback) => {
+    delivered.push({ tabId, message, options });
+    if (callback) callback();
+    if (message.type !== 'autofillOfferShow') return Promise.resolve();
+    return Promise.resolve(state.ack ? state.ack(message) : { type: 'autofillOfferShown', sheetId: message.sheetId });
+  };
+  function invoke(message, from = sender, handler = handleRuntimeMessage) {
+    return new Promise((resolve) => {
+      if (!handler(message, from, resolve)) resolve(null);
+    });
+  }
+  const shown = (id = tab.id) => delivered.find(({ tabId, message }) =>
+    tabId === id && message.type === 'autofillOfferShow')?.message;
+  function addPage(id, pageUrl) {
+    const other = { ...sender, tab: { ...tab, id, url: pageUrl }, url: pageUrl,
+      origin: new URL(pageUrl).origin, documentId: 'live-doc-' + id };
+    pages.set(id, { url: other.url, documentId: other.documentId });
+    return other;
+  }
+  return {
+    native, delivered, invoke, sender, tab, page, stored, qualified, shown, state, addPage,
+    activate: (from) => { activeTabQueryResult = from ? [from.tab] : []; },
+    request: (from) => invoke({ type: 'autofillOfferRequest', url: 'https://ignored.invalid' }, from),
+    action: (action, from, overrides) => invoke({
+      type: 'autofillOfferAction', sheetId: shown().sheetId, action,
+      selectionId: shown().rows[0].selectionId, ...overrides
+    }, from),
+    restore() {
+      for (const id of pages.keys()) chrome.tabs.onRemoved.fire(id);
+      chrome.tabs.sendMessage = previous;
+    }
+  };
+}
+
+test('offer authorization binds browser sender and the chosen selection before one scoped fill', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  for (const overrides of [{ frameId: 1 }, { id: 'other' }, { documentId: '' }, { documentId: 'old' },
+    { origin: 'https://example.com:444' }, { url: 'https://example.com/old' }]) {
+    await f.request({ ...f.sender, ...overrides });
+  }
+  f.activate(null);
+  await f.request();
+  f.activate(f.sender);
+  f.state.focused = false;
+  await f.request();
+  f.state.focused = true;
+  assert.deepStrictEqual(f.native, []);
+  await f.request();
+  const shown = f.shown();
+  assert.ok(shown);
+  assert.equal(shown.pageUrl, f.sender.url);
+  assert.deepStrictEqual(f.delivered[0].options, { frameId: 0, documentId: 'live-doc' });
+  assert.deepStrictEqual(Object.keys(shown.rows[0]).sort(), ['selectionId', 'title', 'username']);
+  assert.ok(!JSON.stringify(shown).includes(f.qualified));
+  for (const overrides of [{ frameId: 1 }, { tab: { id: 999 } }, { documentId: 'old' },
+    { origin: 'https://example.com:444' }, { url: 'https://example.com/old' }]) {
+    await f.action('signIn', { ...f.sender, ...overrides });
+  }
+  await f.action('signIn', f.sender, { selectionId: 'wrong' });
+  await f.invoke({ type: 'fillCredential', id: f.qualified, url: f.sender.url });
+  await f.invoke({ type: 'fillCredential', id: 'ordinary', url: f.sender.url, autofillOfferId: shown.sheetId });
+  assert.deepStrictEqual(f.native, [{ type: 'getAutofillOffer', url: f.sender.url }]);
+  const replies = await Promise.all([
+    f.action('signIn', f.sender, { url: 'https://ignored.invalid', id: 'ignored', submit: false }),
+    f.action('signIn')
+  ]);
+  assert.equal(JSON.stringify(replies).includes('private'), false);
+  assert.deepStrictEqual(f.native[1], { type: 'fillCredential', url: f.sender.url, id: f.qualified });
+  assert.equal(f.native.length, 2);
+  assert.deepStrictEqual(f.delivered.filter(({ message }) => message.type === 'applyFill'), [{
+    tabId: f.tab.id, options: { frameId: 0, documentId: 'live-doc' },
+    message: { type: 'applyFill', url: f.sender.url, autofillOfferId: shown.sheetId,
+      username: 'alice', password: 'private', totp: '123456' }
+  }]);
+});
+
+test('a late native lookup cannot mount after route, removal, disable, lock or transport failure', async () => {
+  for (const invalidate of [
+    (f) => chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 }),
+    (f) => chrome.webNavigation.onCommitted.fire({ tabId: f.tab.id, frameId: 0, documentId: 'other' }),
+    (f) => chrome.tabs.onReplaced.fire(999, f.tab.id),
+    (f) => chrome.tabs.onRemoved.fire(f.tab.id),
+    async (f) => {
+      f.state.status.offerAutofillSignIn = false;
+      await f.invoke({ type: 'getPasskeyProxyStatus' });
+      assert.equal(f.stored.autofillOfferEnabled, false);
+    },
+    async (f) => {
+      f.state.status.unlocked = false;
+      await f.invoke({ type: 'getPasskeyProxyStatus' });
+    },
+    async (f) => {
+      f.state.status = { type: 'error', code: 'connection_unavailable' };
+      await f.invoke({ type: 'getPasskeyProxyStatus' });
+    }
+  ]) {
+    let finish;
+    const f = offerFixture({ nativeOffer(reply, valid) { finish = () => reply(valid); } });
+    try {
+      await f.invoke({ type: 'getPasskeyProxyStatus' });
+      const requesting = f.request();
+      await new Promise(setImmediate);
+      assert.equal(typeof finish, 'function');
+      await invalidate(f);
+      finish();
+      await requesting;
+      assert.equal(f.shown(), undefined);
+      assert.notEqual(f.stored.autofillOfferEnabled, true);
+      // Reset a recent native off before exercising the next independent trial.
+      f.state.status = { type: 'passkeyProxyStatus', paired: true, unlocked: true, offerAutofillSignIn: true };
+      await f.invoke({ type: 'getPasskeyProxyStatus' });
+    } finally { f.restore(); }
+  }
+});
+
+test('a pending fill loses delivery authority and a restarted worker cannot claim an old card', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  await f.request();
+  const shown = f.shown();
+  delete require.cache[require.resolve('../background.js')];
+  const restarted = require('../background.js').handleRuntimeMessage;
+  await f.invoke({
+    type: 'autofillOfferAction', sheetId: shown.sheetId, action: 'signIn',
+    selectionId: shown.rows[0].selectionId
+  }, f.sender, restarted);
+  assert.equal(f.native.length, 1);
+  let finish;
+  f.state.fill = (reply) => { finish = () => reply({ type: 'credential', password: 'private' }); };
+  const filling = f.action('signIn');
+  await new Promise(setImmediate);
+  chrome.tabs.onRemoved.fire(f.tab.id);
+  finish();
+  await filling;
+  assert.ok(f.delivered.some(({ message }) => message.type === 'autofillOfferDismiss'));
+  assert.ok(!f.delivered.some(({ message }) => message.type === 'applyFill'));
+});
+
+test('offer exceptions are exact canonical hosts and storage failures are sanitized', async () => {
+  const original = Array.from({ length: 500 }, (_, i) => `host${i}.test`);
+  const stored = { autofillOfferNeverHosts: original };
+  const f = offerFixture({ host: 'B\u00fccher.Example.:9443', stored });
+  try {
+    await f.request();
+    assert.equal(f.shown().hostname, 'xn--bcher-kva.example');
+    const result = await f.action('never', f.sender, { hostname: 'ignored.invalid' });
+    assert.equal(result.type, 'autofillOfferNeverSaved');
+    assert.deepStrictEqual(stored.autofillOfferNeverHosts, [...original.slice(1), 'xn--bcher-kva.example']);
+  } finally { f.restore(); }
+  const suppressed = offerFixture({ host: 'xn--bcher-kva.example', stored });
+  try {
+    await suppressed.request();
+    assert.equal(suppressed.native.length, 0);
+  } finally { suppressed.restore(); }
+  const sibling = offerFixture({ host: 'sibling.xn--bcher-kva.example', stored });
+  try {
+    sibling.state.failRead = true;
+    await sibling.request();
+    assert.equal(sibling.native.length, 0);
+    sibling.state.failRead = false;
+    sibling.stored.autofillOfferNeverHosts = { malformed: true };
+    await sibling.request();
+    assert.equal(sibling.native.length, 0);
+    sibling.stored.autofillOfferNeverHosts = original;
+    await sibling.request();
+    sibling.state.failWrite = true;
+    const result = await sibling.action('never');
+    assert.deepStrictEqual(result, { type: 'autofillOfferNeverFailed' });
+    assert.equal(sibling.stored.autofillOfferNeverHosts, original);
+  } finally { sibling.restore(); }
+});
+
+test('a missing acknowledgement retires the record and only native booleans mirror', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  f.state.status.offerAutofillSignIn = 'true';
+  await f.invoke({ type: 'getPasskeyProxyStatus' });
+  assert.equal(f.stored.autofillOfferEnabled, undefined);
+  f.state.ack = () => ({ type: 'autofillOfferShown', sheetId: 'unrelated' });
+  assert.equal((await f.request()).type, 'autofillOfferUnavailable');
+  assert.equal((await f.action('signIn')).type, 'autofillOfferUnavailable');
+  assert.deepEqual(f.delivered.map(({ message }) => message.type), ['autofillOfferShow', 'autofillOfferDismiss']);
+  assert.equal(f.native.filter(({ type }) => type === 'fillCredential').length, 0);
+});
+
+test('overlapping exception writes serialize and retire other offers for the exact saved host', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  const same = f.addPage(102, 'https://example.com/other');
+  const sibling = f.addPage(103, 'https://sibling.example.com/login');
+  for (const source of [f.sender, same, sibling]) {
+    f.activate(source);
+    assert.equal((await f.request(source)).type, 'autofillOfferShown');
+  }
+  let releaseWrite;
+  f.state.holdWrite = (release) => { releaseWrite = release; };
+  const never = (source) => f.invoke({
+    type: 'autofillOfferAction', sheetId: f.shown(source.tab.id).sheetId, action: 'never'
+  }, source);
+  f.activate(f.sender);
+  const first = never(f.sender);
+  await new Promise(setImmediate);
+  assert.equal(typeof releaseWrite, 'function');
+  f.activate(sibling);
+  const second = never(sibling);
+  await new Promise(setImmediate);
+  assert.deepEqual(f.stored.autofillOfferNeverHosts, ['example.com']);
+  assert.ok(!f.delivered.some(({ message }) => message.type === 'autofillOfferDismiss'));
+  delete f.state.holdWrite;
+  releaseWrite();
+  assert.equal((await first).type, 'autofillOfferNeverSaved');
+  assert.equal((await second).type, 'autofillOfferNeverSaved');
+  assert.deepEqual(f.stored.autofillOfferNeverHosts, ['example.com', 'sibling.example.com']);
+  assert.deepEqual(f.delivered.filter(({ message }) => message.type === 'autofillOfferDismiss')
+    .map(({ tabId }) => tabId), [same.tab.id]);
 });
