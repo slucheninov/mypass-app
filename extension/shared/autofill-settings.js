@@ -96,7 +96,8 @@ var mypassAutofillSettings = (function () {
       ? element.prototype.getAttribute.call(node, name) : node.getAttribute(name);
     const baseTarget = doc.querySelector('base[target]')?.getAttribute('target');
     const target = (attr(submit, 'formtarget') ?? attr(form, 'target')) || baseTarget || '';
-    const method = (attr(submit, 'formmethod') ?? attr(form, 'method') ?? '').toLowerCase();
+    const rawMethod = (attr(submit, 'formmethod') ?? attr(form, 'method') ?? '').toLowerCase();
+    const method = rawMethod === 'post' || rawMethod === 'dialog' ? rawMethod : 'get';
     const rawAction = attr(submit, 'formaction') ?? attr(form, 'action');
     let action;
     try {
@@ -109,7 +110,7 @@ var mypassAutofillSettings = (function () {
       target: target.toLowerCase(),
       method,
       allowed: action.protocol === 'https:' && action.origin === new URL(pageUrl).origin
-        && (!target || target.toLowerCase() === '_self') && method !== 'dialog'
+        && (!target || target.toLowerCase() === '_self') && method === 'post'
     };
   }
 

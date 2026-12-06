@@ -500,8 +500,8 @@ change is done.
   disabled value suppresses lookups for up to 60 seconds from the cached check.
 
   Only the active, visible HTTPS top-frame document can show the card. The content script makes
-  one attempt for an unambiguous supported native login form with a native submit control and
-  empty writable credential fields. Trusted edits to text-like fields mark the form from
+  one attempt for an unambiguous supported native login form with a native submit control,
+  an effective POST method and empty writable credential fields. Trusted edits to text-like fields mark the form from
   `document_start`, including when the edited field is later cleared or replaced. A late SPA form
   can qualify on the first attempt. A background tab or unfocused window defers the attempt once.
   The next trusted focus or visibility event while visible retries only while the same route and
@@ -511,7 +511,8 @@ change is done.
   The closed shadow root under `<html>` shares the passkey visibility guard. Sign in and persistent
   dismissal require a trusted click and 500 ms of stable visibility, with a 1 CSS px tolerance and
   a 100 ms maximum frame gap. Missing visibility support or no visible panel within 1.5 s retires
-  the offer. The card expires after 60 s and does not take focus on entry. The worker keeps offers
+  the offer. Sustained occlusion after the panel becomes visible also retires it after 1.5 s.
+  The card expires after 60 s and does not take focus on entry. The worker keeps offers
   only in memory, binds them to tab, top frame, document, URL and origin, and consumes each selection
   once. A missing show acknowledgement retires the record after 1 s. Site exceptions persist in
   `autofillOfferNeverHosts` as the newest 500 distinct canonical exact hosts, ignoring ports and
@@ -522,8 +523,10 @@ change is done.
   password and URL match. Only a correlated reply can write to the captured controls. Checks before
   each write and submission reject edits, replacement controls and routing changes. The offer can
   click the original enabled native submit control on the current form if its effective action is on
-  the exact HTTPS origin and its effective target is the current context. A recognized same-form
-  OTP field needs a live code for submission. Field icons, inline and toolbar fills retain their
+  the exact HTTPS origin, its method remains POST and its effective target is the current context.
+  An omitted or invalid method defaults to GET, unless the submit control overrides it with POST.
+  A recognized same-form OTP field needs a live code for submission. Ambiguous code fields are
+  left for manual completion. Field icons, inline and toolbar fills retain their
   own settings and behavior.
 
   - **Residual risks (owner-accepted).** Before a click, the existing field icon depends on the

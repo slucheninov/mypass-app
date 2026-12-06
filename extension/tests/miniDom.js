@@ -244,6 +244,7 @@ class Document extends Node {
   querySelectorAll(selector) { return this.documentElement ? [this.documentElement, ...this.documentElement.querySelectorAll('*')].filter((node) => node.matches(selector)) : []; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
 }
 
 function walk(root, visit) {

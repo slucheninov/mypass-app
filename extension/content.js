@@ -622,8 +622,11 @@
     const { isNativeSubmitControl, offerSubmitDestination, maybeSubmitFilledLogin } = shared.autofillSettings;
     const { findAutofillOfferFields, isControlOnPage, isRegistrationActionText } = shared.formDetection;
     let attempted = false;
+    let offersEnabled = true;
     let active = null;
     let observer = null;
+    const revealEvents = ['transitionend', 'animationend'];
+    const revealAttributes = ['class', 'style', 'hidden', 'open', 'inert', 'aria-hidden', 'aria-expanded', 'data-state'];
     let cancelSweep = null;
     const sheet = makeSheet(act);
 
@@ -638,7 +641,9 @@
       const label = [submit.textContent, submit.value, submit.getAttribute('aria-label'), submit.getAttribute('title')];
       const formHint = [fields.form.id, typeof fields.form.getAttribute === 'function' && fields.form.getAttribute('name')];
       if ([...label, ...formHint].some(isRegistrationActionText)) return null;
-      return { ...fields, submit, destination: offerSubmitDestination(fields.form, submit, pageUrl) };
+      const destination = offerSubmitDestination(fields.form, submit, pageUrl);
+      if (destination?.method !== 'post') return null;
+      return { ...fields, submit, destination };
     }
 
     function fieldControls({ usernameInput, passwordInput, otpInput }) {
@@ -652,7 +657,7 @@
       const current = findTarget(attempt.pageUrl);
       if (!current) return false;
       const { target } = attempt;
-      return ['form', 'usernameInput', 'passwordInput', 'otpInput', 'submit'].every((key) => target[key] === current[key])
+      return ['form', 'usernameInput', 'passwordInput', 'otpInput', 'ambiguousOtp', 'submit'].every((key) => target[key] === current[key])
         && ['action', 'target', 'method'].every((key) => target.destination?.[key] === current.destination?.[key])
         && fieldControls(target).every((node) => node.value === (written?.get(node) ?? ''));
     }
@@ -666,6 +671,7 @@
     }
 
     function stopObserving() {
+      for (const type of revealEvents) document.removeEventListener(type, onReveal, true);
       observer?.disconnect();
       observer = null;
       cancelSweep?.();
@@ -688,7 +694,7 @@
         const requireVisible = active.phase !== 'looking' && active.phase !== 'waiting';
         if (!stillEligible(active, undefined, requireVisible)) retire();
       }
-      if (attempted || document.hidden || passkeyIsOpen()) return;
+      if (attempted || !offersEnabled || document.hidden || passkeyIsOpen()) return;
       const pageUrl = location.href;
       const target = findTarget(pageUrl);
       if (!target || fieldControls(target).some((node) => node.value !== '')) return;
@@ -697,9 +703,9 @@
       const attempt = { pageUrl, target, deadlineMs: Infinity };
       active = attempt;
       observeAttributes([
-        'id', 'name', 'class', 'style', 'hidden', 'inert', 'aria-hidden', 'aria-label', 'title',
-        'type', 'form', 'disabled', 'readonly', 'autocomplete', 'action', 'formaction',
-        'target', 'formtarget', 'method', 'formmethod', 'value', 'href'
+        ...revealAttributes, 'id', 'name', 'aria-label', 'aria-labelledby', 'title', 'placeholder',
+        'type', 'form', 'disabled', 'readonly', 'autocomplete', 'inputmode', 'maxlength',
+        'action', 'formaction', 'target', 'formtarget', 'method', 'formmethod', 'value', 'href'
       ], (records) => {
         const controls = 'form, input, textarea, button, fieldset, base';
         if (!cancelSweep && records.some(({ target }) => target.matches(controls) || target.querySelector(controls))) {
@@ -732,11 +738,25 @@
       observer.observe(document.documentElement, { subtree: true, attributeFilter });
     }
 
+    function affectsDiscovery(node) {
+      const selector = 'form, input[type="password"]';
+      return node.matches?.(selector) || node.querySelector?.(selector);
+    }
+
+    function onReveal(event) {
+      if (!cancelSweep && event.isTrusted === true && affectsDiscovery(event.target)) scheduleSweep();
+    }
+
     function setOfferPreference(enabled) {
-      if (attempted) return;
-      if (enabled === false) stopObserving();
-      // CSS-only modals can reveal an existing form without adding any nodes.
-      else if (!observer) observeAttributes(['class', 'style', 'hidden'], scheduleSweep);
+      offersEnabled = enabled !== false;
+      if (!offersEnabled) {
+        if (active) retire();
+        else stopObserving();
+      } else if (!attempted && !observer) {
+        // CSS-only modals can reveal an existing form without adding any nodes.
+        observeAttributes(revealAttributes, scheduleSweep);
+        for (const type of revealEvents) document.addEventListener(type, onReveal, true);
+      }
     }
 
     function request(attempt, retry = false) {
@@ -748,16 +768,24 @@
           attempt.phase = 'waiting';
           attempt.deadlineMs = now() + waitMs;
           attempt.waitTimer = setTimeout(() => retire(false), waitMs);
+          retryIfAvailable();
         } else {
           retire(false);
         }
       });
     }
 
+    function retryIfAvailable() {
+      const attempt = active;
+      if (attempt?.phase !== 'waiting' || document.hidden || !document.hasFocus()) return;
+      if (stillEligible(attempt)) request(attempt, true);
+      else retire();
+    }
+
     function onAvailability(event) {
       if (event.isTrusted !== true) return;
-      sweep();
-      if (active?.phase === 'waiting' && !document.hidden && document.hasFocus()) request(active, true);
+      if (active?.phase === 'waiting') retryIfAvailable();
+      else sweep();
     }
 
     async function act(message) {
@@ -804,7 +832,7 @@
           setNativeValue(node, value);
           written.set(node, value);
         }
-        if ((!otpInput || written.has(otpInput)) && stillEligible(attempt, written)) {
+        if (!attempt.target.ambiguousOtp && (!otpInput || written.has(otpInput)) && stillEligible(attempt, written)) {
           maybeSubmitFilledLogin(passwordInput, null, written.has(passwordInput), null, {
             ...attempt.target, pageUrl: attempt.pageUrl
           });
@@ -1790,10 +1818,13 @@
     const syncOfferRoute = (event) => {
       if (event.isTrusted === true) offerPage.routeChanged();
     };
+    const onOfferAvailability = (event) => {
+      if (autofillSettingsReady) offerPage.onAvailability(event);
+    };
     if (offerPage) {
       document.addEventListener('input', offerPage.onInput, true);
-      document.addEventListener('visibilitychange', offerPage.onAvailability, true);
-      window.addEventListener('focus', offerPage.onAvailability);
+      document.addEventListener('visibilitychange', onOfferAvailability, true);
+      window.addEventListener('focus', onOfferAvailability);
       window.addEventListener('pagehide', retireOffer, true);
       window.addEventListener('popstate', syncOfferRoute, true);
       window.addEventListener('hashchange', syncOfferRoute, true);
@@ -2073,8 +2104,8 @@
       if (offerPage) {
         offerPage.dispose();
         document.removeEventListener('input', offerPage.onInput, true);
-        document.removeEventListener('visibilitychange', offerPage.onAvailability, true);
-        window.removeEventListener('focus', offerPage.onAvailability);
+        document.removeEventListener('visibilitychange', onOfferAvailability, true);
+        window.removeEventListener('focus', onOfferAvailability);
         window.removeEventListener('pagehide', retireOffer, true);
         window.removeEventListener('popstate', syncOfferRoute, true);
         window.removeEventListener('hashchange', syncOfferRoute, true);
@@ -2519,9 +2550,12 @@
     function loadPageAutofillSettings() {
       const key = shared.autofillSettings.AUTOFILL_SETTINGS_KEY;
       const offerKey = 'autofillOfferEnabled';
+      let sawOfferChange = false;
       const apply = (value) => {
-        offerPage?.setOfferPreference(value?.[offerKey]);
-        offerPage?.sweep();
+        if (!sawOfferChange) {
+          offerPage?.setOfferPreference(value?.[offerKey]);
+          offerPage?.sweep();
+        }
         pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value?.[key]);
         autofillSettingsReady = true;
         attachIcons();
@@ -2543,6 +2577,7 @@
         chrome.storage.onChanged.addListener((changes, area) => {
           if (area !== 'local') return;
           if (offerPage && changes[offerKey]) {
+            sawOfferChange = true;
             const enabled = changes[offerKey].newValue;
             offerPage.setOfferPreference(enabled);
             if (enabled !== false) offerPage.sweep();
@@ -2668,7 +2703,7 @@
     mutationObserver = observeTotpCandidates(
       state, () => {
         attachIcons();
-        offerPage?.sweep();
+        if (autofillSettingsReady) offerPage?.sweep();
       }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
     );
 

@@ -13,7 +13,7 @@ const model = {
 const fill = { type: 'applyFill', url, autofillOfferId: model.sheetId,
   username: 'alice', password: 'synthetic-password', totp: '123456' };
 const credentialForm = (extra = '', submit = '<button id="submit">Sign in</button>') =>
-  '<form id="login"><input name="username"><input id="pass" type="password" autocomplete="current-password">' +
+  '<form id="login" method="post"><input name="username"><input id="pass" type="password" autocomplete="current-password">' +
   extra + submit + '</form>';
 const otpField = '<input id="otp" type="text" autocomplete="one-time-code">';
 
@@ -108,6 +108,23 @@ test('the first availability refusal retries once on a trusted focus or visible 
   }
 });
 
+test('focus restored before the deferred reply preserves the single retry', async (t) => {
+  let reply;
+  const h = fixture(credentialForm(), () => {}, () => {
+    if (reply) return { type: 'autofillOfferNotNow' };
+    return new Promise((resolve) => { reply = resolve; });
+  });
+  t.after(() => h.page.dispose());
+  h.document.hasFocus = () => false;
+  h.page.sweep();
+  h.document.hasFocus = () => true;
+  h.page.onAvailability({ type: 'focus', isTrusted: true });
+  assert.equal(h.traffic.length, 1);
+  reply({ type: 'autofillOfferNotNow' });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.traffic, Array(2).fill({ type: 'autofillOfferRequest' }));
+});
+
 test('a deferred offer cannot retry on a new route or after its form changes', async () => {
   for (const invalidate of [
     (h) => { h.location.pathname = '/other'; h.page.routeChanged(); h.location.pathname = '/start'; },
@@ -116,9 +133,11 @@ test('a deferred offer cannot retry on a new route or after its form changes', a
     (h) => h.enter(h.el('#pass'), 'typed')
   ]) {
     const h = fixture(credentialForm(), () => {}, () => ({ type: 'autofillOfferNotNow' }));
+    h.document.hasFocus = () => false;
     h.page.sweep();
     await new Promise(setImmediate);
     invalidate(h);
+    h.document.hasFocus = () => true;
     h.page.onAvailability({ type: 'focus', isTrusted: true });
     assert.equal(h.traffic.length, 1);
   }
@@ -198,7 +217,7 @@ test('a class-only reveal runs just the offer sweep and disconnects the discover
   assert.equal(mutations.observers.length, 0);
   h.page.setOfferPreference(undefined);
   const [discovery] = mutations.observers;
-  assert.deepEqual(discovery.options.attributeFilter, ['class', 'style', 'hidden']);
+  assert.ok(discovery.options.attributeFilter.includes('class'));
   mutations.queries.length = 0;
   for (let i = 0; i < 10; i++) mutations.attribute(modal, 'class');
   assert.deepEqual(mutations.queries, []);
@@ -212,10 +231,75 @@ test('a class-only reveal runs just the offer sweep and disconnects the discover
   assert.equal(discovery.options, null);
 });
 
+test('a disabled document keeps its first attempt available after enabling', () => {
+  const h = fixture();
+  h.page.setOfferPreference(false);
+  h.page.sweep();
+  h.page.onAvailability({ type: 'focus', isTrusted: true });
+  assert.deepEqual(h.traffic, []);
+  h.page.setOfferPreference(true);
+  h.page.sweep();
+  h.page.sweep();
+  assert.deepEqual(h.traffic, [{ type: 'autofillOfferRequest' }]);
+});
+
+function cssModal(setup) {
+  let mutations;
+  let opaque = false;
+  const h = fixture('<div id="modal" data-state="closed">' + credentialForm() + '</div>', (doc) => {
+    mutations = observeMutations(doc);
+    const style = doc.defaultView.getComputedStyle;
+    doc.defaultView.getComputedStyle = (node) => node.id === 'modal'
+      ? { ...style(node), opacity: opaque || node.getAttribute('data-state') === 'closed' ? '0' : '1' }
+      : style(node);
+  });
+  const modal = h.el('#modal');
+  h.page.setOfferPreference(true);
+  h.page.sweep();
+  mutations.queries.length = 0;
+  setup(h, mutations, modal, (value) => { opaque = value; });
+}
+
+test('data-state reveals schedule only a coalesced offer sweep', () => {
+  cssModal((h, mutations, modal) => {
+    modal.setAttribute('data-state', 'open');
+    for (let i = 0; i < 10; i++) mutations.attribute(modal, 'data-state');
+    mutations.frame();
+    assert.deepEqual(mutations.queries.filter((selector) => selector !== 'label' && selector !== 'base[target]'),
+      ['input, textarea', 'input, button']);
+    assert.deepEqual(h.traffic, [{ type: 'autofillOfferRequest' }]);
+    assert.equal(mutations.observers[0].options, null);
+  });
+});
+
+for (const eventType of ['transitionend', 'animationend']) {
+  test('a delayed CSS reveal is discovered at ' + eventType, () => {
+    cssModal((h, mutations, modal, setOpaque) => {
+      modal.setAttribute('data-state', 'open');
+      setOpaque(true);
+      mutations.attribute(modal, 'class');
+      mutations.frame();
+      assert.deepEqual(mutations.queries, ['input, textarea']);
+      assert.deepEqual(h.traffic, []);
+      setOpaque(false);
+      mutations.queries.length = 0;
+      modal.dispatchEvent({ type: eventType, isTrusted: false, bubbles: true });
+      mutations.frame();
+      assert.deepEqual(mutations.queries, []);
+      for (let i = 0; i < 10; i++) modal.dispatchEvent({ type: eventType, isTrusted: true, bubbles: true });
+      mutations.frame();
+      assert.deepEqual(mutations.queries.filter((selector) => selector !== 'label' && selector !== 'base[target]'),
+        ['input, textarea', 'input, button']);
+      assert.deepEqual(h.traffic, [{ type: 'autofillOfferRequest' }]);
+      assert.equal(mutations.observers[0].options, null);
+    });
+  });
+}
+
 test('pre-attempt observation cancels its fallback sweep on disable and pagehide', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let mutations;
-  const h = fixture('', (doc) => { mutations = observeMutations(doc, false); });
+  const h = fixture('<div hidden>' + credentialForm() + '</div>', (doc) => { mutations = observeMutations(doc, false); });
   h.page.setOfferPreference(true);
   const [discovery] = mutations.observers;
   for (let i = 0; i < 10; i++) mutations.attribute(h.document.body, 'style');
@@ -241,6 +325,7 @@ test('a deferred attempt disconnects at 60 seconds without another event and can
   let mutations;
   const h = fixture(credentialForm(), (doc) => { mutations = observeMutations(doc); },
     () => ({ type: 'autofillOfferNotNow' }));
+  h.document.hasFocus = () => false;
   h.page.sweep();
   await new Promise(setImmediate);
   const [observer] = mutations.observers;
@@ -321,24 +406,107 @@ test('trusted edits survive clearing and field replacement; prefills rule out a 
 test('only an unambiguous supported native form starts an offer', () => {
   for (const markup of [
     '<input type="password"><button>Go</button>',
-    '<form><input autocomplete="username"><button>Next</button></form>',
-    '<form>' + otpField + '<button>Next</button></form>',
-    '<form><input type="password" autocomplete="new-password"><button>Register</button></form>',
-    '<form><input type="password"><button>Create an account</button></form>',
+    '<form method="post"><input autocomplete="username"><button>Next</button></form>',
+    '<form method="post">' + otpField + '<button>Next</button></form>',
+    '<form method="post"><input type="password" autocomplete="new-password"><button>Register</button></form>',
+    '<form method="post"><input type="password"><button>Create an account</button></form>',
     credentialForm('<input type="password" autocomplete="new-password">'),
     credentialForm('<input type="text" autocomplete="new-password">'),
-    '<form><input type="password" autocomplete="one-time-code"><button>Next</button></form>',
-    credentialForm() + '<form><input type="password"><button>Other</button></form>',
+    '<form method="post"><input type="password" autocomplete="one-time-code"><button>Next</button></form>',
+    credentialForm() + '<form method="post"><input type="password"><button>Other</button></form>',
     credentialForm(otpField + '<input autocomplete="one-time-code">'),
     credentialForm('<input autocomplete="one-time-code" disabled>'),
     credentialForm('', '<button type="button">Script-only</button>'),
-    '<form><input type="password" style="visibility:hidden"><button>Sign in</button></form>'
+    '<form method="post"><input type="password" style="visibility:hidden"><button>Sign in</button></form>'
   ]) {
     const h = fixture(markup);
     h.page.sweep();
     assert.deepEqual(h.traffic, [], markup);
   }
 });
+
+test('the card requires an effective POST method, including submitter overrides', async () => {
+  for (const [formMethod, submitMethod, eligible] of [
+    ['', null, false], ['GET', null, false], ['invalid', null, false], ['dialog', null, false],
+    ['post', 'get', false], ['post', '', false], ['post', 'invalid', false], ['post', 'dialog', false],
+    ['', 'POST', true], ['get', 'post', true], ['PoSt', null, true]
+  ]) {
+    const markup = credentialForm('', '<button id="submit"' +
+      (submitMethod !== null ? ' formmethod="' + submitMethod + '"' : '') + '>Sign in</button>')
+      .replace(' method="post"', formMethod ? ' method="' + formMethod + '"' : '');
+    const h = fixture(markup);
+    h.page.sweep();
+    assert.equal(h.traffic.length, Number(eligible), JSON.stringify([formMethod, submitMethod]));
+  }
+
+  for (const changeDuringFill of [false, true]) {
+    const h = fixture();
+    const changeMethod = () => h.el('#submit').setAttribute('formmethod', 'GET');
+    h.el('#submit').click = () => assert.fail('method changed to GET');
+    h.page.sweep();
+    h.show();
+    await h.act('signIn');
+    if (changeDuringFill) h.el('input[name="username"]').addEventListener('input', changeMethod);
+    else changeMethod();
+    h.message(fill);
+    assert.equal(h.el('#pass').value, '');
+  }
+});
+
+test('the final offer submit helper independently requires POST', () => {
+  const { maybeSubmitFilledLogin } = require('../shared/autofill-settings.js');
+  const h = fixture();
+  const submit = h.el('#submit');
+  const pass = h.el('#pass');
+  const target = { form: pass.form, submit, pageUrl: url };
+  let clicks = 0;
+  submit.click = () => { clicks++; };
+  assert.equal(maybeSubmitFilledLogin(pass, null, true, null, target), true);
+  submit.setAttribute('formmethod', 'get');
+  assert.equal(maybeSubmitFilledLogin(pass, null, true, null, target), false);
+  assert.equal(clicks, 1);
+});
+
+test('replacement-password hints exclude reset forms in all supported languages', () => {
+  for (const hint of ['New password', 'Neues Passwort', '\u{41d}\u{43e}\u{432}\u{438}\u{439} \u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}',
+    '\u{41d}\u{43e}\u{432}\u{44b}\u{439} \u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}']) {
+    for (const password of [
+      '<label>HINT<input type="password"></label>',
+      '<input type="password" placeholder="HINT">',
+      '<input type="password" title="HINT">',
+      '<input type="password" aria-label="HINT">'
+    ]) {
+      const h = fixture('<form method="post">' + password.replace('HINT', hint) + '<button>Save password</button></form>');
+      h.page.sweep();
+      assert.deepEqual(h.traffic, [], hint);
+    }
+  }
+  for (const label of ['Password', 'Current password']) {
+    const h = fixture('<form method="post"><label>' + label + '<input type="password"></label><button>Sign in</button></form>');
+    h.page.sweep();
+    assert.equal(h.traffic.length, 1, label);
+  }
+});
+
+for (const [description, extra, expectedCode, expectSubmit] of [
+  ['a verification label supplies OTP evidence', '<label>Verification code<input id="code"></label>', fill.totp, true],
+  ['unmarked OTP names still work', '<input id="code" name="verification_code">', fill.totp, true],
+  ['payment autocomplete takes precedence over OTP names', '<input id="code" name="security_code" autocomplete="section-pay cc-csc">', '', true],
+  ['ambiguous security codes require manual completion', '<label>Security code<input id="code"></label>', '', false],
+  ['explicit OTP autocomplete resolves an ambiguous label', '<label>Security code<input id="code" autocomplete="one-time-code"></label>', fill.totp, true],
+]) {
+  test(description, async () => {
+    const h = fixture(credentialForm(extra));
+    let submitted = false;
+    h.el('#submit').click = () => { submitted = true; };
+    h.page.sweep();
+    assert.equal(h.show().type, 'autofillOfferShown');
+    await h.act('signIn');
+    h.message(fill);
+    assert.equal(h.el('#code').value, expectedCode);
+    assert.equal(submitted, expectSubmit);
+  });
+}
 
 test('approved fill stays on the exact form and submits once even when ordinary autoSubmit is off', async () => {
   const h = fixture('<form><input id="decoy" autocomplete="username"><input id="decoy-otp" autocomplete="one-time-code"></form>'
