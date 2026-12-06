@@ -214,6 +214,17 @@ pub(crate) fn fx_build(
     db: mypass_kdbx::Database,
     make_passkeys: impl FnOnce(Arc<ManualScheduler>, Arc<RecordingUi>) -> Arc<dyn PasskeyHandler>,
 ) -> Fx {
+    fx_build_optional(Some(db), make_passkeys)
+}
+
+pub(crate) fn passkey_fx_without_vault() -> Fx {
+    fx_build_optional(None, |sched, ui| PasskeyService::new(sched, ui))
+}
+
+fn fx_build_optional(
+    db: Option<mypass_kdbx::Database>,
+    make_passkeys: impl FnOnce(Arc<ManualScheduler>, Arc<RecordingUi>) -> Arc<dyn PasskeyHandler>,
+) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let settings = SettingsStore::in_memory();
     settings
@@ -257,13 +268,15 @@ pub(crate) fn fx_build(
         passkeys,
         unlocker: unlocker.clone(),
     });
-    session
-        .create_vault_with(
-            &dir.path().join("v.kdbx"),
-            SecretString::from("pw".to_owned()),
-            db,
-        )
-        .unwrap();
+    if let Some(db) = db {
+        session
+            .create_vault_with(
+                &dir.path().join("v.kdbx"),
+                SecretString::from("pw".to_owned()),
+                db,
+            )
+            .unwrap();
+    }
     Fx {
         svc,
         unlocker,

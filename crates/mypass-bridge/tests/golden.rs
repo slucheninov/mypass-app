@@ -944,8 +944,9 @@ fn response_cases() -> Vec<(Response, Value)> {
                 attach_allowed: false,
                 enabled: false,
                 remember_social_sign_in: Some(true),
+                offer_autofill_sign_in: Some(true),
             },
-            json!({"type":"passkeyProxyStatus","unlocked":true,"paired":true,"attachAllowed":false,"enabled":false,"rememberSocialSignIn":true}),
+            json!({"type":"passkeyProxyStatus","unlocked":true,"paired":true,"attachAllowed":false,"enabled":false,"rememberSocialSignIn":true,"offerAutofillSignIn":true}),
         ),
         (
             // Locked: the social sign-in preference is withheld, the key is absent.
@@ -955,6 +956,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 attach_allowed: false,
                 enabled: true,
                 remember_social_sign_in: None,
+                offer_autofill_sign_in: None,
             },
             json!({"type":"passkeyProxyStatus","unlocked":false,"paired":true,"attachAllowed":false,"enabled":true}),
         ),
@@ -1144,6 +1146,7 @@ fn passkey_proxy_status_decodes_without_enabled() {
             attach_allowed: true,
             enabled: false,
             remember_social_sign_in: None,
+            offer_autofill_sign_in: None,
         }
     );
 }

@@ -49,6 +49,21 @@ const panel = () => screen.getByRole("tabpanel");
 const SIGN_IN_CONFIRMATION = "To remember a sign-in with a provider such as Google, confirm it on the website or in the extension popup.";
 
 describe("Browser pane", () => {
+  it("persists both values of the autofill offer preference", async () => {
+    const { fake } = await open();
+    const user = userEvent.setup();
+    const toggle = await screen.findByRole("switch", { name: "Offer to sign in on websites" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    expect(calls(fake, "settingsUpdate").map((call) => call.args.patch)).toEqual([
+      { offerAutofillSignIn: false },
+      { offerAutofillSignIn: true },
+    ]);
+  });
+
   it("browser_pane_windows_rows_and_remove_integration_button_only_on_windows", async () => {
     const { platform } = await import("../../lib/platform.svelte");
     await open({ endpointStore: "dpapi", registrations: [

@@ -603,6 +603,7 @@ mod tests {
                 attach_allowed: true,
                 enabled: true,
                 remember_social_sign_in: Some(true),
+                offer_autofill_sign_in: Some(true),
             },
             Response::PasskeyProxyEnabled { enabled: true },
             Response::PasskeyCreatePending {

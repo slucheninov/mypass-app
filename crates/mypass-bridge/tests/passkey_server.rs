@@ -508,7 +508,7 @@ fn full_create_then_get_ceremony_over_tcp() {
         status,
         json!({"type": "passkeyProxyStatus", "unlocked": true, "paired": true,
                "attachAllowed": true, "enabled": true,
-               "rememberSocialSignIn": true})
+               "rememberSocialSignIn": true, "offerAutofillSignIn": true})
     );
 
     // Create, phase one: no candidate on this site, nothing written.

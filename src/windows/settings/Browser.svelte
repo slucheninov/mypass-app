@@ -35,6 +35,10 @@
     settingError = await applyPatch({ rememberSocialSignIn });
   }
 
+  async function setOfferAutofillSignIn(offerAutofillSignIn: boolean) {
+    settingError = await applyPatch({ offerAutofillSignIn });
+  }
+
   // The machine-readable reason the bridge is down (other than the pairing list), as a message.
   const startFailureLine = $derived.by(() => {
     switch (status?.startFailure) {
@@ -170,6 +174,16 @@
     {#snippet hint()}
       {t("MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.")}
       {t("To save a sign-in method, confirm it on the website or in the extension popup.")}
+    {/snippet}
+  </Row>
+  <Row label={t("Offer to sign in on websites")}>
+    <Toggle
+      checked={settings.value.offerAutofillSignIn}
+      label={t("Offer to sign in on websites")}
+      onchange={(v) => void setOfferAutofillSignIn(v)}
+    />
+    {#snippet hint()}
+      {t("Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.")}
     {/snippet}
   </Row>
   <FormError message={settingError} />

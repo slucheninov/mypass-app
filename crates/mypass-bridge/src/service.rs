@@ -847,6 +847,7 @@ mod tests {
                 attach_allowed: false,
                 enabled: true,
                 remember_social_sign_in: None,
+                offer_autofill_sign_in: None,
             }
         );
     }

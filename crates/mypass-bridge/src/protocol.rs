@@ -497,6 +497,9 @@ pub enum Response {
         /// value it has cached (absent means unknown, not off).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remember_social_sign_in: Option<bool>,
+        /// The app's autofill offer preference, omitted without an unlocked vault.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer_autofill_sign_in: Option<bool>,
     },
     PasskeyProxyEnabled {
         enabled: bool,
