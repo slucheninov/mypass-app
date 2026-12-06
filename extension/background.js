@@ -2683,7 +2683,9 @@ async function loadAutofillOfferPreference() {
   if (!enabled && checkedAt === undefined) {
     // Older profiles only stored the boolean. Give it one bounded cache interval.
     checkedAt = Date.now();
-    await writeLocalProfile({ [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt });
+    await writeLocalProfile({ [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt }).catch(() => {
+      // Keep the bounded cache interval in memory if this profile cannot be updated.
+    });
   }
   autofillOfferMirrored = { enabled, checkedAt: Number.isFinite(checkedAt) ? checkedAt : undefined };
   if (autofillOfferPreference.requestId === 0) {

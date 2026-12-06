@@ -417,6 +417,22 @@ test('a restarted worker uses the disabled mirror until the native setting can b
   assert.deepStrictEqual(f.native, [{ type: 'getAutofillOffer', url: f.sender.url }]);
 });
 
+test('a failed legacy preference backfill still gives the disabled mirror one cache interval', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = offerFixture({ stored: { autofillOfferEnabled: false } });
+  t.after(f.restore);
+  f.state.failWrite = true;
+  delete require.cache[require.resolve('../background.js')];
+  const { handleRuntimeMessage: handler } = require('../background.js');
+  const request = () => f.invoke({ type: 'autofillOfferRequest' }, f.sender, handler);
+  assert.equal((await request()).type, 'autofillOfferUnavailable');
+  assert.equal(f.stored.autofillOfferCheckedAt, undefined);
+  assert.deepStrictEqual(f.native, []);
+  t.mock.timers.tick(60_000);
+  assert.equal((await request()).type, 'autofillOfferShown');
+  assert.deepStrictEqual(f.native, [{ type: 'getAutofillOffer', url: f.sender.url }]);
+});
+
 test('a late native lookup cannot mount after route, removal, disable, lock or transport failure', async () => {
   for (const invalidate of [
     (f) => chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 }),
