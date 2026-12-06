@@ -1173,6 +1173,12 @@
       }
     }
   },
+  "socialSignInLastTimePasskey": {
+    "message": "В прошлый раз вы входили с ключом доступа"
+  },
+  "socialSignInLastTimePassword": {
+    "message": "В прошлый раз вы входили с паролем"
+  },
   "socialSignInLastTime": {
     "message": "В прошлый раз вы входили через $PROVIDER$",
     "placeholders": {

@@ -2393,7 +2393,9 @@
         now: () => Date.now(),
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         requestAnimationFrame: (fn) => requestAnimationFrame(fn),
+        cancelAnimationFrame: (id) => cancelAnimationFrame(id),
         ResizeObserver: typeof ResizeObserver === 'function' ? ResizeObserver : null,
+        MutationObserver: typeof MutationObserver === 'function' ? MutationObserver : null,
         contextAlive: () => isExtensionContextAlive(),
       });
     }

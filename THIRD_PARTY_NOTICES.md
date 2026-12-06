@@ -136,6 +136,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
 | `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT |
+| `chrono` | 0.4.45 | MIT OR Apache-2.0 |
 | `cipher` | 0.5.2 | MIT OR Apache-2.0 |
 | `clipboard-win` | 5.4.3 | BSL-1.0 |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT |
@@ -627,7 +628,6 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `cc` | 1.11.1 | MIT OR Apache-2.0 |
 | `cfg-expr` | 0.15.8 | MIT OR Apache-2.0 |
 | `cfg_aliases` | 0.2.2 | MIT |
-| `chrono` | 0.4.45 | MIT OR Apache-2.0 |
 | `ciborium` | 0.2.2 | Apache-2.0 |
 | `ciborium-io` | 0.2.2 | Apache-2.0 |
 | `ciborium-ll` | 0.2.2 | Apache-2.0 |

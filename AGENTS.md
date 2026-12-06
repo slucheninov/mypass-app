@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG10), the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG11), the form fill fixes (FX1 to FX6), and the duplicate login checks (D1 to D2) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -199,7 +199,12 @@ change is done.
   AES-KDF rounds. Argon2 lane limits are those of the local format. During an explicit iCloud
   open or unlock, the selected main file establishes the budget for conflict versions. After a
   backup restore, readback uses the validated backup's cost as its baseline.
-- **Merge.** Two-way merge keyed by UUID.
+- **Merge.** Two-way merge keyed by UUID. Recording sign-in use leaves the entry's `modified`
+  timestamp intact. Merge selects the sign-in fields together by the latest use or editor revision
+  independently of entry content. An explicit editor change or clear takes priority over use
+  at the same timestamp.
+  Last-write-wins lets an editor change or clear inherit a future sign-in timestamp from a
+  device with a skewed clock so it can supersede the recorded state.
 - **Domain matching.** Always through the Public Suffix List; never suffix heuristics. Credentials
   are offered only on `https` pages: a target whose parsed scheme is not `https` never matches (no
   localhost or IP exception), an `http://` entry is treated as `https://`, and a scheme-less target is
@@ -427,12 +432,19 @@ change is done.
     browser profile. That profile can access vault data after the owner unlocks and can try
     passwords at the bridge's throttled rate.
 - **Social sign-in.** `mypass_session::sign_in` stores the method on a login as the custom fields
-  `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github, x), `MyPass.SignIn.lastUsed`
-  (RFC 3339) and `MyPass.SignIn.host` (the page host, when recorded). It reads `twitter` as an alias
+  `MyPass.SignIn.provider` (google, facebook, apple, microsoft, github, x, passkey, password),
+  `MyPass.SignIn.lastUsed`
+  (RFC 3339), `MyPass.SignIn.host` (the page host, when recorded) and `MyPass.SignIn.edited`
+  (the revision of an explicit change or clear in the editor). It reads `twitter` as an alias
   of `x`. The bridge requests `recordSocialSignIn` and `getSocialSignIn` (`handlers/social.rs`)
   are paired and refused while locked; https only and PSL-matched like credentials. The bridge
-  requires explicit confirmation to set or change the recorded method or create a root Login titled with the
-  registrable domain. Click and frame records can refresh the existing method for the same provider
+  requires explicit confirmation to set or change a social method or create a root Login titled with the
+  registrable domain. With remembering on, a successful passkey get approval records `passkey`
+  on the owning entry for the validated origin host. When the bridge returns an HTTPS credential
+  response containing a password, it records `password` on the selected Login for the page host.
+  Recording happens before the extension attempts to fill the page. Direct credential use records
+  a fresh millisecond timestamp. The lookup prefers the exact-host record
+  with the latest sign-in timestamp. Click and frame records can refresh the existing method for the same provider
   on the exact host at most once a day. A `source: frame` record follows a trusted pointer over a
   provider's own button frame, e.g. `accounts.google.com`, within 1.5 s before the page lost focus
   to it. With `rememberSocialSignIn` off both answer
@@ -449,10 +461,14 @@ change is done.
   list (at most 500 hosts). A click on the provider already confirmed for the exact host drops a
   pending observation for another provider. Turning the setting off clears the observations.
   An enabled, unlocked lookup drops an observation that already matches the confirmed provider
-  on the exact host and returns any remaining observation for that host as `unconfirmed`.
+  on the exact host or predates the winning passkey or password use on that host. It returns any
+  remaining observation for that host as `unconfirmed`.
   The extension draws a dashed ring for that observation, with trusted-click controls to confirm
-  or dismiss it. A confirmed method gets a solid ring. Both rings use a closed shadow root under
+  or dismiss it. A confirmed social method or passkey gets a solid ring if its button is found.
+  Password fills have no page ring. Both rings use a closed shadow root under
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
+  The confirmed label tries above, below, then the top-right border before hiding when none
+  fits, and pages with more than 256 interactive controls show only the ring.
   Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
   after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
   The bridge exposes no vault identity, and the worker sees lock state only through bridge replies.

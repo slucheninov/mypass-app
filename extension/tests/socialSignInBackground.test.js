@@ -78,6 +78,25 @@ const observation = (provider) => {
   return { provider, firstSeen: now, lastSeen: now };
 };
 
+for (const provider of ["passkey", "password"]) {
+  test(`a newer ${provider} use drops only older observations on its recorded host`, async () => {
+    const sibling = "accounts.shop.example";
+    const current = observation("google");
+    const newerUse = new Date(current.lastSeen + 1).toISOString();
+    local[unconfirmedKey] = { [shop]: current, [sibling]: current };
+    replies = [{ ...confirmed(provider), lastUsed: newerUse }];
+    assert.deepEqual(await lookup(), confirmed(provider));
+    assert.deepEqual(local[unconfirmedKey], { [sibling]: current });
+
+    for (const [host, when] of [[sibling, newerUse], [shop, new Date(current.lastSeen).toISOString()]]) {
+      local[unconfirmedKey][shop] = current;
+      replies = [{ ...confirmed(provider, host), lastUsed: when }];
+      assert.deepEqual((await lookup()).unconfirmed, { ...current, host: shop });
+      assert.deepEqual(local[unconfirmedKey][shop], current);
+    }
+  });
+}
+
 test("an exact-host confirmed provider click refreshes the vault and drops a different pending provider", async () => {
   local[unconfirmedKey] = { [shop]: observation("apple"), "accounts.shop.example": observation("google") };
   replies = [confirmed("google"), confirmed("google")];

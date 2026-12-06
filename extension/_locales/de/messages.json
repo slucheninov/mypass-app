@@ -1173,6 +1173,12 @@
       }
     }
   },
+  "socialSignInLastTimePasskey": {
+    "message": "Letztes Mal haben Sie sich mit einem Passkey angemeldet"
+  },
+  "socialSignInLastTimePassword": {
+    "message": "Letztes Mal haben Sie sich mit einem Passwort angemeldet"
+  },
   "socialSignInLastTime": {
     "message": "Zuletzt haben Sie sich mit $PROVIDER$ angemeldet",
     "placeholders": {

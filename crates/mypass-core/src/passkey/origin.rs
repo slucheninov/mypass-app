@@ -57,6 +57,7 @@ use url::{Host, Url};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ValidatedOrigin {
     origin: String,
+    host: String,
     rp_id: String,
 }
 
@@ -65,6 +66,12 @@ impl ValidatedOrigin {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.origin
+    }
+
+    /// The exact canonical host of the validated origin.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// The canonical (lowercase ACE) rpId that was authorised for this origin.
@@ -161,6 +168,7 @@ pub(crate) fn validate_origin_in(
     }
     Ok(ValidatedOrigin {
         origin: origin_url.to_owned(),
+        host,
         rp_id: rp,
     })
 }

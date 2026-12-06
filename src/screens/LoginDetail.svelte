@@ -11,7 +11,7 @@
   import FieldRow from "../lib/ui/FieldRow.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import ProviderMark from "../lib/ui/ProviderMark.svelte";
-  import { PROVIDER_NAME } from "../lib/sign-in";
+  import { signInMethodName } from "../lib/sign-in";
   import { webLinks } from "../lib/ui/web-links";
   import { webUrl } from "../lib/web-url";
   import CopyFieldValue from "./CopyFieldValue.svelte";
@@ -78,7 +78,7 @@
   <div role="group" aria-label={t("Sign-in method")} data-testid="sign-in-method">
     <FieldRow label={t("Sign-in method")}>
       <span class="added"
-        ><ProviderMark provider={signIn.provider} />{PROVIDER_NAME[signIn.provider]}{#if signIn.lastUsed != null}<span class="muted"
+        ><ProviderMark provider={signIn.provider} />{signInMethodName(signIn.provider)}{#if signIn.lastUsed != null}<span class="muted"
             >{t("Last used %@", [formatDate(signIn.lastUsed)])}</span
           >{/if}</span
       >

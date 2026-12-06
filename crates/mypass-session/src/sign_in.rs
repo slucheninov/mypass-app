@@ -1,31 +1,35 @@
-//! The social sign-in method remembered on a login entry: which "Sign in with ..." button the
-//! user clicked on the site last time, recorded by the browser extension and shown (and edited) in
-//! the app.
+//! The last sign-in method remembered on a login entry, from a social provider confirmation,
+//! a passkey approval or a password fill. The app can show and edit it.
 //!
-//! Three unprotected custom fields hold it:
-//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`, `x`;
+//! Unprotected custom fields hold it:
+//! - `MyPass.SignIn.provider`: one of `google`, `facebook`, `apple`, `microsoft`, `github`, `x`,
+//!   `passkey`, `password`;
 //!   `twitter` is accepted as a legacy spelling of `x`;
-//! - `MyPass.SignIn.lastUsed`: when the extension last saw the click, RFC 3339 UTC
-//!   (`YYYY-MM-DDTHH:MM:SSZ`), absent when the user picked the method in the editor;
-//! - `MyPass.SignIn.host`: the lowercase host of the page the click happened on, absent when the
+//! - `MyPass.SignIn.lastUsed`: when the method was last used, RFC 3339 UTC, absent when the
+//!   user picked the method in the editor;
+//! - `MyPass.SignIn.host`: the lowercase host of the page where the method was used, absent when the
 //!   user picked the method in the editor. The extension draws its ring only on exactly this
 //!   host, so a sibling site under the same registrable domain never learns the method.
+//! - `MyPass.SignIn.edited`: the editor's revision, including when it cleared the method.
 //!
 //! All keys are reserved (they have their own UI, never a custom-field row). A provider value
 //! this build does not know reads as no sign-in method, and the editor leaves such a value alone
 //! unless the user picks a method.
 
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use mypass_core::entry_ext::sign_in_time;
 use mypass_kdbx::{Entry, Timestamp};
 use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The custom field holding the provider.
-pub const SIGN_IN_PROVIDER: &str = "MyPass.SignIn.provider";
-/// The custom field holding the last use, RFC 3339 UTC.
-pub const SIGN_IN_LAST_USED: &str = "MyPass.SignIn.lastUsed";
-/// The custom field holding the host the click was recorded on.
-pub const SIGN_IN_HOST: &str = "MyPass.SignIn.host";
+pub use mypass_core::entry_ext::{
+    SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+};
 
-/// A social sign-in provider MyPass recognises.
+/// Minimum time between refreshes of an unchanged sign-in method and host.
+const REFRESH_AFTER_SECS: i64 = 24 * 60 * 60;
+
+/// A sign-in method MyPass recognises.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum SignInProvider {
@@ -35,16 +39,20 @@ pub enum SignInProvider {
     Microsoft,
     Github,
     X,
+    Passkey,
+    Password,
 }
 
 impl SignInProvider {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Google,
         Self::Facebook,
         Self::Apple,
         Self::Microsoft,
         Self::Github,
         Self::X,
+        Self::Passkey,
+        Self::Password,
     ];
 
     /// The stored and wire spelling.
@@ -57,7 +65,18 @@ impl SignInProvider {
             Self::Microsoft => "microsoft",
             Self::Github => "github",
             Self::X => "x",
+            Self::Passkey => "passkey",
+            Self::Password => "password",
         }
+    }
+
+    /// Whether this method can be reported by the social button flows.
+    #[must_use]
+    pub fn is_social(self) -> bool {
+        matches!(
+            self,
+            Self::Google | Self::Facebook | Self::Apple | Self::Microsoft | Self::Github | Self::X
+        )
     }
 
     /// Parses canonical stored spellings and the legacy `twitter` alias exactly as written.
@@ -75,8 +94,16 @@ impl SignInProvider {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SignIn {
     pub provider: SignInProvider,
-    /// `None` when the field is missing or not a strict RFC 3339 UTC time.
+    /// The use time in whole seconds, or `None` when missing or invalid.
     pub last_used: Option<Timestamp>,
+}
+
+impl SignIn {
+    #[must_use]
+    pub fn refresh_due(&self, now: Timestamp) -> bool {
+        self.last_used
+            .is_none_or(|when| now.0.saturating_sub(when.0) >= REFRESH_AFTER_SECS)
+    }
 }
 
 /// The entry's sign-in method, `None` when it has none (or an unknown provider value).
@@ -85,10 +112,28 @@ pub fn sign_in_of(entry: &Entry) -> Option<SignIn> {
     let provider = SignInProvider::parse(entry.field(SIGN_IN_PROVIDER)?)?;
     Some(SignIn {
         provider,
-        last_used: entry
-            .field(SIGN_IN_LAST_USED)
-            .and_then(Timestamp::parse_iso8601),
+        last_used: sign_in_time(entry, SIGN_IN_LAST_USED).map(|when| Timestamp(when.timestamp())),
     })
+}
+
+/// The use time for the browser, preserving subsecond precision.
+pub fn sign_in_last_used_iso(entry: &Entry) -> Option<String> {
+    sign_in_time(entry, SIGN_IN_LAST_USED).map(format_sign_in_time)
+}
+
+fn format_sign_in_time(when: DateTime<Utc>) -> String {
+    when.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+fn sign_in_wall_time(now: SystemTime) -> Option<DateTime<Utc>> {
+    let millis = match now.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_millis()).ok()?,
+        Err(error) => -i64::try_from(error.duration().as_millis()).ok()?,
+    };
+    let time = DateTime::from_timestamp_millis(millis)?;
+    // Keep the wire and vault timestamps within the four-digit RFC 3339 year range.
+    Timestamp(time.timestamp()).to_iso8601()?;
+    Some(time)
 }
 
 /// The host the entry's sign-in method was recorded on (lowercase), `None` when it has no
@@ -102,8 +147,16 @@ pub fn sign_in_host(entry: &Entry) -> Option<&str> {
 /// Records a use of `provider` on the page host `host` at `now`: all three fields, unprotected.
 /// The host is stored lowercase.
 pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, now: Timestamp) {
+    write_sign_in(entry, provider, host, now.to_iso8601());
+}
+
+fn write_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, when: Option<String>) {
     entry.set_field(SIGN_IN_PROVIDER, provider.as_str(), false);
-    refresh_sign_in_last_used(entry, now);
+    entry.remove_field(SIGN_IN_EDITED);
+    match when {
+        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
+        None => entry.remove_field(SIGN_IN_LAST_USED),
+    }
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         entry.remove_field(SIGN_IN_HOST);
@@ -112,38 +165,97 @@ pub fn record_sign_in(entry: &mut Entry, provider: SignInProvider, host: &str, n
     }
 }
 
-/// Updates the last-use field while preserving the stored provider spelling and host.
-pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) {
-    match now.to_iso8601() {
-        Some(when) => entry.set_field(SIGN_IN_LAST_USED, &when, false),
-        None => entry.remove_field(SIGN_IN_LAST_USED),
+/// Remembers a confirmed social method. An unchanged method and host follow the
+/// daily refresh interval. A changed method or host ranks above the latest use on that host,
+/// even if the wall clock went back.
+pub fn remember_sign_in(
+    entry: &mut Entry,
+    provider: SignInProvider,
+    host: &str,
+    now: SystemTime,
+    latest_for_host: Option<DateTime<Utc>>,
+) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
+        && sign_in_host(entry) == Some(host.as_str()).filter(|host| !host.is_empty())
+    {
+        return refresh_sign_in_last_used(entry, now);
     }
+    let when =
+        sign_in_wall_time(now).max(latest_for_host.map(|last| last + TimeDelta::milliseconds(1)));
+    write_sign_in(entry, provider, &host, when.map(format_sign_in_time));
+    true
+}
+
+/// Direct credential responses use an unthrottled timestamp so the browser can compare
+/// them with the millisecond timestamps of unconfirmed social observations.
+pub(crate) fn remember_credential_sign_in(
+    entry: &mut Entry,
+    provider: SignInProvider,
+    host: &str,
+    now: SystemTime,
+) -> bool {
+    let Some(when) = sign_in_wall_time(now) else {
+        return false;
+    };
+    if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
+        && sign_in_host(entry) == Some(host)
+        && sign_in_time(entry, SIGN_IN_LAST_USED).is_some_and(|last| last >= when)
+    {
+        return false;
+    }
+    write_sign_in(entry, provider, host, Some(format_sign_in_time(when)));
+    true
+}
+
+/// Refreshes an existing method when due, preserving its stored spelling and host.
+pub fn refresh_sign_in_last_used(entry: &mut Entry, now: SystemTime) -> bool {
+    let Some(when) = sign_in_wall_time(now) else {
+        return false;
+    };
+    // Keep the existing whole-second cooldown calculation for persisted timestamps.
+    if !sign_in_of(entry).is_some_and(|method| method.refresh_due(Timestamp(when.timestamp()))) {
+        return false;
+    }
+    entry.remove_field(SIGN_IN_EDITED);
+    entry.set_field(SIGN_IN_LAST_USED, &format_sign_in_time(when), false);
+    true
 }
 
 /// Writes the canonical spelling of the method chosen in the editor. The same provider as stored
 /// keeps its last use and host; another one drops them. `None` clears a known method. The caller
 /// compares the whole entry to see whether anything changed.
-pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>) {
-    match provider {
+pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>, now: SystemTime) {
+    let stored = entry.field(SIGN_IN_PROVIDER);
+    let known = stored.and_then(SignInProvider::parse);
+    let changed = match provider {
+        Some(provider) => known != Some(provider),
+        // A build that cannot show an unknown method cannot intentionally clear it.
         None => {
-            // An unknown stored value is left alone: this build cannot show it, so the user
-            // cannot have cleared it on purpose.
-            if entry
-                .field(SIGN_IN_PROVIDER)
-                .is_none_or(|v| SignInProvider::parse(v).is_some())
-            {
-                entry.remove_field(SIGN_IN_PROVIDER);
-                entry.remove_field(SIGN_IN_LAST_USED);
-                entry.remove_field(SIGN_IN_HOST);
-            }
+            known.is_some()
+                || (stored.is_none()
+                    && (entry.field(SIGN_IN_LAST_USED).is_some()
+                        || entry.field(SIGN_IN_HOST).is_some()))
         }
-        Some(p) => {
-            if sign_in_of(entry).map(|s| s.provider) != Some(p) {
-                entry.remove_field(SIGN_IN_LAST_USED);
-                entry.remove_field(SIGN_IN_HOST);
-            }
-            entry.set_field(SIGN_IN_PROVIDER, p.as_str(), false);
+    };
+    if changed {
+        if let Some(when) = sign_in_wall_time(now) {
+            let revision = sign_in_time(entry, SIGN_IN_LAST_USED)
+                .max(
+                    sign_in_time(entry, SIGN_IN_EDITED)
+                        .map(|last| last + TimeDelta::milliseconds(1)),
+                )
+                .unwrap_or(when)
+                .max(when);
+            entry.set_field(SIGN_IN_EDITED, &format_sign_in_time(revision), false);
         }
+        entry.remove_field(SIGN_IN_LAST_USED);
+        entry.remove_field(SIGN_IN_HOST);
+    }
+    match provider {
+        Some(provider) => entry.set_field(SIGN_IN_PROVIDER, provider.as_str(), false),
+        None if changed => entry.remove_field(SIGN_IN_PROVIDER),
+        None => {}
     }
 }
 
@@ -163,6 +275,7 @@ pub fn last_used_rank(entry: &Entry) -> Timestamp {
 #[allow(clippy::unwrap_used)] // test-only
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn provider_spellings_round_trip_and_are_strict() {
@@ -175,6 +288,21 @@ mod tests {
         }
         for bad in ["Google", " google", "", "git hub"] {
             assert_eq!(SignInProvider::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stored_credential_methods_are_read_and_editable() {
+        for method in ["passkey", "password"] {
+            let mut entry = Entry::new(Timestamp(0));
+            entry.set_field(SIGN_IN_PROVIDER, method, false);
+            entry.set_field(SIGN_IN_HOST, "login.example.com", false);
+            entry.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:13:20Z", false);
+            let sign_in = sign_in_of(&entry).unwrap();
+            assert_eq!(sign_in.provider.as_str(), method);
+            assert_eq!(sign_in.last_used, Some(Timestamp(1_700_000_000)));
+            set_sign_in_provider(&mut entry, None, UNIX_EPOCH);
+            assert_eq!(entry.field(SIGN_IN_PROVIDER), None);
         }
     }
 
@@ -193,7 +321,7 @@ mod tests {
             .into_iter()
             .map(SignInProvider::as_str)
             .collect();
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 8);
         assert!(ids.contains("x"));
     }
 
@@ -237,6 +365,47 @@ mod tests {
     }
 
     #[test]
+    fn mixed_case_host_obeys_the_daily_refresh_limit() {
+        let mut entry = Entry::new(Timestamp(0));
+        let provider = SignInProvider::Password;
+        let first = UNIX_EPOCH + Duration::from_millis(1_000_750);
+        assert!(remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            first,
+            None,
+        ));
+        assert_eq!(sign_in_host(&entry), Some("login.example.com"));
+        assert!(!remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            UNIX_EPOCH + Duration::from_millis(87_399_500),
+            None,
+        ));
+        assert_eq!(
+            sign_in_of(&entry).unwrap().last_used,
+            Some(Timestamp(1_000))
+        );
+        assert!(remember_sign_in(
+            &mut entry,
+            provider,
+            " Login.Example.COM ",
+            UNIX_EPOCH + Duration::from_millis(87_400_500),
+            None,
+        ));
+        assert_eq!(
+            sign_in_of(&entry).unwrap().last_used,
+            Some(Timestamp(87_400))
+        );
+        assert_eq!(
+            entry.field(SIGN_IN_LAST_USED),
+            Some("1970-01-02T00:16:40.500Z")
+        );
+    }
+
+    #[test]
     fn editor_change_keeps_or_drops_the_date() {
         let mut e = Entry::new(Timestamp(0));
         record_sign_in(
@@ -245,21 +414,26 @@ mod tests {
             "a.example",
             Timestamp(1_700_000_000),
         );
-        set_sign_in_provider(&mut e, Some(SignInProvider::Google));
+        set_sign_in_provider(&mut e, Some(SignInProvider::Google), UNIX_EPOCH);
         assert!(e.field(SIGN_IN_LAST_USED).is_some());
         assert_eq!(sign_in_host(&e), Some("a.example"));
-        set_sign_in_provider(&mut e, Some(SignInProvider::Apple));
+        set_sign_in_provider(&mut e, Some(SignInProvider::Apple), UNIX_EPOCH);
+        assert_eq!(e.field(SIGN_IN_EDITED), Some("2023-11-14T22:13:20Z"));
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("apple"));
         assert_eq!(e.field(SIGN_IN_LAST_USED), None);
         assert_eq!(e.field(SIGN_IN_HOST), None);
         assert_eq!(sign_in_host(&e), None);
-        set_sign_in_provider(&mut e, None);
+        let revision = sign_in_time(&e, SIGN_IN_EDITED);
+        set_sign_in_provider(&mut e, Some(SignInProvider::Apple), UNIX_EPOCH);
+        assert_eq!(sign_in_time(&e, SIGN_IN_EDITED), revision);
+        set_sign_in_provider(&mut e, None, UNIX_EPOCH + Duration::from_secs(1));
         assert_eq!(e.field(SIGN_IN_PROVIDER), None);
+        assert!(sign_in_time(&e, SIGN_IN_EDITED) > revision);
         // An unknown stored value survives a save that did not pick a method.
         e.set_field(SIGN_IN_PROVIDER, "mastodon", false);
-        set_sign_in_provider(&mut e, None);
+        set_sign_in_provider(&mut e, None, UNIX_EPOCH);
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("mastodon"));
-        set_sign_in_provider(&mut e, Some(SignInProvider::Microsoft));
+        set_sign_in_provider(&mut e, Some(SignInProvider::Microsoft), UNIX_EPOCH);
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("microsoft"));
     }
 

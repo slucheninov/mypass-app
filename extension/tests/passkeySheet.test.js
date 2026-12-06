@@ -95,7 +95,7 @@ function harness({ visibility = true, supported = true, tracksVisibility = true 
     performance: { now: () => time },
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
-    CSSStyleSheet: class { replaceSync() {} },
+    CSSStyleSheet: class { replaceSync(cssText) { this.cssText = cssText; } },
     setTimeout(fn, delay) {
       const id = ++nextTimer;
       timers.set(id, { fn, at: time + delay });
@@ -187,6 +187,27 @@ function expectAction(h, type, fields) {
   assert.deepEqual(h.sent, [{ type, requestId: ceremony.requestId, sheetId: ceremony.sheetId, ...fields }]);
   assert.equal(h.host.isConnected, false);
 }
+
+test('sheet_floats_at_top_right_and_enters_using_only_translation', () => {
+  const h = harness();
+  assert.equal(h.controller.show(ceremony), true);
+  const [{ cssText }] = h.shadow.adoptedStyleSheets;
+  const [, card] = cssText.match(/section\s*\{([^}]*)\}/);
+  assert.match(card, /\btop: 16px;/);
+  assert.match(card, /\bright: 16px;/);
+  assert.match(card, /\bwidth: 360px;/);
+  assert.match(card, /\bmax-width: calc\(100vw - 32px\);/);
+  assert.match(card, /\bmax-height: calc\(100vh - 32px\);/);
+  assert.match(card, /\boverflow-y: auto;/);
+  assert.match(card, /\bborder-radius: 14px;/);
+  assert.match(card, /\bborder: 1px solid var\(--border\);/);
+  assert.match(card, /\bbox-shadow:/);
+  assert.doesNotMatch(card, /^\s*(?:inset|bottom|height|transform|scale|opacity|filter|backdrop-filter):/m);
+  assert.match(card, /\banimation: enter 180ms ease-out;/);
+  const [, from, to] = cssText.match(/@keyframes enter\s*\{\s*from\s*\{([^}]*)\}\s*to\s*\{([^}]*)\}\s*\}/);
+  assert.equal(from.trim(), 'transform: translateX(calc(100% + 16px));');
+  assert.equal(to.trim(), 'transform: translateX(0);');
+});
 
 test('sheet_renders_get_create_and_trusted_cancel', () => {
   const single = harness();

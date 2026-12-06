@@ -9,7 +9,7 @@
 //! Unlike create, a login without a key is never offered: there is nothing to sign with.
 //!
 //! **Phase two** takes the ceremony (single use: every answer consumes it), then runs its checks
-//! and the signing in ONE `session.with_db` closure, where the vault cannot change under it: the
+//! and the signing in one `session.use_credential` closure, where the vault cannot change under it: the
 //! vault binding first; then the chosen entry must have been offered by phase one AND still hold a
 //! passkey for the pending rpId now (not binned, not never-mode, not moved to another relying
 //! party: a compromised extension cannot name another site's entry); its stored rpId, in
@@ -19,17 +19,17 @@
 //! the relying party did not ask for). The private key is decoded inside that closure into
 //! zeroizing values, used once, and dropped there; only the assertion JSON leaves it.
 //!
-//! **Last use, not an edit.** A successful approve records the entry's access time and usage count
-//! through `VaultSession::touch` (`Database::mark_accessed`), the stage 3 non-dirty path that
-//! `fillCredential` uses: signing in does not mark the vault dirty or schedule a save. No counter
-//! is stored (R12: the signature counter is always 0). The touch re-checks the vault binding, so a
-//! switch that lands after the signing never touches an entry in another vault.
+//! A successful approval tracks access time and usage count. With remembering enabled it also
+//! stores the passkey method for the validated origin host in the same session call. The signature
+//! counter remains 0 (R12).
 use mypass_core::passkey::record::PASSKEY_USERNAME;
 use mypass_core::passkey::{
     parse_get, perform_get, PasskeyError, PasskeyRecord, PasskeySigningKey,
 };
 use mypass_core::psl::canonical_host;
 use mypass_kdbx::{Database, Entry};
+use mypass_session::session::CredentialUse;
+use mypass_session::sign_in::SignInProvider;
 use uuid::Uuid;
 
 use super::candidates::passkey_entries;
@@ -124,7 +124,7 @@ fn allowed(allow: &[Vec<u8>], credential: Option<&[u8]>) -> bool {
     allow.is_empty() || credential.is_some_and(|c| allow.iter().any(|a| a.as_slice() == c))
 }
 
-/// Why approve refused inside its `with_db`. Each maps to one fixed page error.
+/// Why approve refused inside its session call. Each maps to one fixed page error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The ceremony belongs to another vault (a switch landed after the take).
@@ -182,7 +182,7 @@ pub(crate) fn handle_approve(
     let Some(target) = parse_wire_id(entry_id) else {
         return Refusal::NotFound.answer(request_id);
     };
-    let signed = match ctx.session.with_db(|db| {
+    let signed = match ctx.session.use_credential(ctx.settings, |db| {
         if claim
             .compare_exchange(
                 0,
@@ -195,21 +195,18 @@ pub(crate) fn handle_approve(
         {
             return Err(Refusal::OtherVault);
         }
-        approve_in_vault_verified(db, &pending, target, verified)
+        let signed = approve_in_vault_verified(db, &pending, target, verified)?;
+        Ok(CredentialUse {
+            result: signed,
+            entry_id: target,
+            sign_in: Some((SignInProvider::Passkey, pending.request.origin().host())),
+        })
     }) {
         Ok(Ok(json)) => json,
         Ok(Err(refusal)) => return refusal.answer(request_id),
         Err(_) => return Response::Locked,
     };
-    // Last use, never dirty (see the module docs). The assertion was made while the vault was
-    // unlocked and the user approved it, so a lock landing between the signing and this touch
-    // only skips the access time.
-    let touched = ctx
-        .session
-        .touch(|db, now| pending.vault_matches(db) && db.mark_accessed(target, now));
-    if touched == Ok(true) {
-        svc.ui.credential_filled(target);
-    }
+    svc.ui.credential_filled(target);
     Response::PasskeyGetComplete {
         request_id,
         response_json: Some(signed),
@@ -217,8 +214,6 @@ pub(crate) fn handle_approve(
     }
 }
 
-/// The body of the one approve `with_db` (R11): every check against `db` as it is now, then the
-/// signing. The stored key is decoded here and dropped before the function returns.
 #[cfg(test)]
 pub(crate) fn approve_in_vault(
     db: &Database,
@@ -227,6 +222,7 @@ pub(crate) fn approve_in_vault(
 ) -> Result<String, Refusal> {
     approve_in_vault_verified(db, pending, target, true)
 }
+/// Rechecks the ceremony against the current vault (R11), then signs and drops the key.
 fn approve_in_vault_verified(
     db: &Database,
     pending: &PendingGet,

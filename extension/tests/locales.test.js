@@ -44,6 +44,12 @@ for (const language of LANGUAGES) {
   }
 }
 
+for (const language of LANGUAGES) {
+  for (const key of ['socialSignInLastTimePasskey', 'socialSignInLastTimePassword']) {
+    assert.ok(catalogs[language][key]?.message, `${language}/${key} is missing`);
+  }
+}
+
 const english = catalogs.en;
 const englishKeys = Object.keys(english).sort();
 assert.ok(englishKeys.length > 100, 'the English catalog is populated');

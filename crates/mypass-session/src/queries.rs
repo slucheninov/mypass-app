@@ -1307,7 +1307,11 @@ mod tests {
         let alias = with_provider("Alias login", "twitter");
         let alias_login_id = simple(alias.uuid);
         let mut manual = entry("Manual login");
-        set_sign_in_provider(&mut manual, Some(SignInProvider::Google));
+        set_sign_in_provider(
+            &mut manual,
+            Some(SignInProvider::Google),
+            std::time::UNIX_EPOCH,
+        );
         let manual_login_id = simple(manual.uuid);
         let deleted = with_provider("Deleted login", "github");
         let deleted_id = deleted.uuid;
@@ -1969,6 +1973,10 @@ mod tests {
             "MyPass.URIMatchMode",
             "MyPass.EntryType",
             "MyPass.Address.city",
+            "MyPass.SignIn.provider",
+            "MyPass.SignIn.lastUsed",
+            "MyPass.SignIn.host",
+            "MyPass.SignIn.edited",
         ] {
             assert!(Entry::is_reserved_key(key), "{key}");
         }

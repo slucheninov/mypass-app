@@ -19,7 +19,7 @@
   import ContextMenu from "../lib/ui/ContextMenu.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import ProviderMark from "../lib/ui/ProviderMark.svelte";
-  import { PROVIDER_NAME } from "../lib/sign-in";
+  import { signInMethodLabel } from "../lib/sign-in";
   import type { MenuEntry, MenuItem } from "../lib/ui/menu";
   import Menu from "../lib/ui/Menu.svelte";
   import Modal from "../lib/ui/Modal.svelte";
@@ -456,7 +456,7 @@
             </span>
             {#if entry.subtitle}<span class="subtitle">{entry.subtitle}</span
               >{:else if entry.signInProvider}<span class="subtitle sign-in" data-testid="sign-in-badge"
-                ><ProviderMark provider={entry.signInProvider} size={12} />{t("Sign in with %@", [PROVIDER_NAME[entry.signInProvider]])}</span
+                ><ProviderMark provider={entry.signInProvider} size={12} />{signInMethodLabel(entry.signInProvider)}</span
               >{/if}
             {#if entry.flags.length > 0}
               <span class="flags">
@@ -467,7 +467,7 @@
           <span class="badges">
             {#if entry.hasTotp}<span role="img" aria-label={t("Verification Code")}><Icon name="shield-key" size={13} /></span>{/if}
             {#if entry.hasPasskey}<span role="img" aria-label={t("Passkey")}><Icon name="passkey" size={13} /></span>{/if}
-            {#if entry.signInProvider && entry.subtitle}<span role="img" aria-label={t("Sign in with %@", [PROVIDER_NAME[entry.signInProvider]])}
+            {#if entry.signInProvider && entry.subtitle}<span role="img" aria-label={signInMethodLabel(entry.signInProvider)}
                 ><ProviderMark provider={entry.signInProvider} size={13} /></span
               >{/if}
             {#if entry.attachmentCount > 0}

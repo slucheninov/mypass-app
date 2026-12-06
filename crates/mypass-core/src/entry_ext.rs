@@ -1,4 +1,5 @@
 //! Vault-compatible URL lists and entry matching preferences.
+use chrono::{DateTime, Utc};
 use mypass_kdbx::{Entry, StringArray};
 use std::collections::HashSet;
 use uuid::{uuid, Uuid};
@@ -6,6 +7,30 @@ pub const URI_MATCH_MODE_FIELD: &str = "MyPass.URIMatchMode";
 pub const ENTRY_TYPE_FIELD: &str = "MyPass.EntryType";
 pub const ADDITIONAL_URLS_KEY: &str = "KP2A_URL";
 pub const GENERATOR_HISTORY_GROUP_UUID: Uuid = uuid!("E4B1C0A2-7D58-4F13-9A6E-2C8F5B0D11A7");
+/// The custom field holding the provider.
+pub const SIGN_IN_PROVIDER: &str = "MyPass.SignIn.provider";
+/// The custom field holding the last use, RFC 3339 UTC.
+pub const SIGN_IN_LAST_USED: &str = "MyPass.SignIn.lastUsed";
+/// The custom field holding the host the method was recorded on.
+pub const SIGN_IN_HOST: &str = "MyPass.SignIn.host";
+/// The revision of the method chosen or cleared in the editor, RFC 3339 UTC.
+pub const SIGN_IN_EDITED: &str = "MyPass.SignIn.edited";
+
+/// Whether the field belongs to the entry's sign-in state.
+pub fn is_sign_in_field(key: &str) -> bool {
+    matches!(
+        key,
+        SIGN_IN_EDITED | SIGN_IN_HOST | SIGN_IN_LAST_USED | SIGN_IN_PROVIDER
+    )
+}
+
+/// Parses the stored sign-in time for both display and merge ranking.
+pub fn sign_in_time(entry: &Entry, key: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(entry.field(key)?)
+        .ok()
+        .map(|when| when.to_utc())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UriMatchMode {
     RegistrableDomain,

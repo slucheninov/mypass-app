@@ -1984,7 +1984,9 @@ async function lookUpSocialSignIn(url, fromPopup) {
     if (blocked) return blocked;
     const observation = observationForHost(records, host);
     if (!observation) return view;
-    if (scoped.provider === observation.provider
+    const superseded = socialSignIn.isCredentialMethod(scoped.provider)
+      && observation.lastSeen < Date.parse(response.lastUsed);
+    if ((superseded || scoped.provider === observation.provider)
         && confirmationRevision === socialSignInConfirmationRevision
         && socialSignIn.sameObservation(observation, sampled)) {
       delete records[host];

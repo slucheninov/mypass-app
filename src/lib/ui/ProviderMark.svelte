@@ -1,6 +1,5 @@
 <script lang="ts">
-  // A small mark for a social sign-in provider: its initial on the provider's colour. Decorative;
-  // the caller puts the provider name next to it or in an aria-label.
+  // Decorative sign-in method mark. The caller supplies the name or aria-label.
   import type { SignInProvider } from "../bindings";
 
   let { provider, size = 14 }: { provider: SignInProvider; size?: number } = $props();
@@ -12,6 +11,8 @@
     microsoft: { letter: "M", bg: "#737373" },
     github: { letter: "G", bg: "#24292f" },
     x: { letter: "X", bg: "#000000" },
+    passkey: { letter: "⚿", bg: "#315b77" },
+    password: { letter: "●", bg: "#5e5374" },
   };
 </script>
 

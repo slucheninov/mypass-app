@@ -25,19 +25,26 @@ var mypassPasskeySheet = (function () {
       direction: ltr;
       box-sizing: border-box;
       position: absolute;
-      inset: 0 0 0 auto;
-      width: min(100%, 384px);
-      max-height: 100%;
+      top: 16px;
+      right: 16px;
+      width: 360px;
+      max-width: calc(100vw - 32px);
+      max-height: calc(100vh - 32px);
       overflow-y: auto;
       overscroll-behavior: contain;
       overflow-wrap: anywhere;
-      border-left: 1px solid var(--border);
-      box-shadow: -8px 0 28px #0003;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 8px 24px #0003;
       padding: 20px;
       pointer-events: auto;
       animation: enter 180ms ease-out;
     }
-    @keyframes enter { from { transform: translateX(100%); } to { transform: translateX(0); } }
+    /* Visibility tracking requires the entrance to use translation alone. */
+    @keyframes enter {
+      from { transform: translateX(calc(100% + 16px)); }
+      to { transform: translateX(0); }
+    }
     @media (prefers-reduced-motion: reduce) { section { animation: none; } }
     @media (prefers-color-scheme: dark) {
       section {

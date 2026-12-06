@@ -460,13 +460,13 @@ fn run_md_has_extension_popup_unlock_section() {
 #[test]
 fn run_md_pins_social_sign_in_v2_checks() {
     let run = read("RUN.md");
-    let range = "(SG1\u{2013}SG10)";
+    let range = "(SG1\u{2013}SG11)";
     assert_eq!(
         run.matches(range).count(),
         1,
         "missing or duplicate {range}"
     );
-    for number in 1..=10 {
+    for number in 1..=11 {
         let heading = format!("\n### SG{number} ");
         assert_eq!(
             run.matches(&heading).count(),
@@ -480,7 +480,28 @@ fn run_md_pins_social_sign_in_v2_checks() {
             "SG{number} needs an unchecked box"
         );
     }
-    assert!(read("AGENTS.md").contains("SG1 to SG10"));
+    assert!(read("AGENTS.md").contains("SG1 to SG11"));
+}
+
+#[test]
+fn agents_md_explains_when_a_password_response_records_use() {
+    let agents = squash(&read("AGENTS.md"));
+    assert!(agents.contains(
+        "When the bridge returns an HTTPS credential response containing a password, it records `password` on the selected Login for the page host. Recording happens before the extension attempts to fill the page."
+    ));
+}
+
+#[test]
+fn sg11_checks_the_google_ring_before_approving_the_passkey() {
+    let run = read("RUN.md");
+    let (_, sg11) = run.split_once("\n### SG11 ").unwrap();
+    let instructions = sg11.split("\n- [ ] ").next().unwrap();
+    let press_passkey = instructions.find("Continue with passkey");
+    let approve_in_mypass =
+        instructions.find("\u{432}\u{438}\u{431}\u{440}\u{430}\u{432}\u{448}\u{438}");
+    assert!(
+        matches!((press_passkey, approve_in_mypass), (Some(press), Some(approve)) if press < approve)
+    );
 }
 
 #[test]

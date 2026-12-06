@@ -12,10 +12,12 @@
 use std::time::UNIX_EPOCH;
 
 use mypass_core::entry_ext::{EntryExt, EntryType};
-use mypass_core::matcher::credential_candidates;
+use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::EntryFields;
 use mypass_session::queries::linked_addresses;
+use mypass_session::session::CredentialUse;
+use mypass_session::sign_in::SignInProvider;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -66,26 +68,39 @@ struct Filled {
 pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
     let wanted = parse_wire_id(id);
     let now = unix_secs(ctx);
-    let found = ctx.deps.session.with_db(|db| {
-        credential_candidates(db, url)
+    let url = url.trim();
+    let page = (url.len() <= MAX_MATCH_URL_BYTES)
+        .then(|| url::Url::parse(url).ok())
+        .flatten()
+        .filter(|url| url.scheme() == "https");
+    let found = ctx.deps.session.use_credential(&ctx.deps.settings, |db| {
+        let entry = credential_candidates(db, url)
             .into_iter()
             .find(|e| Some(e.uuid) == wanted)
-            .map(|e| Filled {
-                id: e.uuid,
-                username: Zeroizing::new(e.field("UserName").unwrap_or("").to_owned()),
-                password: Zeroizing::new(e.field("Password").unwrap_or("").to_owned()),
-                totp: live_totp(e, now),
-                urls: e.urls(),
-            })
+            .ok_or(NOT_FOUND)?;
+        let password = entry.field("Password").unwrap_or("");
+        let sign_in = page
+            .as_ref()
+            .and_then(url::Url::host_str)
+            .filter(|_| entry.entry_type() == EntryType::Login && !password.is_empty())
+            .map(|host| (SignInProvider::Password, host));
+        Ok(CredentialUse {
+            result: Filled {
+                id: entry.uuid,
+                username: Zeroizing::new(entry.field("UserName").unwrap_or("").to_owned()),
+                password: Zeroizing::new(password.to_owned()),
+                totp: live_totp(entry, now),
+                urls: entry.urls(),
+            },
+            entry_id: entry.uuid,
+            sign_in,
+        })
     });
     let filled = match found {
-        Ok(Some(f)) => f,
-        Ok(None) => return error(NOT_FOUND),
-        Err(_) => return Response::Locked,
+        Ok(Ok(filled)) => filled,
+        Ok(Err(message)) => return error(message),
+        Err(e) => return session_error_response(&e),
     };
-    if let Err(r) = touch(ctx, filled.id) {
-        return r;
-    }
     ctx.deps.ui.credential_filled(filled.id);
     Response::Credential {
         username: take(filled.username),
@@ -387,8 +402,210 @@ mod tests {
     }
 
     #[test]
+    fn credential_response_records_password_only_when_enabled_and_present() {
+        use mypass_session::settings::SettingsPatch;
+        use mypass_session::sign_in::{
+            record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+        };
+
+        const URL: &str = "https://gist.github.com/login";
+        for (remember, has_password, page_url, expected) in [
+            (true, true, URL, "password"),
+            (false, true, URL, "google"),
+            (true, false, URL, "google"),
+            (true, true, "gist.github.com/login", "google"),
+        ] {
+            let (mut db, ids) = sample_database();
+            let entry = db.find_entry_mut(ids.a).unwrap();
+            record_sign_in(
+                entry,
+                SignInProvider::Google,
+                "github.com",
+                mypass_kdbx::Timestamp(1_000),
+            );
+            if !has_password {
+                entry.remove_field("Password");
+            }
+            let modified_before = entry.modified;
+            let history_before = entry.history.clone();
+            let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+            f.settings
+                .update(SettingsPatch {
+                    remember_social_sign_in: Some(remember),
+                    ..SettingsPatch::default()
+                })
+                .unwrap();
+
+            let code = send(&f, totp(ids.a, URL));
+            assert!(matches!(code, Response::Totp { .. }));
+            assert_eq!(f.session.status().save.state, SaveState::Idle);
+            f.session
+                .with_db(|db| {
+                    assert_eq!(
+                        db.find_entry(ids.a).unwrap().field(SIGN_IN_PROVIDER),
+                        Some("google")
+                    );
+                })
+                .unwrap();
+            let reply = send(&f, fill(ids.a, page_url));
+            assert_eq!(!credential(&reply).1.is_empty(), has_password);
+            if expected == "password" {
+                assert_eq!(f.session.status().save.state, SaveState::Pending);
+                f.session.flush().unwrap();
+            } else {
+                assert_eq!(f.session.status().save.state, SaveState::Idle);
+            }
+            f.session
+                .with_db(|db| {
+                    let entry = db.find_entry(ids.a).unwrap();
+                    assert_eq!(entry.field(SIGN_IN_PROVIDER), Some(expected));
+                    assert_eq!(entry.modified, modified_before);
+                    assert_eq!(entry.history, history_before);
+                    if expected == "password" {
+                        assert_eq!(entry.field(SIGN_IN_HOST), Some("gist.github.com"));
+                        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+                    }
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn repeated_password_fills_report_fresh_use_without_editing_history() {
+        use mypass_kdbx::Timestamp;
+        use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
+
+        let (mut db, ids) = sample_database();
+        db.update_entry(ids.a, Timestamp(1_000), |entry| {
+            entry.set_field("Notes", "An edit with history", false);
+            record_sign_in(
+                entry,
+                SignInProvider::Password,
+                "github.com",
+                Timestamp(1_700_000_000),
+            );
+        })
+        .unwrap();
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let entry = || {
+            f.session
+                .with_db(|db| db.find_entry(ids.a).unwrap().clone())
+                .unwrap()
+        };
+        let before = entry();
+        assert!(!before.history.is_empty());
+        let path = f._dir.path().join("v.kdbx");
+        for millis in [100, 500] {
+            f.sched.set_wall_clock(
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_millis(millis),
+            );
+            credential(&send(&f, fill(ids.a, GITHUB)));
+        }
+        let after = entry();
+        assert_eq!(after.history, before.history);
+        assert_eq!(after.modified, before.modified);
+        assert_eq!(
+            after.field(SIGN_IN_LAST_USED),
+            Some("2023-11-14T22:13:20.500Z")
+        );
+        assert_eq!(after.usage_count, before.usage_count + 2);
+        assert_eq!(after.accessed, Timestamp(1_700_000_000));
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+        let persisted = mypass_kdbx::Database::open(
+            &std::fs::read(path).unwrap(),
+            &secrecy::SecretString::from("pw".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            persisted
+                .find_entry(ids.a)
+                .unwrap()
+                .field(SIGN_IN_LAST_USED),
+            after.field(SIGN_IN_LAST_USED)
+        );
+    }
+
+    #[test]
+    fn password_fill_persists_last_used_without_history() {
+        use mypass_kdbx::Timestamp;
+        use mypass_session::sign_in::{record_sign_in, SignInProvider, SIGN_IN_LAST_USED};
+
+        let (mut db, ids) = sample_database();
+        db.update_entry(ids.a, Timestamp(1_000), |entry| {
+            record_sign_in(
+                entry,
+                SignInProvider::Password,
+                "github.com",
+                Timestamp(1_699_913_600),
+            );
+        })
+        .unwrap();
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let history_before = f
+            .session
+            .with_db(|db| db.find_entry(ids.a).unwrap().history.clone())
+            .unwrap();
+
+        credential(&send(&f, fill(ids.a, GITHUB)));
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+
+        let bytes = std::fs::read(f._dir.path().join("v.kdbx")).unwrap();
+        let persisted =
+            mypass_kdbx::Database::open(&bytes, &secrecy::SecretString::from("pw".to_owned()))
+                .unwrap();
+        let entry = persisted.find_entry(ids.a).unwrap();
+        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(entry.modified, Timestamp(1_000));
+        assert_eq!(entry.history, history_before);
+    }
+
+    #[test]
+    fn stale_password_fill_preserves_the_external_password_edit_on_save() {
+        use mypass_kdbx::{Timestamp, VaultFile};
+        use mypass_session::sign_in::{SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER};
+        use secrecy::SecretString;
+
+        let (mut db, ids) = sample_database();
+        db.find_entry_mut(ids.a).unwrap().modified = Timestamp(1_699_999_998);
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let path = f._dir.path().join("v.kdbx");
+        let key = SecretString::from("pw".to_owned());
+        let (mut external, mut db) = VaultFile::open(&path, &key).unwrap();
+        let changed_at = Timestamp(1_699_999_999);
+        db.update_entry(ids.a, changed_at, |entry| {
+            entry.set_field("Password", "external password", true);
+        })
+        .unwrap();
+        let external_history = db.find_entry(ids.a).unwrap().history.clone();
+        assert_eq!(external_history.len(), 1);
+        external.save(&db, &key).unwrap();
+
+        let reply = send(&f, fill(ids.a, GITHUB));
+        assert_eq!(credential(&reply).1, crate::testing::A_PASSWORD);
+        assert_eq!(f.session.status().save.state, SaveState::Pending);
+        f.session.flush().unwrap();
+
+        let (_, persisted) = VaultFile::open(&path, &key).unwrap();
+        let entry = persisted.find_entry(ids.a).unwrap();
+        assert_eq!(entry.field("Password"), Some("external password"));
+        assert_eq!(entry.modified, changed_at);
+        assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("password"));
+        assert_eq!(entry.field(SIGN_IN_HOST), Some("github.com"));
+        assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(entry.history, external_history);
+    }
+
+    #[test]
     fn fill_credential_touches_access_time_without_marking_dirty() {
         let (f, ids) = sample_fx();
+        f.settings
+            .update(mypass_session::settings::SettingsPatch {
+                remember_social_sign_in: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         let usage = |f: &Fx| {
             f.session
                 .with_db(|db| {

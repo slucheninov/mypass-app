@@ -1,4 +1,6 @@
 //! Pure two-way merge, following SyncKit's numbered rules (brief rules 1–7).
+use crate::entry_ext::{is_sign_in_field, sign_in_time, SIGN_IN_EDITED, SIGN_IN_LAST_USED};
+use chrono::{DateTime, Utc};
 use mypass_kdbx::{Database, DeletedObject, Entry, Group, Timestamp, MAX_GROUP_DEPTH};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
@@ -54,10 +56,29 @@ fn metadata(g: &Group) -> Group {
         groups: vec![],
     }
 }
-fn version(e: &Entry) -> impl std::hash::Hash + Eq + '_ {
+fn sign_in_fields(e: &Entry) -> impl Iterator<Item = &mypass_kdbx::Field> {
+    e.fields.iter().filter(|f| is_sign_in_field(&f.key))
+}
+
+fn sign_in_revision(e: &Entry) -> Option<(DateTime<Utc>, bool)> {
+    sign_in_time(e, SIGN_IN_EDITED)
+        .map(|when| (when, true))
+        .max(sign_in_time(e, SIGN_IN_LAST_USED).map(|when| (when, false)))
+}
+
+fn sign_in_field_values(e: &Entry) -> Vec<(&str, &str, bool)> {
+    let mut fields: Vec<_> = sign_in_fields(e)
+        .map(|f| (f.key.as_str(), f.value(), f.protected))
+        .collect();
+    // Keep duplicate keys in their original order because the first value is the effective one.
+    fields.sort_by_key(|&(key, _, _)| key);
+    fields
+}
+
+fn version(e: &Entry, ignore_sign_in: bool) -> impl std::hash::Hash + Eq + '_ {
     (
         e.uuid,
-        e.modified,
+        (!ignore_sign_in).then_some(e.modified),
         e.string_arrays
             .iter()
             .map(|a| (a.key.as_str(), &a.values))
@@ -71,6 +92,7 @@ fn version(e: &Entry) -> impl std::hash::Hash + Eq + '_ {
         e.expiry_time,
         e.fields
             .iter()
+            .filter(|f| !ignore_sign_in || !is_sign_in_field(&f.key))
             .map(|f| (f.key.as_str(), f.value(), f.protected))
             .collect::<Vec<_>>(),
         e.attachments
@@ -88,14 +110,38 @@ fn merge_entry(l: &Entry, r: &Entry) -> Entry {
         (l, r)
     };
     let mut out = winner.clone();
+    // Sign-in state must converge even when its revision ties or neither side has one.
+    let sign_in_order = sign_in_revision(loser)
+        .cmp(&sign_in_revision(winner))
+        .then_with(|| sign_in_field_values(loser).cmp(&sign_in_field_values(winner)));
+    if sign_in_order.is_gt() {
+        out.fields.retain(|f| !is_sign_in_field(&f.key));
+        out.fields.extend(sign_in_fields(loser).cloned());
+    }
+
+    let history = winner.history.iter().chain(&loser.history);
+    let distinct_loser = version(winner, false) != version(loser, false) && {
+        let loser_content = version(loser, true);
+        // Sign-in fields can move within the field list, and older builds also advanced
+        // the modification time when those fields changed.
+        let sign_in_only = (winner.modified == loser.modified
+            || sign_in_fields(winner).ne(sign_in_fields(loser)))
+            && winner.extra == loser.extra
+            && version(winner, true) == loser_content;
+        // A real edit may already have snapshotted the stale entry before its sign-in
+        // fields were updated. Keep that snapshot without adding a copy of the same edit.
+        !sign_in_only
+            && !history.clone().any(|e| {
+                e.modified == loser.modified
+                    && e.extra == loser.extra
+                    && version(e, true) == loser_content
+            })
+    };
     let mut seen = HashSet::new();
     // Swift parity: retain existing snapshots even when identical to current.
-    out.history = winner
-        .history
-        .iter()
-        .chain(&loser.history)
-        .chain((version(winner) != version(loser)).then_some(loser))
-        .filter(|e| seen.insert(version(e)))
+    out.history = history
+        .chain(distinct_loser.then_some(loser))
+        .filter(|e| seen.insert(version(e, false)))
         .map(|e| {
             let mut s = e.clone();
             if std::ptr::eq(e, loser) {
@@ -427,6 +473,7 @@ pub fn merge(local: &Database, remote: &Database) -> Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entry_ext::{SIGN_IN_HOST, SIGN_IN_PROVIDER};
     use mypass_kdbx::{Attachment, KdfParams};
     fn make_entry(id: u128, title: &str, time: i64) -> Entry {
         let mut e = Entry::new(Timestamp(time));
@@ -492,6 +539,147 @@ mod tests {
     #[test]
     fn edited_equal_timestamps_prefers_local() {
         edits(5000, 5000, "Local", "Remote");
+    }
+    #[test]
+    fn sign_in_metadata_only_does_not_add_history_during_merge() {
+        let mut local = make_db(vec![make_entry(1, "same", 2000)]);
+        local.root.entries[0]
+            .history
+            .push(make_entry(1, "old", 1000));
+        local.meta.history_max_items = 1;
+        let mut remote = local.clone();
+        let entry = &mut remote.root.entries[0];
+        entry.set_field("MyPass.SignIn.provider", "password", false);
+        entry.set_field("MyPass.SignIn.host", "example.com", false);
+        entry.set_field("MyPass.SignIn.lastUsed", "2023-11-14T22:13:20Z", false);
+        entry.modified = Timestamp(3000);
+        let expected = entry.clone();
+
+        assert_eq!(merge(&local, &remote).root.entries[0], expected);
+        assert_eq!(merge(&remote, &local).root.entries[0], expected);
+    }
+    #[test]
+    fn real_edit_keeps_older_content_in_history_and_merges_newer_sign_in() {
+        let (mut local, mut remote) = pair(2000, 3000);
+        let older = &mut local.root.entries[0];
+        older.set_field(SIGN_IN_PROVIDER, "password", false);
+        // The later use did not record a host.
+        older.set_field(SIGN_IN_LAST_USED, "2023-11-15T00:00:00Z", false);
+        let snapshot = older.clone();
+        let newer = &mut remote.root.entries[0];
+        newer.set_field(SIGN_IN_PROVIDER, "passkey", false);
+        newer.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:13:20Z", false);
+        newer.set_field(SIGN_IN_HOST, "new.example.com", false);
+
+        for (local, remote) in [(&local, &remote), (&remote, &local)] {
+            let merged = merge(local, remote);
+            let entry = &merged.root.entries[0];
+            assert_eq!(entry.title(), "Remote");
+            assert_eq!(entry.modified, Timestamp(3000));
+            assert_eq!(entry.field(SIGN_IN_PROVIDER), Some("password"));
+            assert_eq!(entry.field(SIGN_IN_LAST_USED), Some("2023-11-15T00:00:00Z"));
+            assert_eq!(entry.field(SIGN_IN_HOST), None);
+            assert_eq!(entry.history.as_slice(), std::slice::from_ref(&snapshot));
+        }
+    }
+    #[test]
+    fn tied_content_times_use_latest_parsed_sign_in_time() {
+        const LOCAL_TIME: &str = "2023-11-14T22:13:20.1Z";
+        for (local_time, remote_time, remote_wins) in [
+            (Some(LOCAL_TIME), Some("2023-11-14T20:13:20.2-02:00"), true),
+            (Some(LOCAL_TIME), Some("2023-11-15T00:13:20.1+02:00"), true),
+            (Some(LOCAL_TIME), Some(LOCAL_TIME), true),
+            (Some("invalid"), Some(LOCAL_TIME), true),
+            (None, Some(LOCAL_TIME), true),
+            (Some(LOCAL_TIME), Some("invalid"), false),
+            (None, Some("invalid"), true),
+            (Some("invalid"), Some("unreadable"), true),
+        ] {
+            let mut local = make_db(vec![make_entry(1, "same", 2000)]);
+            let mut remote = local.clone();
+            for (entry, provider, host, time) in [
+                (
+                    &mut local.root.entries[0],
+                    "password",
+                    "local.example.com",
+                    local_time,
+                ),
+                (
+                    &mut remote.root.entries[0],
+                    "passkey",
+                    "remote.example.com",
+                    remote_time,
+                ),
+            ] {
+                entry.set_field(SIGN_IN_PROVIDER, provider, false);
+                entry.set_field(SIGN_IN_HOST, host, false);
+                if let Some(time) = time {
+                    entry.set_field(SIGN_IN_LAST_USED, time, false);
+                }
+            }
+            let expected = if remote_wins { &remote } else { &local };
+            for (left, right) in [(&local, &remote), (&remote, &local)] {
+                assert_eq!(
+                    merge(left, right).root.entries[0],
+                    expected.root.entries[0],
+                    "local time {local_time:?}, remote time {remote_time:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn older_content_clear_survives_newer_password_edit_and_remerge() {
+        let mut cleared = make_entry(1, "same", 2000);
+        cleared.set_field("Password", "old", true);
+        cleared.set_field(SIGN_IN_EDITED, "2023-11-14T22:13:20.500Z", false);
+        let mut changed_password = cleared.clone();
+        changed_password.remove_field(SIGN_IN_EDITED);
+        changed_password.set_field(SIGN_IN_PROVIDER, "password", false);
+        changed_password.set_field(SIGN_IN_HOST, "example.com", false);
+        changed_password.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:13:20.500Z", false);
+        changed_password.set_field("Password", "new", true);
+        changed_password.modified = Timestamp(3000);
+        let cleared = make_db(vec![cleared]);
+        let changed_password = make_db(vec![changed_password]);
+
+        for (left, right) in [(&cleared, &changed_password), (&changed_password, &cleared)] {
+            let merged = merge(left, right);
+            let entry = &merged.root.entries[0];
+            assert_eq!(entry.field("Password"), Some("new"));
+            assert_eq!(entry.modified, Timestamp(3000));
+            assert_eq!(
+                entry.field(SIGN_IN_EDITED),
+                Some("2023-11-14T22:13:20.500Z")
+            );
+            assert_eq!(entry.field(SIGN_IN_PROVIDER), None);
+            assert_eq!(entry.field(SIGN_IN_HOST), None);
+            assert_eq!(entry.field(SIGN_IN_LAST_USED), None);
+            assert_eq!(entry.history.len(), 1);
+            assert_eq!(entry.history[0].field("Password"), Some("old"));
+            for source in [left, right] {
+                assert_eq!(merge(&merged, source).root, merged.root);
+                assert_eq!(merge(source, &merged).root, merged.root);
+            }
+        }
+    }
+    #[test]
+    fn remerging_promoted_sign_in_fields_does_not_add_history() {
+        let mut local = make_db(vec![make_entry(1, "same", 2000)]);
+        let mut remote = local.clone();
+        let entry = &mut remote.root.entries[0];
+        entry.set_field(SIGN_IN_PROVIDER, "password", false);
+        entry.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:13:20Z", false);
+        // A later vault edit may have appended fields after the sign-in record.
+        entry.set_field("Notes", "shared", false);
+        local.root.entries[0].set_field("Notes", "shared", false);
+
+        let merged = merge(&local, &remote);
+        assert_eq!(
+            merged.root.entries[0].field(SIGN_IN_PROVIDER),
+            Some("password")
+        );
+        let remerged = merge(&merged, &remote);
+        assert!(remerged.root.entries[0].history.is_empty());
     }
     #[test]
     fn group_metadata_merge_independent_of_child_merge() {
