@@ -172,7 +172,7 @@ pub fn remember_sign_in(
     entry: &mut Entry,
     provider: SignInProvider,
     host: &str,
-    now: Timestamp,
+    now: SystemTime,
 ) -> bool {
     let host = host.trim().to_ascii_lowercase();
     if entry.field(SIGN_IN_PROVIDER) == Some(provider.as_str())
@@ -180,7 +180,12 @@ pub fn remember_sign_in(
     {
         return refresh_sign_in_last_used(entry, now);
     }
-    record_sign_in(entry, provider, &host, now);
+    write_sign_in(
+        entry,
+        provider,
+        &host,
+        sign_in_wall_time(now).map(format_sign_in_time),
+    );
     true
 }
 
@@ -206,15 +211,16 @@ pub(crate) fn remember_credential_sign_in(
 }
 
 /// Refreshes an existing method when due, preserving its stored spelling and host.
-pub fn refresh_sign_in_last_used(entry: &mut Entry, now: Timestamp) -> bool {
-    if !sign_in_of(entry).is_some_and(|method| method.refresh_due(now)) {
-        return false;
-    }
-    let Some(when) = now.to_iso8601() else {
+pub fn refresh_sign_in_last_used(entry: &mut Entry, now: SystemTime) -> bool {
+    let Some(when) = sign_in_wall_time(now) else {
         return false;
     };
+    // Keep the existing whole-second cooldown calculation for persisted timestamps.
+    if !sign_in_of(entry).is_some_and(|method| method.refresh_due(Timestamp(when.timestamp()))) {
+        return false;
+    }
     entry.remove_field(SIGN_IN_EDITED);
-    entry.set_field(SIGN_IN_LAST_USED, &when, false);
+    entry.set_field(SIGN_IN_LAST_USED, &format_sign_in_time(when), false);
     true
 }
 
@@ -268,6 +274,7 @@ pub fn last_used_rank(entry: &Entry) -> Timestamp {
 #[allow(clippy::unwrap_used)] // test-only
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn provider_spellings_round_trip_and_are_strict() {
@@ -360,18 +367,19 @@ mod tests {
     fn mixed_case_host_obeys_the_daily_refresh_limit() {
         let mut entry = Entry::new(Timestamp(0));
         let provider = SignInProvider::Password;
+        let first = UNIX_EPOCH + Duration::from_millis(1_000_750);
         assert!(remember_sign_in(
             &mut entry,
             provider,
             " Login.Example.COM ",
-            Timestamp(1_000),
+            first,
         ));
         assert_eq!(sign_in_host(&entry), Some("login.example.com"));
         assert!(!remember_sign_in(
             &mut entry,
             provider,
             " Login.Example.COM ",
-            Timestamp(87_399),
+            UNIX_EPOCH + Duration::from_millis(87_399_500),
         ));
         assert_eq!(
             sign_in_of(&entry).unwrap().last_used,
@@ -381,11 +389,15 @@ mod tests {
             &mut entry,
             provider,
             " Login.Example.COM ",
-            Timestamp(87_400),
+            UNIX_EPOCH + Duration::from_millis(87_400_500),
         ));
         assert_eq!(
             sign_in_of(&entry).unwrap().last_used,
             Some(Timestamp(87_400))
+        );
+        assert_eq!(
+            entry.field(SIGN_IN_LAST_USED),
+            Some("1970-01-02T00:16:40.500Z")
         );
     }
 
@@ -402,12 +414,14 @@ mod tests {
         assert!(e.field(SIGN_IN_LAST_USED).is_some());
         assert_eq!(sign_in_host(&e), Some("a.example"));
         set_sign_in_provider(&mut e, Some(SignInProvider::Apple), UNIX_EPOCH);
+        assert_eq!(e.field(SIGN_IN_EDITED), Some("2023-11-14T22:13:20Z"));
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("apple"));
         assert_eq!(e.field(SIGN_IN_LAST_USED), None);
         assert_eq!(e.field(SIGN_IN_HOST), None);
         assert_eq!(sign_in_host(&e), None);
         set_sign_in_provider(&mut e, None, UNIX_EPOCH);
         assert_eq!(e.field(SIGN_IN_PROVIDER), None);
+        assert_eq!(e.field(SIGN_IN_EDITED), Some("2023-11-14T22:13:20Z"));
         // An unknown stored value survives a save that did not pick a method.
         e.set_field(SIGN_IN_PROVIDER, "mastodon", false);
         set_sign_in_provider(&mut e, None, UNIX_EPOCH);
