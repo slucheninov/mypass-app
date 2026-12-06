@@ -22,10 +22,14 @@ test('one row uses a primary action without stealing focus; multiple rows are or
   assert.equal(h.document.activeElement, h.prior);
   const dialog = h.shadow.querySelector('[role="dialog"]');
   assert.match(dialog.querySelector('h2').textContent, /example\.com/);
-  assert.deepEqual(dialog.querySelectorAll('bdi').map((node) => node.textContent), [row.title, row.username]);
+  assert.ok(!h.shadow.textContent.includes(row.title));
+  assert.ok(!h.shadow.textContent.includes(row.username));
+  assert.match(h.shadow.adoptedStyleSheets[0].cssText, /::before\s*\{\s*content: attr\(data-label\)/);
+  assert.deepEqual(dialog.querySelectorAll('bdi').map((node) => node.getAttribute('data-label')), [row.title, row.username]);
   assert.equal(dialog.querySelector('img'), null);
   assert.ok(!h.document.documentElement.textContent.includes(row.username));
   const signIn = h.button('autofillOfferSignIn');
+  assert.equal(signIn.getAttribute('aria-label'), [t('autofillOfferSignIn'), row.title, row.username].join(', '));
   signIn.focus();
   assert.equal(key(signIn, 'Tab').defaultPrevented, undefined);
   h.elapsed(499);
@@ -42,8 +46,12 @@ test('one row uses a primary action without stealing focus; multiple rows are or
 
   const multi = harness();
   assert.equal(multi.controller.show({ ...model, rows: [row, second] }), true);
-  assert.deepEqual(multi.shadow.querySelectorAll('button.candidate').map((node) => node.textContent),
-    [row.title + row.username, second.title + second.username]);
+  for (const candidate of [row, second]) {
+    assert.ok(!multi.shadow.textContent.includes(candidate.title));
+    assert.ok(!multi.shadow.textContent.includes(candidate.username));
+  }
+  assert.deepEqual(multi.shadow.querySelectorAll('button.candidate').map((node) => node.getAttribute('aria-label')),
+    [[row.title, row.username].join(', '), [second.title, second.username].join(', ')]);
   multi.elapsed(500);
   click(multi.button(second.title, true));
   assert.deepEqual(multi.sent, [action('signIn', second.selectionId)]);

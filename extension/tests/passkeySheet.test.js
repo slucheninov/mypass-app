@@ -55,9 +55,11 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.equal(shadow.activeElement, single.close);
   assert.deepEqual(dialog.querySelectorAll('dt').map((node) => node.textContent),
     ['detailEntry', 'detailAccount', 'detailWebsite', 'detailOrigin'].map((label) => t(label)));
-  assert.deepEqual(dialog.querySelectorAll('dd').map((node) => node.textContent),
+  assert.deepEqual(dialog.querySelectorAll('dd').map((node) => node.getAttribute('data-label') ?? node.textContent),
     [preferred.title, preferred.username, ceremony.rpId, ceremony.originUrl]);
-  assert.equal(dialog.querySelector('img'), null, 'markup-like titles remain text');
+  assert.ok(!shadow.textContent.includes(preferred.title));
+  assert.ok(!shadow.textContent.includes(preferred.username));
+  assert.equal(dialog.querySelector('img'), null, 'markup-like titles remain inert');
   const exposed = [...host.attrs.values(), single.document.documentElement.textContent].join(' ');
   for (const value of [preferred.title, preferred.username, preferred.id, ceremony.sheetId, ceremony.originUrl, ceremony.rpId]) {
     assert.ok(!exposed.includes(value));
@@ -90,6 +92,12 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
 
   const picker = harness();
   assert.equal(picker.controller.show({ ...ceremony, matches: [preferred, other] }), true);
+  for (const candidate of [preferred, other]) {
+    assert.ok(!picker.shadow.textContent.includes(candidate.title));
+    assert.ok(!picker.shadow.textContent.includes(candidate.username));
+    assert.deepEqual(picker.button(candidate.title, true).querySelectorAll('bdi')
+      .map((node) => node.getAttribute('data-label')), [candidate.title, candidate.username]);
+  }
   assert.ok(picker.shadow.textContent.includes(ceremony.rpId));
   assert.ok(picker.shadow.textContent.includes(ceremony.originUrl));
   assert.ok(!picker.shadow.querySelectorAll('button').some((node) => node.textContent === t('passkeySaveAsNewEntry')));
@@ -102,7 +110,8 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   const create = { ...ceremony, kind: 'create', matches: [preferred, other], preferredEntryId: preferred.id };
   const save = harness();
   assert.equal(save.controller.show(create), true);
-  assert.ok(save.shadow.textContent.includes(preferred.username));
+  assert.equal(save.shadow.querySelectorAll('dd')[1].getAttribute('data-label'), preferred.username);
+  assert.ok(!save.shadow.textContent.includes(preferred.username));
   click(save.button('save'));
   assert.deepEqual(save.sent, []);
   save.elapsed(500);

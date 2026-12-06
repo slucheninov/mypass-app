@@ -47,26 +47,26 @@ var mypassPasskeySheet = (function () {
       submit(state, { type: 'passkeyCancelUI', requestId: state.model.requestId });
     }
 
-    function details(element, parent, model, match, picker) {
+    function details({ element, summaryLabel }, parent, model, match, picker) {
       const list = element('dl');
       const rows = [
         [t('detailWebsite'), model.rpId || t('unknownWebsite')],
         [t('detailOrigin'), model.originUrl || t('unknownOrigin')]
       ];
       if (!picker) rows.unshift(
-        [t('detailEntry'), match ? match.title : model.rpId],
-        [t('detailAccount'), match?.username || t('notProvided')]
+        [t('detailEntry'), match ? match.title : model.rpId, !!match],
+        [t('detailAccount'), match?.username || t('notProvided'), !!match?.username]
       );
-      for (const [label, value] of rows) {
+      for (const [label, value, isSummary] of rows) {
         list.appendChild(element('dt', label));
-        list.appendChild(element('dd', value));
+        list.appendChild(isSummary ? summaryLabel('dd', value) : element('dd', value));
       }
       parent.appendChild(list);
     }
 
     function render(state, panel, match) {
       const { model, shell, body, closeButton } = state;
-      const { element, heading, dialog } = shell;
+      const { element, summaryLabel, heading, dialog } = shell;
       const button = (parent, label, action, options) => shell.button(parent, label, action, {
         ...options, canActivate: () => !disableExpiredApproval(state)
       });
@@ -83,7 +83,7 @@ var mypassPasskeySheet = (function () {
       shell.clearGuardedButtons();
       body.textContent = '';
       if (!picker && !match) body.appendChild(element('p', t('passkeyNewEntryNote')));
-      details(element, body, model, match, picker);
+      details(shell, body, model, match, picker);
       if (replace) body.appendChild(element('p', t('passkeyReplaceHelper')));
 
       const approve = (entryId) => submit(state, { type: 'passkeyGetApprove', requestId, entryId });
@@ -102,9 +102,9 @@ var mypassPasskeySheet = (function () {
               render(state, targetPanel, candidate);
             }
           }, { className: 'candidate', needsVisibility: true });
-          select.appendChild(element('bdi', candidate.title));
+          select.appendChild(summaryLabel('bdi', candidate.title));
           if (candidate.username) {
-            const account = element('bdi', candidate.username);
+            const account = summaryLabel('bdi', candidate.username);
             account.setAttribute('class', 'secondary');
             select.appendChild(account);
           }
@@ -113,6 +113,8 @@ var mypassPasskeySheet = (function () {
             badge.setAttribute('class', 'secondary');
             select.appendChild(badge);
           }
+          select.setAttribute('aria-label', [candidate.title, candidate.username,
+            candidate.hasPasskey && t('passkeyBadge')].filter(Boolean).join(', '));
           list.appendChild(item);
         }
         body.appendChild(list);

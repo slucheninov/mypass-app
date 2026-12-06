@@ -38,7 +38,7 @@ var mypassAutofillOfferSheet = (function () {
         }
       });
       if (!shell) return false;
-      const { dialog, heading, header, element, button } = shell;
+      const { dialog, heading, header, element, summaryLabel, button } = shell;
       heading.textContent = t('autofillOfferTitle', model.hostname);
       const close = button(header, '×', dismiss, { className: 'close' });
       close.setAttribute('aria-label', t('dismiss'));
@@ -46,9 +46,9 @@ var mypassAutofillOfferSheet = (function () {
       dialog.appendChild(body);
 
       function summary(parent, row) {
-        parent.appendChild(element('bdi', row.title));
+        parent.appendChild(summaryLabel('bdi', row.title));
         if (row.username) {
-          const account = element('bdi', row.username);
+          const account = summaryLabel('bdi', row.username);
           account.setAttribute('class', 'secondary');
           parent.appendChild(account);
         }
@@ -64,11 +64,11 @@ var mypassAutofillOfferSheet = (function () {
         const item = element('li');
         if (model.rows.length === 1) {
           item.setAttribute('class', 'candidate');
-          item.setAttribute('id', 'mypass-offer-summary');
           summary(item, row);
         } else {
           const select = button(item, '', () => signIn(row), { className: 'candidate', needsVisibility: true });
           summary(select, row);
+          select.setAttribute('aria-label', [row.title, row.username].filter(Boolean).join(', '));
         }
         rows.appendChild(item);
       }
@@ -76,9 +76,11 @@ var mypassAutofillOfferSheet = (function () {
       const actions = element('div');
       actions.setAttribute('class', 'actions');
       if (model.rows.length === 1) {
-        const primary = button(actions, t('autofillOfferSignIn'), () => signIn(model.rows[0]),
+        const [row] = model.rows;
+        const label = t('autofillOfferSignIn');
+        const primary = button(actions, label, () => signIn(row),
           { className: 'primary', needsVisibility: true });
-        primary.setAttribute('aria-describedby', 'mypass-offer-summary');
+        primary.setAttribute('aria-label', [label, row.title, row.username].filter(Boolean).join(', '));
       }
       button(actions, t('autofillOfferNever'), async () => {
         // Keep only Close actionable while the profile storage write is pending.

@@ -82,6 +82,7 @@ var mypassPageSheet = (function () {
     .danger { background: var(--danger); }
     .close { font-size: 20px; line-height: 1; padding: 7px 10px; }
     .candidate { display: grid; gap: 2px; width: 100%; }
+    [data-label]::before { content: attr(data-label); }
   `;
 
   function mountPageSheet({
@@ -94,6 +95,13 @@ var mypassPageSheet = (function () {
     function element(tag, text) {
       const node = document.createElement(tag);
       if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function summaryLabel(tag, label) {
+      // Blink's find-in-page searches text nodes even in a closed shadow root.
+      const node = element(tag);
+      node.setAttribute('data-label', label);
       return node;
     }
 
@@ -353,7 +361,7 @@ var mypassPageSheet = (function () {
     }
 
     return {
-      dialog, root, header, heading, element, button, start, close, ownsFocus, isLive,
+      dialog, root, header, heading, element, summaryLabel, button, start, close, ownsFocus, isLive,
       clearGuardedButtons, guardedButtons: buttonVisibility.keys.bind(buttonVisibility),
       isGuarded: buttonVisibility.has.bind(buttonVisibility)
     };

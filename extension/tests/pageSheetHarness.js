@@ -103,7 +103,7 @@ function harness(createController, { visibility = true, supported = true, tracks
   prior.focus();
   function button(label, candidate) {
     const found = shadow.querySelectorAll('button').find((node) => candidate
-      ? node.textContent.includes(label)
+      ? node.getAttribute('aria-label')?.includes(label)
       : node.textContent === t(label));
     assert.ok(found, `expected button: ${label}`);
     return found;
