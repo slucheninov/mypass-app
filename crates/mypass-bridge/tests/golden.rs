@@ -1072,6 +1072,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 provider: so("google"),
                 last_used: so("2026-11-22T10:00:00Z"),
                 host: so("accounts.example.com"),
+                has_matching_login: None,
             },
             json!({"type":"socialSignIn","enabled":true,"provider":"google","lastUsed":"2026-11-22T10:00:00Z","host":"accounts.example.com"}),
         ),
@@ -1081,8 +1082,29 @@ fn response_cases() -> Vec<(Response, Value)> {
                 provider: None,
                 last_used: None,
                 host: None,
+                has_matching_login: None,
             },
             json!({"type":"socialSignIn","enabled":false}),
+        ),
+        (
+            Response::SocialSignIn {
+                enabled: true,
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(true),
+            },
+            json!({"type":"socialSignIn","enabled":true,"hasMatchingLogin":true}),
+        ),
+        (
+            Response::SocialSignIn {
+                enabled: true,
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(false),
+            },
+            json!({"type":"socialSignIn","enabled":true,"hasMatchingLogin":false}),
         ),
         (
             Response::Error {

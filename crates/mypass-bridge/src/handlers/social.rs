@@ -91,7 +91,7 @@ fn lookup_target<'a>(candidates: &[&'a Entry], host: &str) -> Option<&'a Entry> 
     })
 }
 
-fn answer(entry: Option<&Entry>) -> Response {
+fn answer(entry: Option<&Entry>, has_matching_login: Option<bool>) -> Response {
     let sign_in = entry.and_then(sign_in_of);
     Response::SocialSignIn {
         enabled: true,
@@ -100,6 +100,7 @@ fn answer(entry: Option<&Entry>) -> Response {
             .filter(|_| sign_in.is_some())
             .and_then(sign_in_last_used_iso),
         host: entry.and_then(sign_in_host).map(str::to_owned),
+        has_matching_login,
     }
 }
 
@@ -109,6 +110,7 @@ fn disabled() -> Response {
         provider: None,
         last_used: None,
         host: None,
+        has_matching_login: None,
     }
 }
 
@@ -139,7 +141,7 @@ fn confirm_sign_in(
     if let Some(id) = target.map(|entry| entry.uuid) {
         let entry = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
         let changed = remember_sign_in(entry, provider, &page.host, wall_now, latest_for_host);
-        return Ok((answer(Some(entry)), changed));
+        return Ok((answer(Some(entry), None), changed));
     }
 
     let root = db.root_id();
@@ -150,7 +152,7 @@ fn confirm_sign_in(
     entry.set_field("Title", &title, false);
     entry.set_field("URL", &page.origin, false);
     remember_sign_in(&mut entry, provider, &page.host, wall_now, None);
-    let reply = answer(Some(&entry));
+    let reply = answer(Some(&entry), None);
     db.add_entry(root, entry, now)?;
     Ok((reply, true))
 }
@@ -168,7 +170,7 @@ fn refresh_sign_in(
     let target = most_recent(candidates.iter().copied().filter(|e| {
         sign_in_host(e) == Some(host) && sign_in_of(e).is_some_and(|m| m.provider == provider)
     }));
-    let unchanged = answer(lookup_target(&candidates, host));
+    let unchanged = answer(lookup_target(&candidates, host), None);
     let Some(id) = target.map(|entry| entry.uuid) else {
         return Ok((unchanged, false));
     };
@@ -176,7 +178,7 @@ fn refresh_sign_in(
     if !refresh_sign_in_last_used(entry, now) {
         return Ok((unchanged, false));
     }
-    let reply = answer(lookup_target(&matching_logins(db, page_url), host));
+    let reply = answer(lookup_target(&matching_logins(db, page_url), host), None);
     Ok((reply, true))
 }
 
@@ -229,7 +231,13 @@ pub(crate) fn get_social_sign_in(ctx: &Ctx<'_>, url: &str) -> Response {
     };
     ctx.deps
         .session
-        .with_db(|db| answer(lookup_target(&matching_logins(db, url.trim()), &page.host)))
+        .with_db(|db| {
+            let candidates = matching_logins(db, url.trim());
+            answer(
+                lookup_target(&candidates, &page.host),
+                Some(!candidates.is_empty()),
+            )
+        })
         .unwrap_or(Response::Locked)
 }
 
@@ -240,7 +248,7 @@ mod tests {
     use crate::protocol::Request;
     use crate::testing::{error_message, fx, resets_timer, sample_fx, send, Fx};
     use crate::views::wire_id;
-    use mypass_core::entry_ext::ENTRY_TYPE_FIELD;
+    use mypass_core::entry_ext::{UriMatchMode, ENTRY_TYPE_FIELD};
     use mypass_session::dto::SignInEdit;
     use mypass_session::editing::{edit_model, save_entry};
     use mypass_session::session::{LockReason, SaveState};
@@ -299,6 +307,19 @@ mod tests {
         provider.clone()
     }
 
+    fn expected_record_reply(mut lookup: Response) -> Response {
+        let Response::SocialSignIn {
+            enabled: true,
+            has_matching_login,
+            ..
+        } = &mut lookup
+        else {
+            panic!("expected an enabled SocialSignIn, got {lookup:?}");
+        };
+        assert_eq!(has_matching_login.take(), Some(true));
+        lookup
+    }
+
     fn entry_count(f: &Fx) -> usize {
         f.session
             .with_db(|db| db.entries_excluding(&[]).len())
@@ -319,6 +340,53 @@ mod tests {
         f.session
             .with_db(|db| db.find_entry(id).unwrap().history.len())
             .unwrap()
+    }
+
+    #[test]
+    fn social_lookup_reports_matching_logins_without_a_remembered_method() {
+        let (f, ids) = sample_fx();
+        f.session
+            .mutate_tracked(|db, now| {
+                let changed =
+                    db.update_entry(ids.a, now, |entry| entry.set_field("Password", "", true))?;
+                Ok(((), changed))
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        let before = entry_count(&f);
+
+        let matched = serde_json::to_value(get(&f, "https://docs.github.com/en/login")).unwrap();
+        assert_eq!(
+            matched,
+            serde_json::json!({"type": "socialSignIn", "enabled": true, "hasMatchingLogin": true})
+        );
+        let absent = serde_json::to_value(get(&f, "https://github.com.evil.example/")).unwrap();
+        assert_eq!(
+            absent,
+            serde_json::json!({"type": "socialSignIn", "enabled": true, "hasMatchingLogin": false})
+        );
+        assert_eq!(entry_count(&f), before);
+        assert!(!dirty(&f));
+    }
+
+    #[test]
+    fn social_lookup_excludes_addresses_and_ineligible_logins() {
+        let (f, ids) = sample_fx();
+        f.session
+            .mutate_tracked(|db, now| {
+                let changed = db.update_entry(ids.a, now, |entry| {
+                    entry.set_uri_match_mode(UriMatchMode::Never);
+                })?;
+                Ok(((), changed))
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+
+        assert_eq!(
+            serde_json::to_value(get(&f, "https://github.com/")).unwrap(),
+            serde_json::json!({"type": "socialSignIn", "enabled": true, "hasMatchingLogin": false})
+        );
+        assert!(!dirty(&f));
     }
 
     #[test]
@@ -503,6 +571,7 @@ mod tests {
                 provider: Some("google".into()),
                 last_used: Some("2023-11-14T22:13:20.501Z".into()),
                 host: Some("www.example.org".into()),
+                has_matching_login: Some(true),
             }
         );
     }
@@ -515,6 +584,10 @@ mod tests {
         // A subdomain of the stored https://github.com matches through the registrable domain.
         let r = confirm(&f, "https://docs.github.com/en/login?next=/", "github");
         assert_eq!(provider_of(&r).as_deref(), Some("github"));
+        assert!(serde_json::to_value(r)
+            .unwrap()
+            .get("hasMatchingLogin")
+            .is_none());
         assert_eq!(entry_count(&f), before, "an existing login is updated");
         assert_eq!(
             field(&f, ids.a, SIGN_IN_PROVIDER).as_deref(),
@@ -535,9 +608,28 @@ mod tests {
             unreachable!()
         };
         assert_eq!(last_used.as_deref(), Some("2023-11-14T22:13:20.501Z"));
-        // A look-alike host is not the same site.
-        let r = get(&f, "https://github.com.evil.example/");
-        assert_eq!(provider_of(&r), None);
+        let page = "https://github.com.evil.example/";
+        assert_eq!(
+            serde_json::to_value(get(&f, page)).unwrap(),
+            serde_json::json!({"type": "socialSignIn", "enabled": true, "hasMatchingLogin": false})
+        );
+        let inserted = f
+            .session
+            .mutate_tracked(|db, now| {
+                let mut entry = Entry::new(now);
+                entry.set_field("URL", page, false);
+                let id = entry.uuid;
+                db.add_entry(db.root_id(), entry, now)?;
+                Ok((id, true))
+            })
+            .unwrap();
+        let r = confirm(&f, page, "apple");
+        assert_eq!(provider_of(&r).as_deref(), Some("apple"));
+        assert_eq!(entry_count(&f), before + 1);
+        assert_eq!(
+            field(&f, inserted, SIGN_IN_PROVIDER).as_deref(),
+            Some("apple")
+        );
     }
 
     fn host_of(r: &Response) -> Option<String> {
@@ -725,8 +817,8 @@ mod tests {
         let history_before = history_len(&f, ids.a);
         let timestamp_before = field(&f, ids.a, SIGN_IN_LAST_USED);
         f.sched.advance(Duration::from_secs(30));
-        let exact_reply = get(&f, url);
-        let sibling_reply = get(&f, sibling);
+        let exact_reply = expected_record_reply(get(&f, url));
+        let sibling_reply = expected_record_reply(get(&f, sibling));
         for source in REFRESH_SOURCES {
             assert_eq!(record_from(&f, url, "x", source), exact_reply);
             assert_eq!(record_from(&f, sibling, "google", source), sibling_reply);
@@ -830,7 +922,7 @@ mod tests {
 
         // Lookup selects the first exact-host method in document order on a tie; a refresh for a
         // provider no exact-host login uses writes nothing.
-        let before = get(&f, url);
+        let before = expected_record_reply(get(&f, url));
         assert_eq!(provider_of(&before).as_deref(), Some("google"));
         let timestamp_before = field(&f, ids.b, SIGN_IN_LAST_USED);
         for source in REFRESH_SOURCES {
@@ -933,20 +1025,20 @@ mod tests {
             f.session
                 .unlock(secrecy::SecretString::from("pw".to_owned()))
                 .unwrap();
-            let before = get(&f, url);
+            let before = expected_record_reply(get(&f, url));
             assert_eq!(record_from(&f, url, "x", source), before);
             assert_eq!(history_len(&f, ids.a), history_before);
             assert!(!dirty(&f));
 
             f.sched.advance(Duration::from_secs(1));
             let sibling = "https://gist.github.com/";
-            let sibling_reply = get(&f, sibling);
+            let sibling_reply = expected_record_reply(get(&f, sibling));
             assert_eq!(host_of(&sibling_reply).as_deref(), Some("login.github.com"));
             assert_eq!(record_from(&f, sibling, "x", source), sibling_reply);
             assert_eq!(record_from(&f, url, "google", source), before);
             assert!(!dirty(&f));
             let refreshed = record_from(&f, url, "x", source);
-            assert_eq!(refreshed, get(&f, url));
+            assert_eq!(refreshed, expected_record_reply(get(&f, url)));
             assert_ne!(refreshed, before);
             assert_eq!(
                 field(&f, ids.a, SIGN_IN_LAST_USED).as_deref(),
@@ -1014,7 +1106,7 @@ mod tests {
             let plain_history = history_len(&f, plain);
 
             let reply = record_from(&f, url, "github", source);
-            assert_eq!(reply, get(&f, url));
+            assert_eq!(reply, expected_record_reply(get(&f, url)));
             assert_ne!(field(&f, github, SIGN_IN_LAST_USED), github_before);
             assert_eq!(
                 field(&f, github, SIGN_IN_PROVIDER).as_deref(),
@@ -1032,7 +1124,7 @@ mod tests {
 
             // No exact-host login uses Apple: the request stays read-only.
             f.session.flush().unwrap();
-            let before = get(&f, url);
+            let before = expected_record_reply(get(&f, url));
             assert_eq!(record_from(&f, url, "apple", source), before);
             assert!(!dirty(&f));
         }
@@ -1065,6 +1157,20 @@ mod tests {
     }
 
     #[test]
+    fn social_lookup_requires_pairing() {
+        let (f, _) = sample_fx();
+        let reply = f.svc.handle(Request::GetSocialSignIn {
+            token: "tok".to_owned(),
+            url: "https://github.com/login".to_owned(),
+            pairing: None,
+        });
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"type": "pairingRequired"})
+        );
+    }
+
+    #[test]
     fn the_setting_off_answers_disabled_and_touches_nothing() {
         let (f, ids) = sample_fx();
         f.settings
@@ -1077,7 +1183,10 @@ mod tests {
             confirm(&f, "https://github.com/login", "github"),
             disabled()
         );
-        assert_eq!(get(&f, "https://github.com/login"), disabled());
+        assert_eq!(
+            serde_json::to_value(get(&f, "https://github.com/login")).unwrap(),
+            serde_json::json!({"type": "socialSignIn", "enabled": false})
+        );
         // Off wins even over a malformed request: nothing is looked at.
         assert_eq!(confirm(&f, "http://x", "nope"), disabled());
         assert_eq!(field(&f, ids.a, SIGN_IN_PROVIDER), None);
@@ -1092,7 +1201,10 @@ mod tests {
             confirm(&f, "https://github.com/login", "github"),
             Response::Locked
         );
-        assert_eq!(get(&f, "https://github.com/login"), Response::Locked);
+        assert_eq!(
+            serde_json::to_value(get(&f, "https://github.com/login")).unwrap(),
+            serde_json::json!({"type": "locked"})
+        );
         f.session
             .unlock(secrecy::SecretString::from("pw".to_owned()))
             .unwrap();

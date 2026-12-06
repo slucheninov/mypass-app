@@ -561,6 +561,7 @@ pub enum Response {
     /// `lastUsed` (RFC 3339 UTC) are the method remembered for the page, absent when none is;
     /// `host` is the lowercase host the method was recorded on (absent when it was picked in the
     /// app). The extension rings a page's button only when `host` is that page's own host.
+    /// Enabled lookups also report `hasMatchingLogin` regardless of whether a method was remembered.
     SocialSignIn {
         enabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,6 +570,8 @@ pub enum Response {
         last_used: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_matching_login: Option<bool>,
     },
     Error {
         message: String,
@@ -1089,23 +1092,47 @@ mod unlock_protocol_tests {
         let wire = json!({"type": "getSocialSignIn", "token": "t", "url": "https://example.com/"});
         let request: Request = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), wire);
-        assert_eq!(
-            serde_json::to_value(Response::SocialSignIn {
+        let record = Response::SocialSignIn {
+            enabled: true,
+            provider: Some("github".into()),
+            last_used: Some("2026-11-22T10:00:00Z".into()),
+            host: Some("github.com".into()),
+            has_matching_login: None,
+        };
+        let wire = json!({"type": "socialSignIn", "enabled": true, "provider": "github",
+            "lastUsed": "2026-11-22T10:00:00Z", "host": "github.com"});
+        assert_eq!(serde_json::to_value(&record).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Response>(wire).unwrap(), record);
+        let old_lookup = json!({"type": "socialSignIn", "enabled": true});
+        let decoded: Response = serde_json::from_value(old_lookup.clone()).unwrap();
+        assert!(matches!(
+            &decoded,
+            Response::SocialSignIn {
+                has_matching_login: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), old_lookup);
+        for has_matching_login in [true, false] {
+            let lookup = Response::SocialSignIn {
                 enabled: true,
-                provider: Some("github".into()),
-                last_used: Some("2026-11-22T10:00:00Z".into()),
-                host: Some("github.com".into()),
-            })
-            .unwrap(),
-            json!({"type": "socialSignIn", "enabled": true, "provider": "github",
-                "lastUsed": "2026-11-22T10:00:00Z", "host": "github.com"})
-        );
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(has_matching_login),
+            };
+            let wire = json!({"type": "socialSignIn", "enabled": true,
+                "hasMatchingLogin": has_matching_login});
+            assert_eq!(serde_json::to_value(&lookup).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<Response>(wire).unwrap(), lookup);
+        }
         assert_eq!(
             serde_json::to_value(Response::SocialSignIn {
                 enabled: false,
                 provider: None,
                 last_used: None,
                 host: None,
+                has_matching_login: None,
             })
             .unwrap(),
             json!({"type": "socialSignIn", "enabled": false})

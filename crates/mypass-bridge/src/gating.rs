@@ -643,6 +643,7 @@ mod tests {
                 provider: None,
                 last_used: None,
                 host: None,
+                has_matching_login: Some(false),
             },
         ] {
             assert!(r.was_served(), "{r:?}");
