@@ -109,7 +109,12 @@ pub(crate) fn get_autofill_offer(ctx: &Ctx<'_>, url: &str) -> Response {
             let nonce = ctx.autofill_offer_nonce;
             logins = credential_candidates(db, url)
                 .into_iter()
-                .filter(|entry| entry.entry_type() == EntryType::Login)
+                .filter(|entry| {
+                    entry.entry_type() == EntryType::Login
+                        && entry
+                            .field("Password")
+                            .is_some_and(|value| !value.is_empty())
+                })
                 .map(|entry| AutofillOfferLogin {
                     id: format!(
                         "{OFFER_ID_PREFIX}{nonce}:{incarnation}:{}",
@@ -371,6 +376,33 @@ mod tests {
             let json = serde_json::to_value(offer(url)).unwrap();
             assert_eq!(json["type"], "autofillOffer");
             assert_eq!(json["logins"], Value::Array(vec![]));
+        }
+    }
+
+    #[test]
+    fn autofill_offer_excludes_logins_without_a_password() {
+        use crate::testing::{autofill_offer_request, sample_database};
+
+        for missing in [false, true] {
+            let (mut db, ids) = sample_database();
+            let empty = db.find_entry_mut(ids.b).unwrap();
+            empty.set_field("URL", "https://github.com", false);
+            if missing {
+                empty.remove_field("Password");
+            } else {
+                empty.set_field("Password", "", true);
+            }
+            let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+            let url = "https://github.com";
+            assert_eq!(credential_rows(&send(&f, creds(url))).len(), 2);
+            let Response::AutofillOffer { enabled, logins } =
+                f.svc.handle(autofill_offer_request(url, Some(&f.secret)))
+            else {
+                panic!("expected an autofill offer response");
+            };
+            assert!(enabled);
+            assert_eq!(logins.len(), 1);
+            assert_eq!(logins[0].username, "alice");
         }
     }
 
