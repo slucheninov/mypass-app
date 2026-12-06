@@ -384,6 +384,39 @@ test('an intact page gets a retryable reply while its tab or window is in the ba
   assert.equal((await f.request()).type, 'autofillOfferShown');
 });
 
+test('the popup clears both sign-in exception lists and restores the offer', async (t) => {
+  const f = offerFixture({ stored: {
+    socialSignInNeverAsk: [{ host: 'example.com' }], autofillOfferNeverHosts: ['example.com']
+  } });
+  t.after(f.restore);
+  const message = { type: 'clearSocialSignInNeverAsk' };
+  const popup = { id: 'mypass', url: chrome.runtime.getURL('popup.html') };
+  assert.equal((await f.request()).type, 'autofillOfferUnavailable');
+  assert.equal(await f.invoke(message), null);
+  assert.deepStrictEqual(await f.invoke(message, popup), { type: 'ok' });
+  assert.deepStrictEqual(f.stored.socialSignInNeverAsk, []);
+  assert.deepStrictEqual(f.stored.autofillOfferNeverHosts, []);
+  assert.equal((await f.request()).type, 'autofillOfferShown');
+});
+
+test('a restarted worker uses the disabled mirror until the native setting can be rechecked', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = offerFixture({ stored: { autofillOfferEnabled: false } });
+  t.after(f.restore);
+  function restart() {
+    delete require.cache[require.resolve('../background.js')];
+    return require('../background.js').handleRuntimeMessage;
+  }
+  let handler = restart();
+  const request = () => f.invoke({ type: 'autofillOfferRequest' }, f.sender, handler);
+  assert.equal((await request()).type, 'autofillOfferUnavailable');
+  assert.deepStrictEqual(f.native, []);
+  t.mock.timers.tick(60_000);
+  handler = restart();
+  assert.equal((await request()).type, 'autofillOfferShown');
+  assert.deepStrictEqual(f.native, [{ type: 'getAutofillOffer', url: f.sender.url }]);
+});
+
 test('a late native lookup cannot mount after route, removal, disable, lock or transport failure', async () => {
   for (const invalidate of [
     (f) => chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: f.tab.id, frameId: 0 }),

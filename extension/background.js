@@ -2150,7 +2150,9 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
 
 async function handleSocialSignInMessage(message, sender, fromPopup) {
   if (message.type === "clearSocialSignInNeverAsk") {
-    await withSocialSignInProfile(() => writeLocalProfile({ [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [] }));
+    await withSocialSignInProfile(() => withAutofillOfferProfile(() => writeLocalProfile({
+      [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: []
+    })));
     return { type: "ok" };
   }
   if (message.type === "getSocialSignIn") {
@@ -2647,6 +2649,7 @@ function wirePromptCleanup() {
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.storage) wirePromptCleanup();
 
 const AUTOFILL_OFFER_ENABLED_KEY = "autofillOfferEnabled";
+const AUTOFILL_OFFER_CHECKED_AT_KEY = "autofillOfferCheckedAt";
 const AUTOFILL_OFFER_NEVER_KEY = "autofillOfferNeverHosts";
 const AUTOFILL_OFFER_TTL_MS = 60_000;
 const autofillOffers = new Map();
@@ -2659,6 +2662,33 @@ function withAutofillOfferProfile(step) {
   const operation = autofillOfferProfile.then(step);
   autofillOfferProfile = operation.catch(() => {});
   return operation;
+}
+
+function autofillOfferRecentlyDisabled(preference) {
+  const age = Date.now() - preference?.checkedAt;
+  return preference?.enabled === false && age >= 0 && age < AUTOFILL_OFFER_TTL_MS;
+}
+
+async function loadAutofillOfferPreference() {
+  if (autofillOfferMirrored !== undefined) return;
+  const stored = await readProfileStorage(chrome.storage?.local, [
+    AUTOFILL_OFFER_ENABLED_KEY, AUTOFILL_OFFER_CHECKED_AT_KEY
+  ]);
+  const enabled = stored[AUTOFILL_OFFER_ENABLED_KEY];
+  if (typeof enabled !== "boolean") {
+    autofillOfferMirrored = null;
+    return;
+  }
+  let checkedAt = stored[AUTOFILL_OFFER_CHECKED_AT_KEY];
+  if (!enabled && checkedAt === undefined) {
+    // Older profiles only stored the boolean. Give it one bounded cache interval.
+    checkedAt = Date.now();
+    await writeLocalProfile({ [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt });
+  }
+  autofillOfferMirrored = { enabled, checkedAt: Number.isFinite(checkedAt) ? checkedAt : undefined };
+  if (autofillOfferPreference.requestId === 0) {
+    autofillOfferPreference = { ...autofillOfferMirrored, requestId: 0 };
+  }
 }
 
 function readAutofillOfferHosts() {
@@ -2722,11 +2752,16 @@ function observeAutofillOfferState(message, response, requestId, revision, curre
     autofillOfferRevision++;
     for (const record of autofillOffers.values()) revokeAutofillOffer(record);
   }
-  if (autofillOfferMirrored !== enabled) {
+  const needsMirror = () => autofillOfferMirrored?.enabled !== enabled
+    || (!enabled && !autofillOfferRecentlyDisabled(autofillOfferMirrored));
+  if (needsMirror()) {
     void withAutofillOfferProfile(async () => {
-      if (autofillOfferPreference.enabled !== enabled || autofillOfferMirrored === enabled) return;
-      await writeLocalProfile({ [AUTOFILL_OFFER_ENABLED_KEY]: enabled });
-      autofillOfferMirrored = enabled;
+      if (autofillOfferPreference.enabled !== enabled || !needsMirror()) return;
+      const { checkedAt } = autofillOfferPreference;
+      await writeLocalProfile({
+        [AUTOFILL_OFFER_ENABLED_KEY]: enabled, [AUTOFILL_OFFER_CHECKED_AT_KEY]: checkedAt
+      });
+      autofillOfferMirrored = { enabled, checkedAt };
     }).catch(() => {});
   }
 }
@@ -2788,10 +2823,11 @@ async function requestAutofillOffer(sender) {
   record.timer = setTimeout(() => revokeAutofillOffer(record), AUTOFILL_OFFER_TTL_MS);
   let acknowledged = false;
   try {
-    const hosts = await withAutofillOfferProfile(readAutofillOfferHosts);
-    const canLookUp = () => liveAutofillOffer(record)
-      && !(autofillOfferPreference.enabled === false
-        && Date.now() - autofillOfferPreference.checkedAt < AUTOFILL_OFFER_TTL_MS);
+    const hosts = await withAutofillOfferProfile(async () => {
+      await loadAutofillOfferPreference();
+      return readAutofillOfferHosts();
+    });
+    const canLookUp = () => liveAutofillOffer(record) && !autofillOfferRecentlyDisabled(autofillOfferPreference);
     if (hosts.includes(record.hostname) || !canLookUp()) return OFFER_UNAVAILABLE;
     const refusal = await autofillOfferPageRefusal(record);
     if (refusal) return refusal;
@@ -3269,6 +3305,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 wireAutofillOfferCleanup();
+if (chrome.storage?.local) void withAutofillOfferProfile(loadAutofillOfferPreference).catch(() => {});
 
 // MV3 requires proxy listeners to be registered synchronously in the first turn of the
 // event loop — never inside a callback — or Chrome will not deliver events to a worker
