@@ -852,3 +852,257 @@ test('disabling the overlay disconnects its body observer and stops layout check
   assert.equal(w.observers[0].connected, false);
   assert.equal(w.intervals.size, 0);
 });
+
+const { createSocialSaveCardPage } = require('../content.js');
+const createSocialSaveSheet = (env) => require('../shared/social-save-sheet.js').createController(env);
+const { harness: sheetHarness, click: clickSheet } = require('./pageSheetHarness.js');
+const worker = { id: 'mypass', url: 'chrome-extension://mypass/background-loader.js' };
+const pageUrl = 'https://shop.example/login';
+const origin = 'https://shop.example';
+const clickMessage = { type: 'recordSocialSignIn', pageUrl, provider: 'github', source: 'click' };
+const show = {
+  type: 'socialSaveCardShow', cardId: 'one', pageUrl, origin,
+  host: 'shop.example', provider: 'github', deadlineMs: 66_000
+};
+const request = { type: 'socialSaveCardRequest' };
+const unavailable = { type: 'socialSaveCardUnavailable' };
+
+function saveCardPage({ hidden = false, send = () => Promise.resolve(unavailable) } = {}) {
+  const w = world();
+  const requests = [];
+  const shown = [];
+  const dismissed = [];
+  let higher = false;
+  let clock = 6000;
+  let disposals = 0;
+  w.win.performance = { timeOrigin: 5000 };
+  w.doc.hidden = hidden;
+  Object.assign(w.env.location, { protocol: 'https:', origin });
+  const coordinator = createSocialSaveCardPage({
+    window: w.win, document: w.doc, location: w.env.location, now: () => clock,
+    workerId: worker.id, workerUrl: worker.url, higherPriorityOpen: () => higher,
+    send(msg) { requests.push(msg); return send(msg); },
+    sheet: {
+      show(model) { shown.push(model); return true; },
+      dismiss(model) { dismissed.push(model); },
+      dispose() { disposals++; }
+    }
+  });
+  const activate = (type, isTrusted = true) => w.win.dispatch(type, { isTrusted });
+  const hide = (value, isTrusted = true) => {
+    w.doc.hidden = value;
+    w.doc.dispatch('visibilitychange', { isTrusted });
+  };
+  return {
+    ...w, coordinator, requests, shown, dismissed, activate, hide,
+    clickProvider: () => coordinator.noteProviderClick(clickMessage, clock),
+    advance: (ms) => { clock += ms; },
+    setHigher: () => { higher = true; },
+    disposals: () => disposals
+  };
+}
+
+const settle = () => new Promise(setImmediate);
+
+test('OAuth popup return asks once after the initiating page loses and regains focus', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  assert.deepEqual(w.requests, [request]);
+  await settle();
+  w.clickProvider();
+  assert.equal(w.requests.length, 1);
+  w.activate('focus');
+  w.activate('blur', false);
+  w.activate('focus', false);
+  assert.equal(w.requests.length, 1);
+  w.activate('blur');
+  w.activate('focus', false);
+  assert.equal(w.requests.length, 1);
+  w.activate('focus');
+  w.hide(false);
+  w.activate('focus');
+  assert.deepEqual(w.requests, [request, request]);
+});
+
+test('an outstanding landing request cannot mount a card after a new click until OAuth returns', async () => {
+  let finish;
+  const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
+  w.coordinator.start();
+  w.clickProvider();
+  assert.equal(w.coordinator.handleMessage(show, worker), undefined);
+  w.activate('blur');
+  w.activate('focus');
+  assert.equal(w.requests.length, 1);
+  finish(unavailable);
+  await settle();
+  assert.equal(w.requests.length, 2);
+  assert.equal(w.coordinator.handleMessage({ ...show, cardId: 'return' }, worker)?.type, 'socialSaveCardMounted');
+});
+
+test('hidden landing waits for trusted visible activation and OAuth can return by visibility alone', async () => {
+  const w = saveCardPage({ hidden: true });
+  w.coordinator.start();
+  w.activate('focus');
+  w.hide(false, false);
+  assert.deepEqual(w.requests, []);
+  w.hide(false);
+  assert.deepEqual(w.requests, [request]);
+  await settle();
+  w.clickProvider();
+  w.hide(true);
+  w.hide(false);
+  assert.deepEqual(w.requests, [request, request]);
+});
+
+test('the same-document trigger ignores frame observations and expires after ten minutes', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  await settle();
+  w.coordinator.noteProviderClick({ ...clickMessage, source: 'frame' }, 6000);
+  w.activate('blur');
+  w.activate('focus');
+  assert.equal(w.requests.length, 1);
+  w.clickProvider();
+  w.activate('blur');
+  w.advance(600_001);
+  w.activate('focus');
+  w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 6000, lastSeen: 6000 });
+  assert.equal(w.requests.length, 1);
+});
+
+for (const trigger of ['landing', 'popup return']) {
+  test(`a held storage write retries once after the ${trigger} request settles`, async () => {
+    let finish;
+    const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
+    w.coordinator.start();
+    if (trigger === 'popup return') {
+      finish(unavailable);
+      await settle();
+      w.clickProvider();
+      w.activate('blur');
+      w.advance(100);
+      w.activate('focus');
+    }
+    const before = w.requests.length;
+    const at = trigger === 'landing' ? 4999 : 6001;
+    const observed = { provider: 'github', firstSeen: at, lastSeen: at };
+    w.coordinator.noteObservationChanged(undefined);
+    w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 5500, lastSeen: 5500 });
+    w.coordinator.noteObservationChanged(observed);
+    w.coordinator.noteObservationChanged({ ...observed });
+    assert.equal(w.requests.length, before);
+    finish(unavailable);
+    await settle();
+    assert.equal(w.requests.length, before + 1);
+    w.coordinator.noteObservationChanged({ ...observed });
+    finish(unavailable);
+    await settle();
+    assert.equal(w.requests.length, before + 1);
+  });
+}
+
+test('show and dismiss require the exact worker, a live route and a fresh card ID', async () => {
+  const w = saveCardPage();
+  const handle = (model, sender = worker) => w.coordinator.handleMessage(model, sender);
+  assert.equal(handle(show), undefined, 'no request authorized this show');
+  w.coordinator.start();
+  assert.equal(handle(show, { ...worker, url: 'chrome-extension://mypass/popup.html' }), undefined);
+  assert.equal(handle(show, { ...worker, tab: { id: 1 } }), undefined);
+  assert.equal(handle({ ...show, pageUrl: origin + '/other' }), undefined);
+  assert.equal(handle({ ...show, origin: 'https://other.example' }), undefined);
+  assert.equal(handle({ ...show, deadlineMs: 6000 }), undefined);
+  assert.deepEqual(handle(show), { type: 'socialSaveCardMounted', cardId: 'one' });
+  assert.deepEqual(w.shown, [show]);
+  handle({ type: 'socialSaveCardDismiss', cardId: 'old', reason: 'locked' });
+  handle({ type: 'socialSaveCardDismiss', cardId: 'one' }, { ...worker, url: 'wrong' });
+  assert.deepEqual(w.dismissed, []);
+  handle({ type: 'socialSaveCardDismiss', cardId: 'one', reason: 'locked' });
+  assert.deepEqual(w.dismissed, [{ cardId: 'one', reason: 'locked' }]);
+  assert.equal(handle(show), undefined);
+  await settle();
+  const retry = { type: 'socialSaveCardRetry', pageUrl, origin };
+  handle(retry, { ...worker, url: 'wrong' });
+  handle({ ...retry, pageUrl: origin + '/other' });
+  handle({ ...retry, origin: 'https://other.example' });
+  assert.equal(w.requests.length, 1);
+  handle(retry);
+  assert.equal(w.requests.length, 2);
+});
+
+for (const winner of [
+  { type: 'autofillOfferShow', pageUrl, origin },
+  { type: 'passkeySheetShow', originUrl: origin }
+]) {
+  test(`${winner.type} takes priority over an already mounted social card`, () => {
+    const w = saveCardPage();
+    w.coordinator.start();
+    assert.equal(w.coordinator.handleMessage(show, worker)?.type, 'socialSaveCardMounted');
+    w.setHigher();
+    w.coordinator.handleMessage(winner, { ...worker, url: 'wrong' });
+    assert.deepEqual(w.dismissed, []);
+    w.coordinator.handleMessage(winner, worker);
+    assert.deepEqual(w.dismissed, [{ cardId: 'one' }]);
+    assert.equal(w.coordinator.handleMessage({ ...show, cardId: 'two' }, worker), undefined);
+  });
+}
+
+for (const invalidatedBy of ['route', 'pagehide', 'dispose']) {
+  test(`${invalidatedBy} discards triggers and pending retries`, async () => {
+    let finish;
+    const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
+    w.coordinator.start();
+    w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 4999, lastSeen: 4999 });
+    if (invalidatedBy === 'route') {
+      w.env.location.href = origin + '/other';
+      w.activate('popstate');
+      w.env.location.href = pageUrl;
+    } else if (invalidatedBy === 'pagehide') {
+      w.activate('pagehide');
+    } else {
+      w.coordinator.dispose();
+      assert.equal(w.disposals(), 1);
+      assert.equal(w.doc.listeners.length + w.win.listeners.length, 0);
+    }
+    finish(unavailable);
+    await settle();
+    w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin }, worker);
+    assert.equal(w.requests.length, 1);
+    assert.equal(w.coordinator.handleMessage(show, worker), undefined);
+  });
+}
+
+test('the ring emits only the trusted provider click hook before reporting it', () => {
+  const w = world();
+  const observed = [];
+  w.env.onProviderClick = (message, at) => observed.push([message, at, w.sent.length]);
+  social.startPage(w.env);
+  w.doc.dispatch('click', { isTrusted: false, target: w.button });
+  w.click();
+  assert.deepEqual(observed, [[clickMessage, w.env.now(), 1]]);
+  assert.deepEqual(w.sent, [{ type: 'getSocialSignIn', url: pageUrl }, clickMessage]);
+});
+
+for (const hasButton of [true, false]) {
+  test(`successful card Save refreshes the ring ${hasButton ? 'with' : 'without'} a provider button`, async () => {
+    const w = world();
+    if (!hasButton) w.buttons.length = 0;
+    w.replies.push({ type: 'socialSignIn', enabled: true });
+    const ring = social.startPage(w.env);
+    const h = sheetHarness((env) => {
+      const createElement = env.document.createElement;
+      env.document.createElement = (tag) => Object.assign(createElement(tag), { dataset: {} });
+      return createSocialSaveSheet({ ...env, onObservationChanged: () => ring.refresh() });
+    });
+    h.controller.show({ ...show, deadlineMs: 60_000 });
+    w.replies.push(remembered);
+    h.elapsed(500);
+    await Promise.resolve();
+    clickSheet(h.button('save'));
+    await settle();
+    assert.deepEqual(w.types(), ['getSocialSignIn', 'getSocialSignIn']);
+    assert.equal(ring.snapshot().ringed, hasButton ? w.button : null);
+    ring.stop();
+    ring.refresh();
+    assert.equal(w.sent.length, 2);
+  });
+}

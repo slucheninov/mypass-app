@@ -77,6 +77,7 @@
         "shared/page-sheet.js",
         "shared/passkey-sheet.js",
         "shared/autofill-offer-sheet.js",
+        "shared/social-save-sheet.js",
         "content.js"
       ],
       "run_at": "document_idle"

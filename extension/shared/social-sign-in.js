@@ -860,7 +860,11 @@ var mypassSocialSignIn = (function () {
     function onClick(event) {
       // Closed-shadow clicks retarget to our host at the document's capture listener.
       if (enabled !== true || (highlight && event.target === highlight.host)) return;
-      send(recordMessageForClick(event, context()));
+      var clickContext = context();
+      var message = recordMessageForClick(event, clickContext);
+      if (!message) return;
+      env.onProviderClick?.(message, clickContext.now);
+      send(message);
     }
     function onBlur(event) {
       if (enabled !== true) return;
@@ -906,6 +910,7 @@ var mypassSocialSignIn = (function () {
 
     return {
       stop: stop,
+      refresh: guarded(function () { if (enabled === true) lookUp(); }),
       snapshot: function () {
         return { enabled: enabled, remembered: remembered, ringed: highlight ? highlight.target : null, stopped: stopped };
       }

@@ -206,3 +206,15 @@ test('autofill offer strings are available in all four catalogs', () => {
     assert.ok(catalog.autofillOfferTitle.placeholders?.host);
   }
 });
+
+test('social save card strings have the required placeholders in all four catalogs', () => {
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    for (const key of ['socialSaveCardTitle', 'socialSaveCardQuestion', 'socialSaveCardSaved']) {
+      assert.ok(catalog[key]?.message.trim(), `${locale}: ${key}`);
+      assert.deepEqual(placeholdersOf(catalog[key]), placeholdersOf(english[key]));
+    }
+    assert.deepEqual(catalog.socialSaveCardTitle.placeholders, {
+      provider: { content: '$1' }, host: { content: '$2' }
+    });
+  }
+});

@@ -88,7 +88,8 @@ var mypassPageSheet = (function () {
   `;
 
   function mountPageSheet({
-    document, deadlineMs, now, onUnavailable, onEscape, onClose, focusPolicy, trackPanelOcclusion = false
+    document, deadlineMs, now, onUnavailable, onEscape, onClose, focusPolicy,
+    trackPanelOcclusion = false, onFirstVisible
   }) {
     const view = document.defaultView;
     if (typeof view.IntersectionObserver !== 'function'
@@ -208,6 +209,10 @@ var mypassPageSheet = (function () {
 
     function onVisibilityChange(event) {
       if (event.isTrusted !== true || !isLive()) return;
+      if (onFirstVisible && !sawVisiblePanel && !document.hidden) {
+        observer.unobserve(dialog);
+        observer.observe(dialog);
+      }
       restartVisibilityClocks(view.performance.now());
       updateGeometryFrame();
     }
@@ -295,14 +300,16 @@ var mypassPageSheet = (function () {
     }
 
     function recordVisibility(entries) {
-      if (closed) return;
+      if (closed || (onFirstVisible && !isLive())) return;
       let hostRect;
       for (const { target, isVisible } of entries) {
         if (target === dialog) {
-          if (isVisible === true) {
+          if (isVisible === true && (!onFirstVisible || !document.hidden)) {
+            const first = !sawVisiblePanel;
             sawVisiblePanel = true;
             clearVisibilityTimer();
             if (!trackPanelOcclusion) observer.unobserve(target);
+            if (first) onFirstVisible?.();
           } else if (trackPanelOcclusion) {
             armVisibilityTimer();
           }
