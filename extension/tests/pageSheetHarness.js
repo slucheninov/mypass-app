@@ -8,7 +8,7 @@ function event(type, fields = {}) {
     bubbles: true,
     isTrusted: true,
     preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() {},
+    stopPropagation() { this.propagationStopped = true; },
     ...fields
   };
 }
@@ -23,9 +23,6 @@ function harness(createController, { visibility = true, supported = true, tracks
   let focused = true;
   document.hasFocus = () => focused;
   document.hidden = false;
-  document.removeEventListener = (type, listener) => {
-    document.listeners[type] = (document.listeners[type] || []).filter((fn) => fn !== listener);
-  };
   // miniDom exposes every shadow root and does not retarget focus. Model those browser
   // boundaries here while keeping the actual render tree and action listeners under test.
   document.createElement = (tag) => {

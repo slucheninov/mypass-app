@@ -57,6 +57,29 @@ test('one row uses a primary action without stealing focus; multiple rows are or
   assert.deepEqual(multi.sent, [action('signIn', second.selectionId)]);
 });
 
+test('an unnamed candidate gets a localized label and keeps its selection handle', () => {
+  const h = harness();
+  const unnamed = { selectionId: 'private-untitled', title: ' ', username: '' };
+  assert.equal(h.controller.show({ ...model, rows: [row, unnamed] }), true);
+  const candidate = h.button(t('untitled'), true);
+  assert.equal(candidate.getAttribute('aria-label'), t('untitled'));
+  assert.equal(candidate.querySelector('bdi').getAttribute('data-label'), t('untitled'));
+  h.elapsed(500);
+  click(candidate);
+  assert.deepEqual(h.sent, [action('signIn', unnamed.selectionId)]);
+});
+
+test('attribute-backed labels set paragraph direction from generated text', () => {
+  const h = harness();
+  const username = '\u{5e9}\u{5dc}\u{5d5}\u{5dd}!';
+  h.controller.show({ ...model, rows: [{ ...row, username }] });
+  const label = h.shadow.querySelector('bdi.secondary');
+  assert.equal(label.getAttribute('data-label'), username);
+  assert.equal(label.textContent, '');
+  assert.match(h.shadow.adoptedStyleSheets[0].cssText,
+    /\[data-label\]\s*\{[^}]*display:\s*block;[^}]*unicode-bidi:\s*plaintext;/);
+});
+
 test('trusted close and Escape dismiss without the guard or consuming page Escape', () => {
   const h = harness({ visibility: false });
   h.controller.show(model);
@@ -64,7 +87,9 @@ test('trusted close and Escape dismiss without the guard or consuming page Escap
   click(close, false);
   key(h.prior, 'Escape', { isTrusted: false });
   assert.deepEqual(h.sent, []);
-  assert.equal(key(h.prior, 'Escape').defaultPrevented, undefined);
+  const escape = key(h.prior, 'Escape');
+  assert.equal(escape.defaultPrevented, undefined);
+  assert.equal(escape.propagationStopped, undefined);
   assert.deepEqual(h.sent, [action('dismiss')]);
   const c = harness({ visibility: false });
   c.controller.show(model);
@@ -113,6 +138,25 @@ test('unsupported, obscured and expired offers cannot activate', () => {
   click(expired.button('autofillOfferSignIn'));
   assert.deepEqual(expired.sent, [action('unavailable')]);
   assert.equal(expired.host.isConnected, false);
+});
+
+test('recovery cancels the offer occlusion timer and sustained coverage retires it', () => {
+  const h = harness();
+  h.controller.show({ ...model, deadlineMs: 6000 });
+  const panel = h.shadow.querySelector('[role="dialog"]');
+  h.elapsed(500);
+  h.visibility(panel, false);
+  h.elapsed(1499);
+  h.visibility(panel, true, true);
+  h.elapsed(1);
+  assert.equal(h.host.isConnected, true);
+  h.visibility(panel, false);
+  h.elapsed(1499);
+  assert.equal(h.host.isConnected, true);
+  h.elapsed(1);
+  assert.deepEqual(h.sent, [action('unavailable')]);
+  assert.equal(h.host.isConnected, false);
+  assert.equal(h.pendingTimers, 0);
 });
 
 test('a failed exception write leaves a localized status and only Close', async () => {

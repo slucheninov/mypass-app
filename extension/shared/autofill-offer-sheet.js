@@ -29,7 +29,7 @@ var mypassAutofillOfferSheet = (function () {
         void sendAction(model, 'dismiss');
       };
       const shell = mountPageSheet({
-        document, deadlineMs: model.deadlineMs, now,
+        document, deadlineMs: model.deadlineMs, now, trackPanelOcclusion: true,
         onEscape: dismiss,
         onUnavailable: () => void sendAction(model, 'unavailable'),
         onClose(reason) {
@@ -45,10 +45,16 @@ var mypassAutofillOfferSheet = (function () {
       const body = element('div');
       dialog.appendChild(body);
 
-      function summary(parent, row) {
-        parent.appendChild(summaryLabel('bdi', row.title));
-        if (row.username) {
-          const account = summaryLabel('bdi', row.username);
+      function rowLabels(row) {
+        const labels = [row.title, row.username].filter((label) => label?.trim());
+        return labels.length ? labels : [t('untitled')];
+      }
+
+      function summary(parent, labels) {
+        const [title, username] = labels;
+        parent.appendChild(summaryLabel('bdi', title));
+        if (username) {
+          const account = summaryLabel('bdi', username);
           account.setAttribute('class', 'secondary');
           parent.appendChild(account);
         }
@@ -62,13 +68,14 @@ var mypassAutofillOfferSheet = (function () {
       const rows = element('ul');
       for (const row of model.rows) {
         const item = element('li');
+        const labels = rowLabels(row);
         if (model.rows.length === 1) {
           item.setAttribute('class', 'candidate');
-          summary(item, row);
+          summary(item, labels);
         } else {
           const select = button(item, '', () => signIn(row), { className: 'candidate', needsVisibility: true });
-          summary(select, row);
-          select.setAttribute('aria-label', [row.title, row.username].filter(Boolean).join(', '));
+          summary(select, labels);
+          select.setAttribute('aria-label', labels.join(', '));
         }
         rows.appendChild(item);
       }
@@ -80,7 +87,7 @@ var mypassAutofillOfferSheet = (function () {
         const label = t('autofillOfferSignIn');
         const primary = button(actions, label, () => signIn(row),
           { className: 'primary', needsVisibility: true });
-        primary.setAttribute('aria-label', [label, row.title, row.username].filter(Boolean).join(', '));
+        primary.setAttribute('aria-label', [label, ...rowLabels(row)].join(', '));
       }
       button(actions, t('autofillOfferNever'), async () => {
         // Keep only Close actionable while the profile storage write is pending.

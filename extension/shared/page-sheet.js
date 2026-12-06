@@ -82,11 +82,13 @@ var mypassPageSheet = (function () {
     .danger { background: var(--danger); }
     .close { font-size: 20px; line-height: 1; padding: 7px 10px; }
     .candidate { display: grid; gap: 2px; width: 100%; }
+    /* Resolve each generated label as its own bidi paragraph, including punctuation. */
+    [data-label] { display: block; unicode-bidi: plaintext; }
     [data-label]::before { content: attr(data-label); }
   `;
 
   function mountPageSheet({
-    document, deadlineMs, now, onUnavailable, onEscape, onClose, focusPolicy
+    document, deadlineMs, now, onUnavailable, onEscape, onClose, focusPolicy, trackPanelOcclusion = false
   }) {
     const view = document.defaultView;
     if (typeof view.IntersectionObserver !== 'function'
@@ -157,7 +159,7 @@ var mypassPageSheet = (function () {
       const restore = restoreFocus && ownsFocus() && priorFocus?.isConnected;
       closed = true;
       view.clearTimeout(timer);
-      view.clearTimeout(visibilityTimer);
+      clearVisibilityTimer();
       stopGeometryFrame();
       observer.disconnect();
       document.removeEventListener('visibilitychange', onVisibilityChange, true);
@@ -278,14 +280,32 @@ var mypassPageSheet = (function () {
       stopGeometryFrame();
     }
 
+    function clearVisibilityTimer() {
+      view.clearTimeout(visibilityTimer);
+      visibilityTimer = undefined;
+    }
+
+    function armVisibilityTimer() {
+      if (visibilityTimer !== undefined) return;
+      const watchdog = view.setTimeout(() => {
+        recordVisibility(observer.takeRecords());
+        if (!closed && visibilityTimer === watchdog && now() < deadlineMs) unavailable();
+      }, SHEET_VISIBILITY_TIMEOUT_MS);
+      visibilityTimer = watchdog;
+    }
+
     function recordVisibility(entries) {
       if (closed) return;
       let hostRect;
       for (const { target, isVisible } of entries) {
-        if (target === dialog && isVisible === true) {
-          sawVisiblePanel = true;
-          view.clearTimeout(visibilityTimer);
-          observer.unobserve(target);
+        if (target === dialog) {
+          if (isVisible === true) {
+            sawVisiblePanel = true;
+            clearVisibilityTimer();
+            if (!trackPanelOcclusion) observer.unobserve(target);
+          } else if (trackPanelOcclusion) {
+            armVisibilityTimer();
+          }
         }
         if (buttonVisibility.has(target)) {
           if (isVisible === true) {
@@ -351,10 +371,7 @@ var mypassPageSheet = (function () {
       view.addEventListener('scroll', onGeometryChange);
       dialog.addEventListener('scroll', onGeometryChange);
       timer = view.setTimeout(() => close(true, 'expired'), Math.max(0, deadlineMs - now()));
-      visibilityTimer = view.setTimeout(() => {
-        recordVisibility(observer.takeRecords());
-        if (!closed && now() < deadlineMs && !sawVisiblePanel) unavailable();
-      }, SHEET_VISIBILITY_TIMEOUT_MS);
+      armVisibilityTimer();
       observer.observe(dialog);
       document.documentElement.appendChild(host);
       return isLive();
