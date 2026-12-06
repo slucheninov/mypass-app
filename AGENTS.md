@@ -203,6 +203,8 @@ change is done.
   timestamp intact. Merge selects the sign-in fields together by the latest use or editor revision
   independently of entry content. An explicit editor change or clear takes priority over use
   at the same timestamp.
+  Last-write-wins lets an editor change or clear inherit a future sign-in timestamp from a
+  device with a skewed clock so it can supersede the recorded state.
 - **Domain matching.** Always through the Public Suffix List; never suffix heuristics. Credentials
   are offered only on `https` pages: a target whose parsed scheme is not `https` never matches (no
   localhost or IP exception), an `http://` entry is treated as `https://`, and a scheme-less target is

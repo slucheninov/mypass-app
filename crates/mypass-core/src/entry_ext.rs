@@ -16,6 +16,14 @@ pub const SIGN_IN_HOST: &str = "MyPass.SignIn.host";
 /// The revision of the method chosen or cleared in the editor, RFC 3339 UTC.
 pub const SIGN_IN_EDITED: &str = "MyPass.SignIn.edited";
 
+/// Whether the field belongs to the entry's sign-in state.
+pub fn is_sign_in_field(key: &str) -> bool {
+    matches!(
+        key,
+        SIGN_IN_EDITED | SIGN_IN_HOST | SIGN_IN_LAST_USED | SIGN_IN_PROVIDER
+    )
+}
+
 /// Parses the stored sign-in time for both display and merge ranking.
 pub fn sign_in_time(entry: &Entry, key: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(entry.field(key)?)

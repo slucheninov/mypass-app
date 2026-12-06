@@ -27,7 +27,9 @@ use crate::queries::{live_entries, passkey_fingerprint, passkey_meta, person_of,
 use crate::session::{SessionError, VaultSession};
 use crate::sign_in::{set_sign_in_provider, sign_in_of};
 use mypass_core::duplicates::{are_duplicate_logins, merge_login_content};
-use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode, ENTRY_TYPE_FIELD};
+use mypass_core::entry_ext::{
+    is_sign_in_field, EntryExt, EntryType, UriMatchMode, ENTRY_TYPE_FIELD,
+};
 use mypass_core::passkey::PasskeyRecord;
 use mypass_core::TotpConfig;
 use mypass_kdbx::{Attachment, Database, Entry, Group};
@@ -1133,6 +1135,7 @@ fn revealable_fields(version: &Entry, changed: &[String]) -> Vec<HistoryReveal> 
 /// Restores the version named by `revision` (as listed by [`history`]), never by its position,
 /// which shifts when a sync adds or trims a version: a stale name answers `NotFound` and changes
 /// nothing. The current state is snapshotted into history first, so the restore is itself undoable.
+/// The live sign-in state survives the restore.
 pub fn restore_history(
     session: &VaultSession,
     id: Uuid,
@@ -1140,10 +1143,13 @@ pub fn restore_history(
 ) -> Result<(), SessionError> {
     session.mutate(|db, now| {
         let entry = find_entry(db, id)?;
-        let old = history_revision(entry, revision)
+        let mut old = history_revision(entry, revision)
             .cloned()
             .ok_or(SessionError::NotFound)?;
         db.update_entry(id, now, |entry| {
+            old.fields.retain(|field| !is_sign_in_field(&field.key));
+            entry.fields.retain(|field| is_sign_in_field(&field.key));
+            old.fields.append(&mut entry.fields);
             entry.fields = old.fields;
             entry.string_arrays = old.string_arrays;
             entry.attachments = old.attachments;
@@ -2778,6 +2784,64 @@ mod tests {
     }
 
     #[test]
+    fn restore_history_preserves_current_sign_in_method_or_clear() {
+        use crate::sign_in::{
+            SignInProvider, SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+        };
+
+        for clear in [false, true] {
+            let f = fx();
+            let id = f.create(|m| m.password = "old".into());
+            f.session
+                .mutate(|db, _| {
+                    let entry = db.find_entry_mut(id).unwrap();
+                    entry.set_field(SIGN_IN_PROVIDER, "google", false);
+                    entry.set_field(SIGN_IN_HOST, "old.example.com", false);
+                    entry.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:12:20Z", false);
+                    Ok(())
+                })
+                .unwrap();
+            f.edit(id, |m| {
+                m.password = "new".into();
+                m.sign_in_edit = if clear {
+                    SignInEdit::Clear
+                } else {
+                    SignInEdit::Set {
+                        provider: SignInProvider::Github,
+                    }
+                };
+            });
+            if !clear {
+                f.session
+                    .mutate(|db, _| {
+                        let entry = db.find_entry_mut(id).unwrap();
+                        entry.set_field(SIGN_IN_HOST, "new.example.com", false);
+                        entry.set_field(SIGN_IN_LAST_USED, "2023-11-14T22:14:20Z", false);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let before = f.entry(id);
+            assert!(before.field(SIGN_IN_EDITED).is_some());
+            restore_history(&f.session, id, &revision(&f, id, 0)).unwrap();
+            let restored = f.entry(id);
+            assert_eq!(restored.field("Password"), Some("old"));
+            for key in [
+                SIGN_IN_PROVIDER,
+                SIGN_IN_HOST,
+                SIGN_IN_LAST_USED,
+                SIGN_IN_EDITED,
+            ] {
+                assert_eq!(
+                    restored.field(key),
+                    before.field(key),
+                    "{key} after clear={clear}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn restore_history_restores_the_listed_version_after_one_is_prepended() {
         let f = fx();
         let id = f.create(|m| m.password = "first".into());
@@ -3606,7 +3670,8 @@ mod tests {
         use crate::dto::{Category, EntryQuery, Scope, SortKey, SortOrder};
         use crate::queries::{entry_detail, list_entries, SearchScope};
         use crate::sign_in::{
-            record_sign_in, SignInProvider, SIGN_IN_HOST, SIGN_IN_LAST_USED, SIGN_IN_PROVIDER,
+            record_sign_in, SignInProvider, SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED,
+            SIGN_IN_PROVIDER,
         };
         let f = fx();
         let id = f.create(|m| {
@@ -3618,6 +3683,7 @@ mod tests {
         });
         let e = f.entry(id);
         assert_eq!(e.field(SIGN_IN_PROVIDER), Some("google"));
+        assert!(e.field(SIGN_IN_EDITED).is_some());
         assert_eq!(e.field(SIGN_IN_LAST_USED), None);
         assert_eq!(f.model(id).sign_in_provider, Some(SignInProvider::Google));
         // Reserved: never a custom-field row in the detail or the editor.
@@ -3731,11 +3797,13 @@ mod tests {
                 assert_eq!(sign_in_of(entry).map(|s| s.provider), expected);
                 assert_eq!(sign_in_of(entry).and_then(|s| s.last_used), None);
                 assert_eq!(sign_in_host(entry), None);
-                let used_again = mypass_core::merge::merge(&merged, &later);
-                assert_eq!(
-                    sign_in_of(used_again.find_entry(id).unwrap()).map(|s| s.provider),
-                    Some(SignInProvider::Github)
-                );
+                for (left, right) in [(&merged, &later), (&later, &merged)] {
+                    let used_again = mypass_core::merge::merge(left, right);
+                    assert_eq!(
+                        sign_in_of(used_again.find_entry(id).unwrap()).map(|s| s.provider),
+                        Some(SignInProvider::Github)
+                    );
+                }
             }
         }
     }

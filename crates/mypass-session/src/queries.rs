@@ -1973,6 +1973,10 @@ mod tests {
             "MyPass.URIMatchMode",
             "MyPass.EntryType",
             "MyPass.Address.city",
+            "MyPass.SignIn.provider",
+            "MyPass.SignIn.lastUsed",
+            "MyPass.SignIn.host",
+            "MyPass.SignIn.edited",
         ] {
             assert!(Entry::is_reserved_key(key), "{key}");
         }
