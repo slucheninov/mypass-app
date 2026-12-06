@@ -25,6 +25,9 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
   const retries = [];
   const actionReplies = [];
   const observers = [];
+  const mutations = [];
+  const intervals = new Map();
+  let nextInterval = 0;
   const context = { alive: true };
   let rect = { left: 10, top: 20, width: 100, height: 40 };
   const button = {
@@ -40,6 +43,7 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
       tagName, children: [], attributes: {}, style: { cssText: '' }, textContent: '',
       setAttribute(name, value) { this.attributes[name] = value; },
       appendChild(child) { this.children.push(child); },
+      getBoundingClientRect() { return { width: 140, height: 22 }; },
       attachShadow({ mode }) {
         this.shadowMode = mode;
         this.shadow = element('#shadow-root');
@@ -50,11 +54,16 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
   const doc = Object.assign(eventTarget(), {
     querySelectorAll: () => buttons,
     body: { tagName: 'BODY' },
-    documentElement: { appendChild(node) { rendered.push(node); node.remove = () => rendered.splice(rendered.indexOf(node), 1); } },
+    documentElement: {
+      clientWidth: 800, clientHeight: 600,
+      appendChild(node) { rendered.push(node); node.remove = () => rendered.splice(rendered.indexOf(node), 1); },
+    },
     createElement: element,
   });
   const win = Object.assign(eventTarget(), {
     scrollX: 0, scrollY: 0, navigator: {}, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+    setInterval(fn) { intervals.set(++nextInterval, fn); return nextInterval; },
+    clearInterval(id) { intervals.delete(id); },
   });
   const changed = { fns: [], addListener(fn) { this.fns.push(fn); }, removeListener(fn) { this.fns = this.fns.filter((f) => f !== fn); } };
   const sent = [];
@@ -76,6 +85,7 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
     now: () => 1_800_000_000_000,
     setTimeout: (fn, ms) => retries.push({ fn, ms }),
     requestAnimationFrame: (fn) => (queueFrames ? frames.push(fn) : fn()),
+    cancelAnimationFrame(id) { if (id > 0) frames[id - 1] = () => {}; },
     contextAlive: () => context.alive,
     ResizeObserver: class {
       constructor(callback) { this.callback = callback; this.observed = []; this.connected = true; observers.push(this); }
@@ -83,9 +93,17 @@ function world({ stored, host = 'shop.example', queueFrames = false } = {}) {
       disconnect() { this.connected = false; this.observed = []; }
       fire() { this.callback([]); }
     },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; this.connected = false; mutations.push(this); }
+      observe(node, options) { this.connected = true; this.node = node; this.options = options; }
+      disconnect() { this.connected = false; }
+    },
   };
   return {
-    env, button, buttons, rendered, sent, replies, actionReplies, frames, retries, observers, context, doc, win, changed,
+    env, button, buttons, rendered, sent, replies, actionReplies, frames, retries, observers, mutations, intervals,
+    context, doc, win, changed,
+    mutate: (...records) => mutations.filter((observer) => observer.connected).forEach(({ callback }) => callback(records)),
+    tickLayout: () => [...intervals.values()].forEach((fn) => fn()),
     moveTo: (next) => { rect = next; },
     flushFrames: () => frames.splice(0).forEach((fn) => fn()),
     click: () => doc.dispatch('click', { isTrusted: true, target: button }),
@@ -559,4 +577,122 @@ test('the badge goes below the ring when there is no room above it', () => {
   w.flushFrames();
   assert.equal(badge.style.bottom, '100%');
   assert.equal(badge.style.top, 'auto');
+});
+
+function layoutWorld() {
+  const w = world({ stored: true, queueFrames: true, host: 'github.com' });
+  w.button.textContent = 'Continue with Google';
+  w.replies.push({ ...google, host: 'github.com' });
+  w.moveTo({ left: 100, top: 200, width: 260, height: 40 });
+  return w;
+}
+
+function addNearbyControl(w, textContent, left, top, width, height) {
+  const control = {
+    ...w.button, textContent,
+    getBoundingClientRect: () => ({ left, top, width, height }),
+  };
+  w.buttons.push(control);
+  return control;
+}
+
+test('the badge moves below the Google button to clear the passkey button above', () => {
+  const w = layoutWorld();
+  addNearbyControl(w, 'Continue with passkey', 100, 154, 260, 38);
+  social.startPage(w.env);
+  assert.equal(ringParts(w).badge.style.top, '100%');
+});
+
+for (const blockInside of [false, true]) {
+  test(`a badge blocked above and below ${blockInside ? 'leaves only the ring' : 'sits on the top-right border'}`, () => {
+    const w = layoutWorld();
+    addNearbyControl(w, 'Continue with passkey', 100, 154, 260, 30);
+    addNearbyControl(w, 'Sign up', 100, 250, 260, 25);
+    if (blockInside) addNearbyControl(w, 'Help', 300, 190, 60, 16);
+    social.startPage(w.env);
+    const { host, badge } = ringParts(w);
+    assert.equal(host.style.top, '196px');
+    if (blockInside) {
+      assert.equal(badge.style.display, 'none');
+    } else {
+      assert.notEqual(badge.style.display, 'none');
+      assert.equal(badge.style.right, '4px');
+      assert.equal(badge.style.top, '-11px');
+    }
+  });
+}
+
+test('body mutations coalesce and move the ring without a resize', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  const { host } = ringParts(w);
+  w.moveTo({ left: 100, top: 225, width: 260, height: 40 });
+  w.mutate({ type: 'attributes', attributeName: 'title' });
+  assert.equal(w.frames.length, 0);
+  w.mutate({ type: 'attributes', attributeName: 'aria-busy' });
+  w.mutate({ type: 'childList' });
+  assert.equal(w.frames.length, 1);
+  assert.equal(host.style.top, '196px');
+  w.flushFrames();
+  assert.equal(host.style.top, '221px');
+});
+
+test('brief layout checks catch position-only shifts after mount and after a later mutation', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  const { host } = ringParts(w);
+  w.moveTo({ left: 100, top: 225, width: 260, height: 40 });
+  w.tickLayout();
+  w.flushFrames();
+  assert.equal(host.style.top, '221px');
+  for (let i = 0; i < 30; i += 1) w.tickLayout();
+  assert.equal(w.intervals.size, 0, 'a stable page stops polling');
+
+  w.mutate({ type: 'attributes', attributeName: 'class' });
+  w.flushFrames();
+  w.moveTo({ left: 120, top: 255, width: 260, height: 40 });
+  w.tickLayout();
+  w.flushFrames();
+  assert.equal(host.style.left, '116px');
+  assert.equal(host.style.top, '251px');
+});
+
+test('body mutations reattach the ring and release observation when no replacement remains', () => {
+  const w = layoutWorld();
+  const page = social.startPage(w.env);
+  const replacement = addNearbyControl(w, 'Continue with Google', 120, 250, 280, 50);
+  w.buttons.shift();
+  w.button.isConnected = false;
+  w.mutate({ type: 'childList' });
+  w.flushFrames();
+  assert.equal(page.snapshot().ringed, replacement);
+  assert.equal(ringParts(w).host.style.top, '246px');
+  assert.equal(ringParts(w).host.style.height, '58px');
+  assert.equal(w.observers[0].connected, false);
+
+  replacement.isConnected = false;
+  w.buttons.pop();
+  w.mutate({ type: 'childList' });
+  w.flushFrames();
+  assert.equal(w.rendered.length, 0);
+  assert.ok(w.observers.every(({ connected }) => !connected));
+  assert.ok(w.mutations.length > 0 && w.mutations.every(({ connected }) => !connected));
+  assert.equal(w.intervals.size, 0);
+});
+
+test('disabling the overlay disconnects its body observer and stops layout checks', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  const observer = w.mutations.find(({ node }) => node === w.doc.body);
+  assert.equal(observer?.options.subtree, true);
+  assert.equal(observer.options.childList, true);
+  assert.equal(observer.options.attributes, true);
+  assert.equal(w.intervals.size, 1);
+  w.mutate({ type: 'childList' });
+  w.setting(false);
+  w.flushFrames();
+  assert.equal(w.rendered.length, 0);
+  assert.equal(observer.connected, false);
+  assert.equal(w.observers[0].connected, false);
+  assert.equal(w.intervals.size, 0);
 });

@@ -64,6 +64,7 @@ var mypassSocialSignIn = (function () {
   var PUBLIC_PROVIDER_HOST = /(?:^|\.)(?:google|facebook|apple|microsoft|github|x|twitter|live|microsoftonline)\.com$/;
   // What a click can land on: the clickable element itself, or an SDK container around it.
   var CONTROLS = 'a[href],button,[role="button"],input[type="submit"],input[type="button"]';
+  var INTERACTIVE_CONTROLS = 'button,a,input,select,textarea,[role="button"],[role="link"]';
   var CLICKABLE = CONTROLS + ',[data-provider],.g_id_signin,.fb-login-button,#appleid-signin';
   var CANDIDATES = CLICKABLE + ',iframe[src]';
 
@@ -373,7 +374,7 @@ var mypassSocialSignIn = (function () {
     var badge = doc.createElement('div');
     badge.setAttribute('data-part', 'badge');
     if (!actions) badge.setAttribute('role', 'tooltip');
-    badge.style.cssText = 'position:absolute;left:0;bottom:100%;pointer-events:none;margin-bottom:4px;padding:3px 8px;'
+    badge.style.cssText = 'position:absolute;left:0;bottom:100%;width:max-content;pointer-events:none;margin-bottom:4px;padding:3px 8px;'
       + 'border-radius:6px;background:' + RING_COLOR + ';color:#fff;white-space:nowrap;'
       + 'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
       + 'box-shadow:0 1px 4px rgba(0,0,0,0.2);';
@@ -401,25 +402,91 @@ var mypassSocialSignIn = (function () {
     badge.appendChild(button);
   }
 
-  // `badge`, when given, goes above the ring, or below it when the viewport has no room above
-  // (a button at the top of the page), so its controls stay reachable.
-  function placeHighlight(host, rect, scrollX, scrollY, badge) {
+  function placeHighlight(host, rect, scrollX, scrollY) {
     var box = highlightBox(rect, scrollX, scrollY);
     host.style.left = box.left + 'px';
     host.style.top = box.top + 'px';
     host.style.width = box.width + 'px';
     host.style.height = box.height + 'px';
-    if (!badge || !badge.style) return;
-    var measured = typeof badge.getBoundingClientRect === 'function' ? badge.getBoundingClientRect() : null;
-    var height = measured && measured.height > 0 ? measured.height : BADGE_FALLBACK_HEIGHT;
-    var below = rect.top - 4 - BADGE_GAP - height < 0;
+    return box;
+  }
+
+  var BADGE_GAP = 4;
+  var MAX_BADGE_COLLISION_CONTROLS = 256;
+
+  function placeOutsideBadge(badge, below) {
+    badge.style.left = '0';
+    badge.style.right = 'auto';
     badge.style.top = below ? '100%' : 'auto';
     badge.style.bottom = below ? 'auto' : '100%';
     badge.style.marginTop = below ? BADGE_GAP + 'px' : '0';
     badge.style.marginBottom = below ? '0' : BADGE_GAP + 'px';
   }
-  var BADGE_GAP = 4;
-  var BADGE_FALLBACK_HEIGHT = 32;
+
+  function overlaps(a, b) {
+    return b.width > 0 && b.height > 0
+      && a.left < b.left + b.width && b.left < a.left + a.width
+      && a.top < b.top + b.height && b.top < a.top + a.height;
+  }
+
+  function clearBadgePositions(doc, win, target, positions) {
+    var viewportWidth = doc.documentElement.clientWidth;
+    var viewportHeight = doc.documentElement.clientHeight;
+    var fits = positions.filter(function (pos) {
+      return pos.left >= 0 && pos.top >= 0
+        && pos.left + pos.width <= viewportWidth && pos.top + pos.height <= viewportHeight;
+    });
+    if (!fits.length) return fits;
+    var controls = doc.querySelectorAll(INTERACTIVE_CONTROLS);
+    // On control-heavy pages, leave the ring alone if we cannot check every potential collision.
+    if (controls.length > MAX_BADGE_COLLISION_CONTROLS) return [];
+    for (var i = 0; i < controls.length && fits.length; i += 1) {
+      var control = controls[i];
+      if (control === target || target.contains(control) || control.contains(target)) continue;
+      var rect = control.getBoundingClientRect();
+      if (!fits.some(function (pos) { return overlaps(pos, rect); })) continue;
+      var style = win.getComputedStyle(control);
+      if (style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') continue;
+      fits = fits.filter(function (pos) { return !overlaps(pos, rect); });
+    }
+    return fits;
+  }
+
+  function placeBadge(doc, win, highlight, box) {
+    var badge = highlight.badge;
+    var left = box.left - (win.scrollX || 0);
+    var top = box.top - (win.scrollY || 0);
+    badge.style.display = '';
+    var measured = badge.getBoundingClientRect();
+    var width = measured.width;
+    var height = measured.height;
+    var aboveTop = top - BADGE_GAP - height;
+    if (highlight.hasActions) {
+      // Keep the Remember and Dismiss controls available even when space is tight.
+      placeOutsideBadge(badge, aboveTop < 0);
+      return;
+    }
+    var positions = [
+      { placement: 'above', left: left, top: aboveTop, width: width, height: height },
+      { placement: 'below', left: left, top: top + box.height + BADGE_GAP, width: width, height: height },
+      { placement: 'inside', left: left + box.width - BADGE_GAP - width, top: top - height / 2, width: width, height: height }
+    ];
+    var choice = clearBadgePositions(doc, win, highlight.target, positions)[0];
+    if (!choice) {
+      badge.style.display = 'none';
+      return;
+    }
+    if (choice.placement !== 'inside') {
+      placeOutsideBadge(badge, choice.placement === 'below');
+      return;
+    }
+    badge.style.left = 'auto';
+    badge.style.right = BADGE_GAP + 'px';
+    badge.style.top = -height / 2 + 'px';
+    badge.style.bottom = 'auto';
+    badge.style.marginTop = '0';
+    badge.style.marginBottom = '0';
+  }
 
   // The lowercase host of an https URL, or null.
   function httpsHost(value) {
@@ -495,12 +562,15 @@ var mypassSocialSignIn = (function () {
   // under this key and answers lookups; the page reads the mirror and follows its changes.
   var SETTING_KEY = 'socialSignInEnabled';
   var FIND_RETRY_MS = [1000, 2500, 5000];
+  var LAYOUT_POLL_MS = 100;
+  var LAYOUT_POLL_TICKS = 20;
 
   // Starts the page side: records trusted sign-in clicks while the setting is on, and rings the
   // button remembered for exactly this host. `env` is the page's world (content.js passes the
   // real one, tests a fake): window, document, location, storage (storage.local: get), storageChanged
   // (storage.onChanged), sendMessage(message, callback), t(key, substitutions), now(),
-  // setTimeout, requestAnimationFrame. A page load always asks the service worker (which answers
+  // setTimeout, requestAnimationFrame, cancelAnimationFrame and the observer constructors.
+  // A page load always asks the service worker (which answers
   // from its cache at most once a minute while the setting is off), so a cached "off" never
   // suppresses a later "on". Returns `{ stop, snapshot }`.
   function startPage(env) {
@@ -515,7 +585,6 @@ var mypassSocialSignIn = (function () {
     var revision = 0;
     var actionInFlight = false;
     var lastPointer = null;
-    var placeScheduled = false;
     var stopped = false;
     var listeners = [];
 
@@ -558,11 +627,14 @@ var mypassSocialSignIn = (function () {
     }
     function clearHighlight() {
       if (!highlight) return;
-      if (highlight.observer) highlight.observer.disconnect();
+      if (highlight.resizeObserver) highlight.resizeObserver.disconnect();
+      if (highlight.mutationObserver) highlight.mutationObserver.disconnect();
+      if (highlight.frame != null) env.cancelAnimationFrame(highlight.frame);
+      stopLayoutPoll(highlight);
       if (typeof highlight.host.remove === 'function') highlight.host.remove();
       highlight = null;
     }
-    function place() {
+    function place(force) {
       if (!highlight) return;
       if (!highlight.target.isConnected) {
         // The page replaced the button: search again under the same revision, so an action
@@ -573,15 +645,42 @@ var mypassSocialSignIn = (function () {
         findWithRetries(provider, version, 0);
         return;
       }
-      placeHighlight(highlight.host, highlight.target.getBoundingClientRect(), win.scrollX, win.scrollY, highlight.badge);
+      var rect = highlight.target.getBoundingClientRect();
+      var last = highlight.rect;
+      if (!force && last && rect.left === last.left && rect.top === last.top
+          && rect.width === last.width && rect.height === last.height) return;
+      highlight.rect = rect;
+      var box = placeHighlight(highlight.host, rect, win.scrollX, win.scrollY);
+      placeBadge(doc, win, highlight, box);
     }
     function schedulePlace() {
-      if (!highlight || placeScheduled || stopped) return;
-      placeScheduled = true;
-      env.requestAnimationFrame(function () {
-        placeScheduled = false;
-        if (alive()) place();
+      var shown = highlight;
+      if (!shown || shown.frame != null || stopped) return;
+      shown.frame = env.requestAnimationFrame(function () {
+        shown.frame = null;
+        if (highlight === shown && alive()) place(true);
       });
+    }
+    function stopLayoutPoll(shown) {
+      if (shown.layoutPoll == null) return;
+      win.clearInterval(shown.layoutPoll);
+      shown.layoutPoll = null;
+    }
+    function startLayoutPoll(shown) {
+      shown.pollTicks = LAYOUT_POLL_TICKS;
+      if (shown.layoutPoll != null) return;
+      shown.layoutPoll = win.setInterval(function () {
+        if (highlight !== shown || !alive()) return;
+        // Most checks only read one rect. Recheck badge collisions when it moves.
+        place(false);
+        if (--shown.pollTicks === 0) stopLayoutPoll(shown);
+      }, LAYOUT_POLL_MS);
+    }
+    function affectsLayout(record) {
+      if (record.type === 'childList') return true;
+      var name = record.attributeName;
+      // MutationObserver's attributeFilter cannot express the aria-* prefix.
+      return name === 'class' || name === 'style' || name === 'hidden' || (name && name.startsWith('aria-'));
     }
     function show(provider, version) {
       clearHighlight();
@@ -603,15 +702,24 @@ var mypassSocialSignIn = (function () {
         : env.t(observation ? 'socialSignInRememberQuestion' : 'socialSignInLastTime', [PROVIDER_NAMES[provider]]);
       var overlay = buildHighlight(doc, label, actions);
       doc.documentElement.appendChild(overlay.host);
-      highlight = { host: overlay.host, badge: overlay.badge, target: target, observer: null, provider: provider, version: version };
-      // The button can move without a scroll or a window resize (a banner above it, a font that
-      // loads late, a layout change); follow its size and the page's, one placement per frame.
+      var shown = { host: overlay.host, badge: overlay.badge, target: target, provider: provider, version: version,
+        hasActions: !!actions, rect: null, frame: null, layoutPoll: null, pollTicks: 0 };
+      highlight = shown;
       if (typeof env.ResizeObserver === 'function') {
-        highlight.observer = new env.ResizeObserver(guarded(schedulePlace));
-        highlight.observer.observe(target);
-        if (doc.body) highlight.observer.observe(doc.body);
+        shown.resizeObserver = new env.ResizeObserver(guarded(schedulePlace));
+        shown.resizeObserver.observe(target);
+        if (doc.body) shown.resizeObserver.observe(doc.body);
       }
-      place();
+      if (doc.body && typeof env.MutationObserver === 'function') {
+        shown.mutationObserver = new env.MutationObserver(guarded(function (records) {
+          if (highlight !== shown || !records.some(affectsLayout)) return;
+          startLayoutPoll(shown);
+          schedulePlace();
+        }));
+        shown.mutationObserver.observe(doc.body, { childList: true, subtree: true, attributes: true });
+      }
+      place(true);
+      startLayoutPoll(shown);
       return true;
     }
     function findWithRetries(provider, version, attempt) {
