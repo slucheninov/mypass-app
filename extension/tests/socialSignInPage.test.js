@@ -870,11 +870,19 @@ const show = {
 };
 const popupClickId = 'c01fd104-7835-4db4-bf63-2fb04f232fa5';
 const popupObservation = { provider: 'github', firstSeen: 6000, lastSeen: 6000, clickId: popupClickId };
-const request = { type: 'socialSaveCardRequest', trigger: { navigationStart: 5000 } };
-const popupRequest = { type: 'socialSaveCardRequest', trigger: { provider: 'github', clickId: popupClickId, clickedAt: 6000 } };
+const request = { type: 'socialSaveCardRequest', trigger: { navigationStart: 5000 }, observation: landingObservation };
+const popupRequest = {
+  type: 'socialSaveCardRequest', trigger: { provider: 'github', clickId: popupClickId, clickedAt: 6000 },
+  observation: popupObservation
+};
 const unavailable = { type: 'socialSaveCardUnavailable' };
+const equalTimeObservation = { ...landingObservation, clickId: '708b0a97-588e-4eec-a6c5-67fbc5238a9b' };
+const replacedObservation = { ...equalTimeObservation, clickId: '5f236aae-5121-484c-8eec-a7023cfeed6c' };
 
-function saveCardPage({ hidden = false, send = () => Promise.resolve(unavailable) } = {}) {
+function saveCardPage({
+  hidden = false, observation = landingObservation, read = async (sample) => sample,
+  send = () => Promise.resolve(unavailable)
+} = {}) {
   const w = world();
   const requests = [];
   const shown = [];
@@ -888,6 +896,7 @@ function saveCardPage({ hidden = false, send = () => Promise.resolve(unavailable
   const coordinator = createSocialSaveCardPage({
     window: w.win, document: w.doc, location: w.env.location, now: () => clock,
     workerId: worker.id, workerUrl: worker.url, higherPriorityOpen: () => higher,
+    readObservation: (host) => read(host === 'shop.example' ? observation : undefined),
     send(msg) { requests.push(msg); return send(msg); },
     sheet: {
       show(model) { shown.push(model); return true; },
@@ -902,6 +911,8 @@ function saveCardPage({ hidden = false, send = () => Promise.resolve(unavailable
   };
   return {
     ...w, coordinator, requests, shown, dismissed, activate, hide,
+    setObservation: (value) => { observation = value; },
+    notifyStorageChange: () => coordinator.noteObservationChanged('shop.example'),
     clickProvider: () => coordinator.noteProviderClick({ ...clickMessage, clickId: popupClickId }, clock),
     advance: (ms) => { clock += ms; },
     setHigher: () => { higher = true; },
@@ -918,62 +929,78 @@ test('OAuth return rejects older observations while its click is still being wri
   w.clickProvider();
   w.activate('blur');
   w.activate('focus');
-  for (const [provider, clickId] of [['google', undefined], ['github', '708b0a97-588e-4eec-a6c5-67fbc5238a9b']]) {
+  for (const [provider, clickId] of [['google', popupClickId], ['github', equalTimeObservation.clickId]]) {
     const observation = { provider, firstSeen: 6000, lastSeen: 6000, clickId };
+    w.setObservation(observation);
+    w.notifyStorageChange();
+    deliverSaveCardRetry(w, popupObservation);
+    await settle();
+    assert.deepEqual(w.requests, [request]);
     assert.equal(w.coordinator.handleMessage({ ...show, provider, observation }, worker), undefined);
   }
-  await settle();
-  w.coordinator.noteObservationChanged(popupObservation);
+  w.setObservation(popupObservation);
+  w.notifyStorageChange();
+  await Promise.resolve();
+  assert.deepEqual(w.requests, [request, popupRequest]);
   assert.equal(w.coordinator.handleMessage({ ...show, observation: popupObservation }, worker)?.type, 'socialSaveCardMounted');
 });
 
-test('a landing retry cannot mount a different observation from the one released by the worker', async () => {
+test('a landing retry only mounts the observation sampled for its request', async () => {
   const w = saveCardPage();
   w.coordinator.start();
   await settle();
   const observation = { provider: 'github', firstSeen: 4997, lastSeen: 4997 };
-  w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation }, worker);
+  w.setObservation(observation);
+  deliverSaveCardRetry(w);
+  await Promise.resolve();
   const replacement = { ...observation, lastSeen: 4999 };
   assert.equal(w.coordinator.handleMessage({ ...show, observation: replacement }, worker), undefined);
   assert.equal(w.coordinator.handleMessage({ ...show, observation }, worker)?.type, 'socialSaveCardMounted');
 });
 
-test('a stale priority retry preserves the newer landing observation queued while hidden', async () => {
+test('a late retry for a different click at the same time cannot replace the live landing observation', async () => {
   const w = saveCardPage();
   w.coordinator.start();
   await settle();
   w.hide(true);
-  const stale = { provider: 'github', firstSeen: 4997, lastSeen: 4997 };
-  w.coordinator.noteObservationChanged(landingObservation);
-  w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation: stale }, worker);
+  w.setObservation(equalTimeObservation);
+  w.notifyStorageChange();
+  deliverSaveCardRetry(w, replacedObservation);
   assert.deepEqual(w.requests, [request]);
   w.hide(false);
-  assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
-  assert.equal(w.coordinator.handleMessage(show, worker)?.type, 'socialSaveCardMounted');
+  await Promise.resolve();
+  assert.deepEqual(w.requests, [request, { ...request, observation: equalTimeObservation }]);
+  assert.equal(w.coordinator.handleMessage({ ...show, observation: equalTimeObservation }, worker)?.type,
+    'socialSaveCardMounted');
 });
 
 function deliverSaveCardRetry(w, observation) {
-  w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation }, worker);
+  w.coordinator.handleMessage({
+    type: 'socialSaveCardRetry', pageUrl, origin, ...(observation && { observation })
+  }, worker);
 }
 
 test('a current worker retry survives an older retry queued during its in-flight request', async () => {
   let finishCurrent;
-  const w = saveCardPage({ send: (msg) => {
-    if (msg.observation && !finishCurrent) return new Promise((resolve) => { finishCurrent = resolve; });
+  let hold = false;
+  const w = saveCardPage({ send: () => {
+    if (hold && !finishCurrent) return new Promise((resolve) => { finishCurrent = resolve; });
     return Promise.resolve(unavailable);
   } });
-  const currentRequest = { ...request, observation: landingObservation };
   w.coordinator.start();
   await settle();
-  w.coordinator.noteObservationChanged(landingObservation);
+  hold = true;
+  w.notifyStorageChange();
+  await Promise.resolve();
   w.hide(true);
   deliverSaveCardRetry(w, { ...landingObservation, lastSeen: 4997, firstSeen: 4997 });
   finishCurrent({ type: 'socialSaveCardWaiting' });
   await settle();
-  deliverSaveCardRetry(w, landingObservation);
-  assert.deepEqual(w.requests, [request, currentRequest]);
+  deliverSaveCardRetry(w);
+  assert.deepEqual(w.requests, [request, request]);
   w.hide(false);
-  assert.deepEqual(w.requests, [request, currentRequest, currentRequest]);
+  await Promise.resolve();
+  assert.deepEqual(w.requests, [request, request, request]);
   assert.deepEqual(w.coordinator.handleMessage(show, worker), { type: 'socialSaveCardMounted', cardId: 'one' });
 });
 
@@ -983,63 +1010,115 @@ function permutations(events) {
     .map((rest) => [event, ...rest]));
 }
 
-test('every arrival order keeps one request for the newest queued social observation', async (t) => {
-  const events = {
-    'stale worker retry': (w) => deliverSaveCardRetry(w, { provider: 'google', firstSeen: 4997, lastSeen: 4997 }),
-    'current worker retry': (w) => deliverSaveCardRetry(w, landingObservation),
-    'storage notice': (w) => w.coordinator.noteObservationChanged({ provider: 'apple', firstSeen: 4998, lastSeen: 4998 }),
-    activation: (w) => w.hide(false),
-  };
-  for (const order of permutations(Object.keys(events))) {
-    await t.test(order.join(' → '), async () => {
-      let finishLanding;
-      const w = saveCardPage({
-        send: (msg) => msg.observation ? Promise.resolve(unavailable) : new Promise((resolve) => { finishLanding = resolve; })
+for (const [scenario, current, stale, secondRetry] of [
+  ['different timestamps', landingObservation, { provider: 'google', firstSeen: 4997, lastSeen: 4997 }],
+  ['equal timestamps and an obsolete retry', equalTimeObservation, replacedObservation,
+    { provider: 'apple', firstSeen: 4997, lastSeen: 4997 }],
+]) {
+  test(`every arrival order requests the live social observation (${scenario})`, async (t) => {
+    const events = {
+      'first worker retry': (w) => deliverSaveCardRetry(w, stale),
+      'second worker retry': (w) => deliverSaveCardRetry(w, secondRetry),
+      'storage notice': (w) => {
+        w.setObservation({ provider: 'apple', firstSeen: 4998, lastSeen: 4998 });
+        w.notifyStorageChange();
+      },
+      activation: (w) => w.hide(false),
+    };
+    for (const order of permutations(Object.keys(events))) {
+      await t.test(order.join(' → '), async () => {
+        let finishRequest;
+        const initial = { provider: 'google', firstSeen: 4996, lastSeen: 4996 };
+        const w = saveCardPage({
+          observation: initial,
+          send: () => new Promise((resolve) => { finishRequest = resolve; })
+        });
+        w.coordinator.start();
+        await settle();
+        w.hide(true);
+        for (const event of order) events[event](w);
+        w.setObservation(current);
+        const initialRequest = { ...request, observation: initial };
+        const currentRequest = { ...request, observation: current };
+        assert.deepEqual(w.requests, [initialRequest]);
+        finishRequest(unavailable);
+        await settle();
+        assert.deepEqual(w.requests, [initialRequest, currentRequest]);
+        assert.deepEqual(w.coordinator.handleMessage({ ...show, observation: current }, worker),
+          { type: 'socialSaveCardMounted', cardId: 'one' });
+        finishRequest({ type: 'socialSaveCardMounted' });
+        await settle();
+        assert.deepEqual(w.requests, [initialRequest, currentRequest]);
       });
-      w.coordinator.start();
-      w.hide(true);
-      for (const event of order) events[event](w);
-      assert.deepEqual(w.requests, [request]);
-      finishLanding(unavailable);
-      await Promise.resolve();
-      assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
-      assert.deepEqual(w.coordinator.handleMessage(show, worker), { type: 'socialSaveCardMounted', cardId: 'one' });
-    });
-  }
-});
+    }
+  });
+}
 
-test('late stale notices cannot reopen an older observation after the current request', async () => {
+test('a late retry cannot request a removed observation', async () => {
   const w = saveCardPage();
   w.coordinator.start();
   await settle();
-  w.coordinator.noteObservationChanged(landingObservation);
+  w.hide(true);
+  w.notifyStorageChange();
+  w.setObservation(undefined);
+  deliverSaveCardRetry(w, landingObservation);
+  w.hide(false);
   await settle();
-  const stale = { provider: 'github', firstSeen: 4997, lastSeen: 4997 };
-  deliverSaveCardRetry(w, stale);
-  w.coordinator.noteObservationChanged(stale);
+  assert.deepEqual(w.requests, [request]);
+});
+
+test('hiding during the storage read defers the request until the next activation', async () => {
+  let finishRead;
+  const w = saveCardPage({
+    hidden: true,
+    read: (sample) => finishRead ? Promise.resolve(sample) : new Promise((resolve) => {
+      finishRead = () => resolve(sample);
+    }),
+  });
+  w.coordinator.start();
+  w.hide(false);
+  w.hide(true);
+  w.setObservation(equalTimeObservation);
+  finishRead();
   await settle();
-  assert.deepEqual(w.requests, [request, { ...request, observation: landingObservation }]);
+  assert.deepEqual(w.requests, []);
+  w.hide(false);
+  await Promise.resolve();
+  assert.deepEqual(w.requests, [{ ...request, observation: equalTimeObservation }]);
+  assert.equal(w.coordinator.handleMessage({ ...show, observation: equalTimeObservation }, worker)?.type,
+    'socialSaveCardMounted');
+});
+
+test('a late retry in a visible page reads the replacement from storage', async () => {
+  const w = saveCardPage();
+  w.coordinator.start();
+  await settle();
+  w.setObservation(equalTimeObservation);
+  deliverSaveCardRetry(w, landingObservation);
+  await Promise.resolve();
+  assert.deepEqual(w.requests, [request, { ...request, observation: equalTimeObservation }]);
 });
 
 test('a duplicate storage notice leaves the current worker retry queued', async () => {
   const w = saveCardPage();
   w.coordinator.start();
   await settle();
-  w.coordinator.noteObservationChanged(landingObservation);
+  w.notifyStorageChange();
+  await Promise.resolve();
   w.hide(true);
-  deliverSaveCardRetry(w, landingObservation);
-  w.coordinator.noteObservationChanged({ ...landingObservation });
+  deliverSaveCardRetry(w);
+  w.notifyStorageChange();
   await settle();
   w.hide(false);
-  const currentRequest = { ...request, observation: landingObservation };
-  assert.deepEqual(w.requests, [request, currentRequest, currentRequest]);
+  await settle();
+  assert.deepEqual(w.requests, [request, request, request]);
 });
 
 for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'route'], ['autofill', 'form']]) {
   const name = changeOnFocus
     ? `runtime autofill refuses to mount after a ${changeOnFocus} change during focus restoration`
     : `runtime ${kind} preemption restores the page focus when the winning sheet closes`;
-  test(name, () => {
+  test(name, async () => {
     const h = sheetHarness((env) => env);
     const { document, prior } = h;
     const createElement = document.createElement;
@@ -1117,7 +1196,8 @@ for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'ro
           onMessage: { addListener: (listener) => { receive = listener; } },
           sendMessage(message) { requests.push(message.type); },
         },
-        storage: { local: { get: (_keys, callback) => callback({}) } }
+        storage: { local: { get: (keys, callback) => callback(keys.includes('socialSignInUnconfirmed')
+          ? { socialSignInUnconfirmed: { 'shop.example': landingObservation } } : {}) } }
       }
     });
     const deliver = (message, sender = worker) => {
@@ -1125,6 +1205,7 @@ for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'ro
       receive(message, sender, (response) => { reply = response; });
       return reply?.type;
     };
+    await Promise.resolve();
     assert.ok(requests.includes('socialSaveCardRequest'));
     assert.equal(deliver(show), 'socialSaveCardMounted');
     const socialHost = h.host;
@@ -1171,6 +1252,7 @@ for (const [kind, changeOnFocus] of [['passkey'], ['autofill'], ['autofill', 'ro
 test('OAuth popup return asks once after the initiating page loses and regains focus', async () => {
   const w = saveCardPage();
   w.coordinator.start();
+  await Promise.resolve();
   assert.deepEqual(w.requests, [request]);
   await settle();
   w.clickProvider();
@@ -1182,9 +1264,11 @@ test('OAuth popup return asks once after the initiating page loses and regains f
   w.activate('blur');
   w.activate('focus', false);
   assert.equal(w.requests.length, 1);
+  w.setObservation(popupObservation);
   w.activate('focus');
   w.hide(false);
   w.activate('focus');
+  await settle();
   assert.deepEqual(w.requests, [request, popupRequest]);
 });
 
@@ -1192,9 +1276,11 @@ test('an outstanding landing request cannot mount a card after a new click until
   let finish;
   const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
   w.coordinator.start();
+  await Promise.resolve();
   w.clickProvider();
   assert.equal(w.coordinator.handleMessage(show, worker), undefined);
   w.activate('blur');
+  w.setObservation(popupObservation);
   w.activate('focus');
   assert.equal(w.requests.length, 1);
   finish(unavailable);
@@ -1211,11 +1297,14 @@ test('hidden landing waits for trusted visible activation and OAuth can return b
   w.hide(false, false);
   assert.deepEqual(w.requests, []);
   w.hide(false);
+  await Promise.resolve();
   assert.deepEqual(w.requests, [request]);
   await settle();
   w.clickProvider();
   w.hide(true);
+  w.setObservation(popupObservation);
   w.hide(false);
+  await Promise.resolve();
   assert.deepEqual(w.requests, [request, popupRequest]);
 });
 
@@ -1231,37 +1320,42 @@ test('the same-document trigger ignores frame observations and expires after ten
   w.activate('blur');
   w.advance(600_001);
   w.activate('focus');
-  w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 6000, lastSeen: 6000 });
+  w.setObservation(popupObservation);
+  w.notifyStorageChange();
+  await settle();
   assert.equal(w.requests.length, 1);
 });
 
 for (const trigger of ['landing', 'popup return']) {
-  test(`a held storage write retries once after the ${trigger} request settles`, async () => {
+  test(`storage wake-ups coalesce while the ${trigger} request is in flight`, async () => {
     let finish;
     const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
     w.coordinator.start();
+    await Promise.resolve();
     if (trigger === 'popup return') {
       finish(unavailable);
       await settle();
       w.clickProvider();
       w.activate('blur');
       w.advance(100);
+      w.setObservation(popupObservation);
       w.activate('focus');
+      await Promise.resolve();
     }
-    const before = w.requests.length;
-    const observed = trigger === 'landing' ? landingObservation : popupObservation;
-    w.coordinator.noteObservationChanged(undefined);
-    w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 5500, lastSeen: 5500 });
-    w.coordinator.noteObservationChanged(observed);
-    w.coordinator.noteObservationChanged({ ...observed });
-    assert.equal(w.requests.length, before);
+    const before = [...w.requests];
+    const observed = trigger === 'landing' ? equalTimeObservation : popupObservation;
+    for (const snapshot of [undefined, { provider: 'github', firstSeen: 5500, lastSeen: 5500 }, observed]) {
+      w.setObservation(snapshot);
+      w.notifyStorageChange();
+    }
+    assert.deepEqual(w.requests, before);
     finish(unavailable);
     await settle();
-    assert.equal(w.requests.length, before + 1);
-    w.coordinator.noteObservationChanged({ ...observed });
+    const followup = { ...(trigger === 'landing' ? request : popupRequest), observation: observed };
+    assert.deepEqual(w.requests, [...before, followup]);
     finish(unavailable);
     await settle();
-    assert.equal(w.requests.length, before + 1);
+    assert.deepEqual(w.requests, [...before, followup]);
   });
 }
 
@@ -1270,6 +1364,8 @@ test('show and dismiss require the exact worker, a live route and a fresh card I
   const handle = (model, sender = worker) => w.coordinator.handleMessage(model, sender);
   assert.equal(handle(show), undefined, 'no request authorized this show');
   w.coordinator.start();
+  assert.equal(handle(show), undefined, 'reading storage has not authorized a show');
+  await Promise.resolve();
   assert.equal(handle(show, { ...worker, url: 'chrome-extension://mypass/popup.html' }), undefined);
   assert.equal(handle(show, { ...worker, tab: { id: 1 } }), undefined);
   assert.equal(handle({ ...show, pageUrl: origin + '/other' }), undefined);
@@ -1284,18 +1380,22 @@ test('show and dismiss require the exact worker, a live route and a fresh card I
   assert.deepEqual(w.dismissed, [{ cardId: 'one', reason: 'locked' }]);
   assert.equal(handle(show), undefined);
   await settle();
-  const retry = { type: 'socialSaveCardRetry', pageUrl, origin, observation: landingObservation };
+  const retry = { type: 'socialSaveCardRetry', pageUrl, origin };
   handle(retry, { ...worker, url: 'wrong' });
   handle({ ...retry, pageUrl: origin + '/other' });
   handle({ ...retry, origin: 'https://other.example' });
+  w.coordinator.noteObservationChanged('other.example');
+  await settle();
   assert.equal(w.requests.length, 1);
   handle(retry);
+  await settle();
   assert.equal(w.requests.length, 2);
 });
 
-test('a higher-priority open sheet blocks a social card mount', () => {
+test('a higher-priority open sheet blocks a social card mount', async () => {
   const w = saveCardPage();
   w.coordinator.start();
+  await Promise.resolve();
   w.setHigher();
   assert.equal(w.coordinator.handleMessage(show, worker), undefined);
 });
@@ -1305,7 +1405,8 @@ for (const invalidatedBy of ['route', 'pagehide', 'dispose']) {
     let finish;
     const w = saveCardPage({ send: () => new Promise((resolve) => { finish = resolve; }) });
     w.coordinator.start();
-    w.coordinator.noteObservationChanged({ provider: 'github', firstSeen: 4999, lastSeen: 4999 });
+    await Promise.resolve();
+    w.notifyStorageChange();
     if (invalidatedBy === 'route') {
       w.env.location.href = origin + '/other';
       w.activate('popstate');
@@ -1319,7 +1420,8 @@ for (const invalidatedBy of ['route', 'pagehide', 'dispose']) {
     }
     finish(unavailable);
     await settle();
-    w.coordinator.handleMessage({ type: 'socialSaveCardRetry', pageUrl, origin, observation: landingObservation }, worker);
+    deliverSaveCardRetry(w);
+    await settle();
     assert.equal(w.requests.length, 1);
     assert.equal(w.coordinator.handleMessage(show, worker), undefined);
   });

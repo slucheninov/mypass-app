@@ -894,7 +894,7 @@
   }
 
   function createSocialSaveCardPage({
-    window, document, location, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
+    window, document, location, readObservation, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
   }) {
     const { httpsHost, sameObservation, isProvider, isClickId, matchesSaveCardTrigger,
       SAVE_CARD_CLICK_MS } = shared.socialSignIn;
@@ -948,15 +948,19 @@
       const current = liveTrigger();
       if (!current?.pending || document.hidden || inFlight) return;
       current.pending = false;
-      const observation = current.latestObservation;
-      if (observation && !matchesObservation(observation, current)) return;
-      inFlight = { trigger: current, observation };
+      inFlight = { trigger: current };
       try {
-        await send({
-          type: 'socialSaveCardRequest', trigger: current.constraint, ...(observation && { observation })
-        });
+        const observation = await readObservation(httpsHost(pageUrl));
+        if (liveTrigger() !== current) return;
+        if (document.hidden) {
+          current.pending = true;
+          return;
+        }
+        if (!matchesObservation(observation, current)) return;
+        inFlight.observation = observation;
+        await send({ type: 'socialSaveCardRequest', trigger: current.constraint, observation });
       } catch {
-        // The content transport also tears down the page on extension context loss.
+        // A failed storage read or send leaves the toolbar fallback available.
       } finally {
         inFlight = null;
         if (!disposed) void requestIfReady();
@@ -973,19 +977,14 @@
       click = { provider: message.provider, clickId: message.clickId, clickedAt, departed: false };
     }
 
-    function queueObservation(current, observation, retry = false) {
-      if (!current || !matchesObservation(observation, current)) return;
-      const latest = current.latestObservation;
-      // Retain the newest timestamp after dispatch. Only a worker retry requeues
-      // the same click. Distinct clicks with equal timestamps follow arrival order.
-      if (latest && (observation.lastSeen < latest.lastSeen || (!retry && sameObservation(observation, latest)))) return;
-      current.latestObservation = observation;
+    function queueWakeUp(current) {
+      if (!current) return;
       current.pending = true;
       void requestIfReady();
     }
 
-    function noteObservationChanged(observation) {
-      queueObservation(liveTrigger(), observation);
+    function noteObservationChanged(host) {
+      if (host === httpsHost(location.href)) queueWakeUp(liveTrigger());
     }
 
     function onDeparture(event) {
@@ -1054,10 +1053,10 @@
       if (message.type === 'socialSaveCardDismiss') {
         if (message.cardId === mountedId) dismissMounted(message.reason);
       } else if (message.type === 'socialSaveCardRetry' && samePage) {
-        queueObservation(current, message.observation, true);
+        queueWakeUp(current);
       } else if (message.type === 'socialSaveCardShow' && samePage && current && inFlight?.trigger === current
+        && sameObservation(message.observation, inFlight.observation)
         && matchesObservation(message.observation, current) && message.provider === message.observation.provider
-        && (!inFlight.observation || sameObservation(message.observation, inFlight.observation))
         && !document.hidden && !higherPriorityOpen()
         && typeof message.cardId === 'string' && message.cardId && !seenCards.has(message.cardId)
         && message.host === httpsHost(pageUrl)
@@ -2921,6 +2920,10 @@
     // "Remember social sign-in" setting into storage.local; while it is off nothing is sent and
     // nothing drawn, and a page load still asks (the service worker throttles that to once a
     // minute), so turning it back on is noticed.
+    function socialObservationForHost(records, host) {
+      return Object.hasOwn(records ?? {}, host) ? records[host] : undefined;
+    }
+
     function onSocialObservationChanged(changes, area) {
       const change = changes?.socialSignInUnconfirmed;
       if (area !== 'local' || !change) return;
@@ -2931,14 +2934,17 @@
       const { httpsHost, sameObservation } = shared.socialSignIn;
       const host = httpsHost(location.href);
       if (!host) return;
-      const before = change.oldValue && Object.hasOwn(change.oldValue, host) ? change.oldValue[host] : undefined;
-      const after = change.newValue && Object.hasOwn(change.newValue, host) ? change.newValue[host] : undefined;
-      if (before !== after && !sameObservation(before, after)) socialSaveCardPage?.noteObservationChanged(after);
+      const before = socialObservationForHost(change.oldValue, host);
+      const after = socialObservationForHost(change.newValue, host);
+      if (before !== after && !sameObservation(before, after)) socialSaveCardPage?.noteObservationChanged(host);
     }
 
     function startSocialSignIn() {
       if (!runsHere('socialSignIn') || location.protocol !== 'https:') return;
       const local = chrome.storage && chrome.storage.local;
+      const storage = typeof local?.get === 'function' ? {
+        get: (keys, callback) => local.get(keys, (stored) => callback(chrome.runtime.lastError ? undefined : stored)),
+      } : null;
       if (typeof mypassSocialSaveSheet !== 'undefined') {
         const send = (message) => new Promise((resolve) => {
           if (!isExtensionContextAlive()) {
@@ -2954,6 +2960,19 @@
         socialSaveCardPage = createSocialSaveCardPage({
           window, document, location, send, sheet, workerId: chrome.runtime.id,
           workerUrl: chrome.runtime.getURL('background-loader.js'),
+          readObservation: (host) => new Promise((resolve) => {
+            if (!isExtensionContextAlive()) {
+              teardownExtensionContext();
+              resolve();
+              return;
+            }
+            if (!storage) {
+              resolve();
+              return;
+            }
+            storage.get(['socialSignInUnconfirmed'], (stored) =>
+              resolve(socialObservationForHost(stored?.socialSignInUnconfirmed, host)));
+          }),
           higherPriorityOpen: () => passkeySheet?.isOpen() === true || offerPage?.isOpen() === true
         });
         socialObservationChanges = chrome.storage?.onChanged;
@@ -2963,9 +2982,7 @@
         window,
         document,
         location,
-        storage: local && typeof local.get === 'function' ? {
-          get: (keys, callback) => local.get(keys, (stored) => callback(chrome.runtime.lastError ? undefined : stored)),
-        } : null,
+        storage,
         storageChanged: chrome.storage && chrome.storage.onChanged,
         sendMessage: (message, callback) => sendRuntimeMessage(message, (response) => {
           void chrome.runtime.lastError;

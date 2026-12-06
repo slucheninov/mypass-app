@@ -1447,7 +1447,7 @@ test("an unseen social contender releases a second tab without spending the clic
   assert.deepEqual(await f.action("unavailable"), { type: "ok" });
   await new Promise(setImmediate);
   assert.deepEqual(f.delivered.at(-1), { tabId: 8, target: { frameId: 0, documentId: "other-doc" },
-    message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin, observation: f.original } });
+    message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin } });
   assert.equal((await f.requestCard(f.other)).type, "socialSaveCardMounted");
   assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
 });
@@ -1456,7 +1456,9 @@ for (const timing of ["before notification", "after notification"]) {
   test(`a stale request preserves the current social waiter (${timing})`, async (t) => {
     const f = cardFixture(t);
     const trigger = { navigationStart: Date.now() };
-    const stale = { ...f.original, firstSeen: f.original.firstSeen - 1, lastSeen: f.original.lastSeen - 1 };
+    const current = { ...f.original, clickId: delayedClickId };
+    const stale = { ...current, clickId: "9d1c29b1-f7ef-47d7-b6a6-914e0614ad3e" };
+    local[unconfirmedKey][shop] = current;
     const requestObservation = (observation) =>
       request({ type: "socialSaveCardRequest", trigger, observation }, f.other);
     const retries = () => f.delivered.filter(({ message }) => message.type === "socialSaveCardRetry");
@@ -1466,7 +1468,7 @@ for (const timing of ["before notification", "after notification"]) {
     };
     replies = [noLogin, noLogin];
     assert.deepEqual(await f.requestCard(), { type: "socialSaveCardMounted" });
-    assert.deepEqual(await requestObservation(f.original), { type: "socialSaveCardWaiting" });
+    assert.deepEqual(await requestObservation(current), { type: "socialSaveCardWaiting" });
     assert.equal(retries().length, 0);
     if (timing === "after notification") {
       await release();
@@ -1479,10 +1481,10 @@ for (const timing of ["before notification", "after notification"]) {
     assert.equal(retries().length, timing === "before notification" ? 1 : 2);
     assert.deepEqual(retries().at(-1), {
       tabId: f.other.tab.id, target: { frameId: 0, documentId: f.other.documentId },
-      message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin, observation: f.original },
+      message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin },
     });
-    assert.deepEqual(await requestObservation(f.original), { type: "socialSaveCardMounted" });
-    assert.deepEqual(f.shows.at(-1).observation, f.original);
+    assert.deepEqual(await requestObservation(current), { type: "socialSaveCardMounted" });
+    assert.deepEqual(f.shows.at(-1).observation, current);
     assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
   });
 }

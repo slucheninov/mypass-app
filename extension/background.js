@@ -3132,7 +3132,7 @@ function retrySocialSaveCards({ tabId, host }) {
       // Keep the waiter until its observation is claimed.
       waiter.notified = true;
       void sendSocialSaveCardMessage(waiter, {
-        type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin, observation: waiter.observation,
+        type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin,
       });
     }).catch(() => dropSocialSaveWaiter(waiter));
   }
@@ -3171,6 +3171,8 @@ async function prepareSocialSaveCard(card, trigger, expectedObservation) {
     const matchesWaiter = waiter && sameSocialSaveDocument(card, waiter) && card.pageUrl === waiter.pageUrl
       && socialSignIn.sameObservation(observation, waiter.observation);
     if (expectedObservation !== undefined && !socialSignIn.sameObservation(observation, expectedObservation)) {
+      // Storage can change after the page reads it. Re-arm a current waiter
+      // without claiming it on behalf of the stale request.
       if (matchesWaiter) waiter.notified = false;
       return SOCIAL_SAVE_CARD_UNAVAILABLE;
     }

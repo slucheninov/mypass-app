@@ -696,7 +696,7 @@ for (const timing of ['before lookup', 'during lookup', 'before visibility', 'du
     await new Promise(setImmediate);
     assert.deepStrictEqual(f.retries(), [{
       tabId: f.tab.id, options: { frameId: 0, documentId: f.sender.documentId },
-      message: { type: 'socialSaveCardRetry', pageUrl: f.sender.url, origin: f.sender.origin, observation: f.observation },
+      message: { type: 'socialSaveCardRetry', pageUrl: f.sender.url, origin: f.sender.origin },
     }]);
     f.state.social = (reply) => reply(f.reply);
     assert.deepStrictEqual(await f.requestCard(), { type: 'socialSaveCardMounted' });
