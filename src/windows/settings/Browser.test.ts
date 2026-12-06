@@ -46,7 +46,7 @@ const open = (over: Partial<BrowserStatus_Serialize> = {}) =>
 
 const panel = () => screen.getByRole("tabpanel");
 
-const SIGN_IN_CONFIRMATION = "To save a sign-in method, confirm it on the website or in the extension popup.";
+const SIGN_IN_CONFIRMATION = "To remember a sign-in with a provider such as Google, confirm it on the website or in the extension popup.";
 
 describe("Browser pane", () => {
   it("browser_pane_windows_rows_and_remove_integration_button_only_on_windows", async () => {
@@ -84,7 +84,7 @@ describe("Browser pane", () => {
   it("browser_pane_names_the_sign_in_providers_and_explains_confirmation", async () => {
     await open();
     expect(await within(panel()).findByText(
-      `MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X. ${SIGN_IN_CONFIRMATION}`,
+      `MyPass remembers whether you last signed in with a passkey, a password, or Google, Apple, Microsoft, Facebook, GitHub or X. ${SIGN_IN_CONFIRMATION}`,
     )).toBeTruthy();
   });
 

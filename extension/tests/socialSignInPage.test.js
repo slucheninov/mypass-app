@@ -150,6 +150,63 @@ for (const [label, aria] of [
   });
 }
 
+for (const [tagName, attributes] of [
+  ['BUTTON', {}],
+  ['DIV', { role: 'button' }],
+  ['INPUT', { type: 'submit' }],
+  ['INPUT', { type: 'button' }],
+]) {
+  test(`a passkey ${[tagName, ...Object.values(attributes)].join(' ')} takes priority over an earlier link`, () => {
+    const w = world();
+    const label = 'Sign in with a passkey';
+    const link = { ...w.button, tagName: 'A', textContent: label, getAttribute: (name) => name === 'href' ? '/passkey' : null };
+    const control = {
+      ...w.button, tagName, textContent: tagName === 'INPUT' ? '' : label, value: label,
+      getAttribute: (name) => attributes[name] ?? null,
+    };
+    w.buttons.push(link, control);
+    w.replies.push({ ...remembered, provider: 'passkey' });
+    assert.equal(social.startPage(w.env).snapshot().ringed, control);
+  });
+}
+
+test('a sign-in link may be ringed when it is the only passkey sign-in control', () => {
+  const w = world();
+  const link = { ...w.button, tagName: 'A', textContent: 'Sign in with a passkey', getAttribute: (name) => name === 'href' ? '/passkey' : null };
+  w.buttons.push(link);
+  w.replies.push({ ...remembered, provider: 'passkey' });
+  assert.equal(social.startPage(w.env).snapshot().ringed, link);
+});
+
+test('passkey learning and account-management controls are skipped in all supported languages', () => {
+  for (const label of [
+    'Learn about passkeys', 'Create a passkey', 'Add a passkey', 'Register a passkey',
+    'Set up a passkey', 'Manage passkeys',
+    '\u{414}\u{456}\u{437}\u{43d}\u{430}\u{442}\u{438}\u{441}\u{44f} \u{43f}\u{440}\u{43e} \u{43a}\u{43b}\u{44e}\u{447}\u{456} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{421}\u{442}\u{432}\u{43e}\u{440}\u{438}\u{442}\u{438} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{414}\u{43e}\u{434}\u{430}\u{442}\u{438} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{417}\u{430}\u{440}\u{435}\u{454}\u{441}\u{442}\u{440}\u{443}\u{432}\u{430}\u{442}\u{438} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{41d}\u{430}\u{43b}\u{430}\u{448}\u{442}\u{443}\u{432}\u{430}\u{442}\u{438} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{41a}\u{435}\u{440}\u{443}\u{432}\u{430}\u{442}\u{438} \u{43a}\u{43b}\u{44e}\u{447}\u{430}\u{43c}\u{438} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{443}',
+    '\u{423}\u{437}\u{43d}\u{430}\u{442}\u{44c} \u{43e} \u{43a}\u{43b}\u{44e}\u{447}\u{430}\u{445} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    '\u{421}\u{43e}\u{437}\u{434}\u{430}\u{442}\u{44c} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    '\u{414}\u{43e}\u{431}\u{430}\u{432}\u{438}\u{442}\u{44c} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    '\u{417}\u{430}\u{440}\u{435}\u{433}\u{438}\u{441}\u{442}\u{440}\u{438}\u{440}\u{43e}\u{432}\u{430}\u{442}\u{44c} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    '\u{41d}\u{430}\u{441}\u{442}\u{440}\u{43e}\u{438}\u{442}\u{44c} \u{43a}\u{43b}\u{44e}\u{447} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    '\u{423}\u{43f}\u{440}\u{430}\u{432}\u{43b}\u{44f}\u{442}\u{44c} \u{43a}\u{43b}\u{44e}\u{447}\u{430}\u{43c}\u{438} \u{434}\u{43e}\u{441}\u{442}\u{443}\u{43f}\u{430}',
+    'Mehr über Passkeys erfahren', 'Passkey erstellen', 'Passkey hinzufügen',
+    'Passkey registrieren', 'Passkey einrichten', 'Passkeys verwalten',
+  ]) {
+    const w = world();
+    w.buttons.push({
+      ...w.button, textContent: label,
+      getAttribute: (name) => name === 'aria-label' ? 'Continue with a passkey' : null,
+    });
+    w.replies.push({ ...remembered, provider: 'passkey' });
+    assert.equal(social.startPage(w.env).snapshot().ringed, null, label);
+  }
+});
+
 for (const provider of ['passkey', 'password']) {
   test(`a ${provider} record does not ring the social button`, () => {
     const w = world({ stored: true });
@@ -655,6 +712,31 @@ test('brief layout checks catch position-only shifts after mount and after a lat
   w.flushFrames();
   assert.equal(host.style.left, '116px');
   assert.equal(host.style.top, '251px');
+});
+
+test('steady mutations skip collision scans and the layout poll stops at stable geometry', () => {
+  const w = layoutWorld();
+  social.startPage(w.env);
+  let collisionScans = 0;
+  w.doc.querySelectorAll = () => {
+    collisionScans += 1;
+    return w.buttons;
+  };
+  for (let i = 0; i < 50; i += 1) {
+    w.mutate({ type: 'childList' });
+    w.flushFrames();
+    w.tickLayout();
+  }
+  assert.equal(collisionScans, 0);
+  assert.equal(w.intervals.size, 0);
+
+  // A queued mutation must not swallow a resize of another control in the same frame.
+  addNearbyControl(w, 'Continue with passkey', 100, 154, 260, 38);
+  w.mutate({ type: 'childList' });
+  w.observers[0].fire();
+  w.flushFrames();
+  assert.equal(collisionScans, 1);
+  assert.equal(ringParts(w).badge.style.top, '100%');
 });
 
 test('body mutations reattach the ring and release observation when no replacement remains', () => {

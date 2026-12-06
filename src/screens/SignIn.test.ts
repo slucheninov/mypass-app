@@ -1,5 +1,5 @@
 // The social sign-in method in the app: the detail row with its last use, the editor select, the
-// list badge of a sign-in-only login and the "Remember social sign-in" setting.
+// list badge of a sign-in-only login and the "Remember how I sign in" setting.
 import { screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatDate } from "../lib/i18n/format";
@@ -202,12 +202,13 @@ describe("sign-in method", () => {
   });
 });
 
-describe("Remember social sign-in setting", () => {
-  const toggle = () => screen.getByRole("switch", { name: "Remember social sign-in" });
+describe("Remember how I sign in setting", () => {
+  const toggle = () => screen.getByRole("switch", { name: "Remember how I sign in" });
 
   it("browser_pane_toggle_sends_the_patch_and_follows_the_setting", async () => {
     const { fake } = await renderSettingsApp({}, { pane: "Browser" });
     expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(/whether you last signed in with a passkey, a password/)).toBeTruthy();
     await user().click(toggle());
     expect(calls(fake, "settingsUpdate").map((c) => c.args.patch)).toEqual([{ rememberSocialSignIn: false }]);
     await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));

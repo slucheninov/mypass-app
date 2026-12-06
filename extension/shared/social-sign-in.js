@@ -337,13 +337,26 @@ var mypassSocialSignIn = (function () {
   }
 
   function findPasskeyButton(root, isVisible) {
-    // Match the visible label (or the accessible label of an icon-only control).
     var passkey = /\bpasskeys?\b|ключ(?:ем|ом|ами|і|и|а)? доступ[уа]/iu;
-    return Array.from(root.querySelectorAll(CONTROLS)).find(function (el) {
-      return isVisible(el) && (passkey.test(normalize(attr(el, 'aria-label')))
-        || passkey.test(normalize(el.innerText ?? el.textContent))
-        || (el.tagName === 'INPUT' && passkey.test(normalize(el.value))));
-    });
+    var otherAction = [
+      /\b(?:learn|create|add|register|set[ -]?up|manage)\b/u,
+      /дізнатися|створити|додати|зареєструвати|налаштувати|керувати/u,
+      /узнать|создать|добавить|зарегистрировать|настроить|управлять/u,
+      /\b(?:erfahren|erstellen|hinzufügen|registrieren|einrichten|verwalten)\b/u
+    ];
+    var link;
+    for (var el of root.querySelectorAll(CONTROLS)) {
+      var labels = [attr(el, 'aria-label'), el.innerText ?? el.textContent];
+      if (el.tagName === 'INPUT') labels.push(el.value);
+      labels = labels.map(normalize);
+      if (!labels.some(function (label) { return passkey.test(label); })
+          || labels.some(function (label) {
+            return otherAction.some(function (pattern) { return pattern.test(label); });
+          }) || !isVisible(el)) continue;
+      if (el.tagName !== 'A' || attr(el, 'role') === 'button') return el;
+      if (!link) link = el;
+    }
+    return link;
   }
 
   // The ring's box in document coordinates: the button's box grown by `pad` on every side.
@@ -558,7 +571,7 @@ var mypassSocialSignIn = (function () {
   }
 
   // ---- the page (content.js, the top frame of an https page) --------------------------------
-  // The service worker mirrors the app's "Remember social sign-in" setting into storage.local
+  // The service worker mirrors the app's "Remember how I sign in" setting into storage.local
   // under this key and answers lookups; the page reads the mirror and follows its changes.
   var SETTING_KEY = 'socialSignInEnabled';
   var FIND_RETRY_MS = [1000, 2500, 5000];
@@ -647,19 +660,28 @@ var mypassSocialSignIn = (function () {
       }
       var rect = highlight.target.getBoundingClientRect();
       var last = highlight.rect;
-      if (!force && last && rect.left === last.left && rect.top === last.top
-          && rect.width === last.width && rect.height === last.height) return;
+      var moved = !last || rect.left !== last.left || rect.top !== last.top
+        || rect.width !== last.width || rect.height !== last.height;
+      if (!force && !moved) return;
+      if (moved) highlight.probedStableRect = false;
       highlight.rect = rect;
       var box = placeHighlight(highlight.host, rect, win.scrollX, win.scrollY);
       placeBadge(doc, win, highlight, box);
     }
-    function schedulePlace() {
+    function schedulePlace(force) {
       var shown = highlight;
-      if (!shown || shown.frame != null || stopped) return;
+      if (!shown || stopped) return;
+      if (force) shown.forcePlace = true;
+      if (shown.frame != null) return;
       shown.frame = env.requestAnimationFrame(function () {
         shown.frame = null;
-        if (highlight === shown && alive()) place(true);
+        var force = shown.forcePlace;
+        shown.forcePlace = false;
+        if (highlight === shown && alive()) place(force);
       });
+    }
+    function scheduleForcedPlace() {
+      schedulePlace(true);
     }
     function stopLayoutPoll(shown) {
       if (shown.layoutPoll == null) return;
@@ -668,7 +690,6 @@ var mypassSocialSignIn = (function () {
     }
     function startLayoutPoll(shown) {
       shown.pollTicks = LAYOUT_POLL_TICKS;
-      if (shown.layoutPoll != null) return;
       shown.layoutPoll = win.setInterval(function () {
         if (highlight !== shown || !alive()) return;
         // Most checks only read one rect. Recheck badge collisions when it moves.
@@ -703,18 +724,24 @@ var mypassSocialSignIn = (function () {
       var overlay = buildHighlight(doc, label, actions);
       doc.documentElement.appendChild(overlay.host);
       var shown = { host: overlay.host, badge: overlay.badge, target: target, provider: provider, version: version,
-        hasActions: !!actions, rect: null, frame: null, layoutPoll: null, pollTicks: 0 };
+        hasActions: !!actions, rect: null, frame: null, forcePlace: false,
+        layoutPoll: null, pollTicks: 0, probedStableRect: false };
       highlight = shown;
       if (typeof env.ResizeObserver === 'function') {
-        shown.resizeObserver = new env.ResizeObserver(guarded(schedulePlace));
+        shown.resizeObserver = new env.ResizeObserver(guarded(scheduleForcedPlace));
         shown.resizeObserver.observe(target);
         if (doc.body) shown.resizeObserver.observe(doc.body);
       }
       if (doc.body && typeof env.MutationObserver === 'function') {
         shown.mutationObserver = new env.MutationObserver(guarded(function (records) {
           if (highlight !== shown || !records.some(affectsLayout)) return;
-          startLayoutPoll(shown);
-          schedulePlace();
+          // Allow one extra window for delayed shifts after a mutation at this position.
+          // Stable mutations may coalesce into frames, but cannot keep the poll alive.
+          if (shown.layoutPoll == null && !shown.probedStableRect) {
+            shown.probedStableRect = true;
+            startLayoutPoll(shown);
+          }
+          schedulePlace(false);
         }));
         shown.mutationObserver.observe(doc.body, { childList: true, subtree: true, attributes: true });
       }
@@ -844,8 +871,8 @@ var mypassSocialSignIn = (function () {
     on(doc, 'pointerdown', notePointer, { capture: true, passive: true });
     on(doc, 'click', onClick, true);
     on(win, 'blur', onBlur);
-    on(win, 'scroll', schedulePlace, { capture: true, passive: true });
-    on(win, 'resize', schedulePlace, { passive: true });
+    on(win, 'scroll', scheduleForcedPlace, { capture: true, passive: true });
+    on(win, 'resize', scheduleForcedPlace, { passive: true });
     if (env.storageChanged && typeof env.storageChanged.addListener === 'function') {
       env.storageChanged.addListener(onSettingChanged);
     }

@@ -459,6 +459,8 @@ change is done.
   or dismiss it. A confirmed social method or passkey gets a solid ring if its button is found.
   Password fills have no page ring. Both rings use a closed shadow root under
   `<html>` and are scoped to the exact host (the popup can still show a method from another host).
+  The confirmed label tries above, below, then the top-right border before hiding when none
+  fits, and pages with more than 256 interactive controls show only the ring.
   Confirmations made while locked wait up to 10 minutes in `chrome.storage.session` and replay
   after unlock. Turning the setting off or transitioning from unlocked to locked clears the queue.
   The bridge exposes no vault identity, and the worker sees lock state only through bridge replies.
