@@ -1089,6 +1089,38 @@ test('hiding during the storage read defers the request until the next activatio
     'socialSaveCardMounted');
 });
 
+for (const timing of ['before', 'after']) {
+  test(`returning ${timing} the hidden show refusal settles retries the held native lookup`, async () => {
+    let finishRequest;
+    let reads = 0;
+    const w = saveCardPage({
+      read: async (sample) => { reads++; return sample; },
+      send: () => new Promise((resolve) => { finishRequest = resolve; }),
+    });
+    w.coordinator.start();
+    await settle();
+    assert.deepEqual(w.requests, [request]);
+    w.hide(true);
+    assert.equal(w.coordinator.handleMessage(show, worker), undefined);
+    assert.deepEqual(w.shown, []);
+    if (timing === 'before') w.hide(false);
+    finishRequest(unavailable);
+    await settle();
+    if (timing === 'after') w.hide(false);
+    await settle();
+
+    assert.equal(reads, 2);
+    assert.deepEqual(w.requests, [request, request]);
+    const freshShow = { ...show, cardId: 'two' };
+    assert.deepEqual(w.coordinator.handleMessage(freshShow, worker),
+      { type: 'socialSaveCardMounted', cardId: 'two' });
+    finishRequest({ type: 'socialSaveCardMounted' });
+    await settle();
+    assert.deepEqual(w.shown, [freshShow]);
+    assert.equal(w.requests.length, 2);
+  });
+}
+
 test('a late retry in a visible page reads the replacement from storage', async () => {
   const w = saveCardPage();
   w.coordinator.start();

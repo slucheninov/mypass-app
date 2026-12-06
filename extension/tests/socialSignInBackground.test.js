@@ -669,6 +669,8 @@ test("page actions require the current observation on the sender's exact host", 
 
 test("raw confirm records are refused at the runtime boundary", async () => {
   assert.equal(await request({ type: "recordSocialSignIn", source: "confirm", provider: "x" }, sender), "refused");
+  assert.equal(await request({ type: "recordSocialSignIn", source: "cardConfirm", provider: "x",
+    vaultBinding: "forged" }, sender), "refused");
   assert.deepEqual(nativeCalls, []);
 });
 
@@ -1176,7 +1178,8 @@ test("popup confirmation keeps its selected entry through replay before the unlo
   assert.equal(local[unconfirmedKey], undefined);
 });
 
-const noLogin = { ...enabled, hasMatchingLogin: false };
+const vaultBinding = "75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42";
+const noLogin = { ...enabled, hasMatchingLogin: false, vaultBinding };
 const unavailableCard = { type: "socialSaveCardUnavailable" };
 const shownKey = "socialSaveCardShown";
 const delayedClickId = "bb95c497-47a5-4d6c-bf67-d37371b47022";
@@ -1207,7 +1210,7 @@ function cardFixture(t, age = 1000) {
       request({ type: "socialSaveCardVisible", cardId }, from),
     action: (action, from = sender, cardId = shows.at(-1)?.cardId) =>
       request({ type: "socialSaveCardAction", cardId, action, provider: "apple",
-        pageUrl: "https://ignored.example", host: "ignored.example", entryId: "ignored" }, from),
+        pageUrl: "https://ignored.example", host: "ignored.example", entryId: "ignored", vaultBinding: "ignored" }, from),
   };
 }
 
@@ -1249,6 +1252,7 @@ for (const [label, age, reply, eligible] of [
   ["inclusive ten-minute boundary", 600_000, noLogin, true],
   ["expired click", 600_001, noLogin, false],
   ["missing match bit", 1000, enabled, false],
+  ["older bridge without a vault binding", 1000, { ...enabled, hasMatchingLogin: false }, false],
   ["matching Login", 1000, { ...enabled, hasMatchingLogin: true }, false],
   ["disabled", 1000, { ...noLogin, enabled: false }, false],
   ["locked", 1000, { type: "locked" }, false],
@@ -1261,6 +1265,9 @@ for (const [label, age, reply, eligible] of [
     assert.deepEqual(await f.requestCard(), eligible ? { type: "socialSaveCardMounted" } : unavailableCard);
     assert.equal(f.shows.length, Number(eligible));
     if (eligible) {
+      assert.deepEqual(nativeCalls, [{
+        type: "getSocialSignIn", url: sender.url, pairing: "proof", forSaveCard: true,
+      }]);
       assert.deepEqual(f.delivered[0], {
         tabId: 7, target: { frameId: 0, documentId: "doc" },
         message: { type: "socialSaveCardShow", cardId: f.shows[0].cardId, pageUrl: sender.url,
@@ -1301,21 +1308,24 @@ test("social save consumes a bound visible card once and ignores payload-supplie
   }
   assert.deepEqual(await f.action("save", sender, "wrong-id"), unavailableCard);
   assert.deepEqual(await Promise.all([f.action("save"), f.action("save")]), [{ type: "ok" }, unavailableCard]);
-  assert.deepEqual(nativeCalls.filter((m) => m.source === "confirm"), [{
-    type: "recordSocialSignIn", source: "confirm", pageUrl: sender.url, provider: "google", pairing: "proof",
+  assert.deepEqual(nativeCalls.filter((m) => m.type === "recordSocialSignIn"), [{
+    type: "recordSocialSignIn", source: "cardConfirm", pageUrl: sender.url, provider: "google",
+    vaultBinding, pairing: "proof",
   }]);
   assert.equal(local[unconfirmedKey], undefined);
 });
 
-test("a native Locked reply on social Save is correlated and never queues", async (t) => {
-  const f = cardFixture(t);
-  replies = [noLogin, { type: "locked" }];
-  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
-  assert.deepEqual(await f.visible(), { type: "ok" });
-  assert.deepEqual(await f.action("save"), { type: "locked" });
-  assert.equal(session.socialSignInConfirmations, undefined);
-  assert.deepEqual(local[unconfirmedKey][shop], f.original);
-});
+for (const type of ["locked", "socialSignInStale"]) {
+  test(`a native ${type} reply on social Save is correlated and never queues`, async (t) => {
+    const f = cardFixture(t);
+    replies = [noLogin, { type }];
+    assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+    assert.deepEqual(await f.visible(), { type: "ok" });
+    assert.deepEqual(await f.action("save"), { type: "locked" });
+    assert.equal(session.socialSignInConfirmations, undefined);
+    assert.deepEqual(local[unconfirmedKey][shop], f.original);
+  });
+}
 
 for (const status of [
   { type: "locked" }, { type: "pairingRequired" }, { type: "error", code: "connection_unavailable" },

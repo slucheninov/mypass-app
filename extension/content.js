@@ -1057,11 +1057,15 @@
       } else if (message.type === 'socialSaveCardShow' && samePage && current && inFlight?.trigger === current
         && sameObservation(message.observation, inFlight.observation)
         && matchesObservation(message.observation, current) && message.provider === message.observation.provider
-        && !document.hidden && !higherPriorityOpen()
         && typeof message.cardId === 'string' && message.cardId && !seenCards.has(message.cardId)
         && message.host === httpsHost(pageUrl)
-        && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs
-        && sheet.show(message)) {
+        && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs) {
+        if (document.hidden) {
+          // Keep the trigger, then reread the observation on the next visible attempt.
+          current.pending = true;
+          return;
+        }
+        if (higherPriorityOpen() || !sheet.show(message)) return;
         mountedId = message.cardId;
         seenCards.add(mountedId);
         return { type: 'socialSaveCardMounted', cardId: mountedId };

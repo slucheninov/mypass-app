@@ -472,7 +472,7 @@ change is done.
   Confirmations from the ring and popup while locked wait up to 10 minutes in
   `chrome.storage.session` and replay after unlock.
   Turning the setting off or transitioning from unlocked to locked clears the queue.
-  The bridge exposes no vault identity, and the worker sees lock state only through bridge replies.
+  Queued confirmations carry no vault binding, and the worker sees lock state only through bridge replies.
   A vault switch that the worker does not observe as a transition from unlocked to locked (within
   one continuous locked period, or while the app was unreachable or restarting) can replay an
   unexpired queued confirmation into the vault that is unlocked next.
@@ -488,22 +488,26 @@ change is done.
   Storage notices and worker retries wake the page. Each attempt reads the current exact-host
   observation from `chrome.storage.local`, so the newest stored click takes precedence. An OAuth
   return must match its initiating click. The worker checks the exact observation and requires a
-  fresh paired, unlocked `getSocialSignIn` reply with remembering enabled and
+  fresh paired, unlocked `getSocialSignIn` reply with remembering enabled, a vault binding and
   `hasMatchingLogin: false`. Any matching Login suppresses the card, including a Login without
-  a password or sign-in method. The worker skips hosts on the never-ask list.
+  a password or sign-in method. The worker skips hosts on the never-ask list. If the page hides
+  during the lookup and declines the show, its next visible attempt rereads storage and repeats
+  the lookup while the trigger still qualifies.
 
   Passkey sheets have first priority, followed by autofill offers and then the social save card.
   A blocked card can retry eligibility when the higher-priority sheet clears. The worker records
-  one show per click across tabs only after the shared page sheet reports the panel visible.
+  one show per click across tabs after the shared page sheet reports the panel visible. A
+  higher-priority sheet can close the card during receipt persistence and the receipt still counts.
   Save and Never on this site require a trusted click and 500 ms of stable visibility. The shared
   guard retires the card if visibility tracking is unavailable or the panel stays unseen for 1.5 s
   after mounting. The card expires after 60 s. Close, Escape and expiry leave the observation
   available in the popup.
   Not now dismisses the observation. Never on this site also adds the exact host to the never-ask
-  list. Save uses the paired untargeted confirmation. It updates a matching Login if one has
-  appeared or creates a root Login for the site's origin. If the vault locks after show, the card
-  reports "MyPass is locked" and closes. The observation stays available in the popup and the
-  card path never queues a confirmation.
+  list. Save sends a paired card confirmation with the binding from the lookup. The bridge
+  checks the instance and unlocked vault incarnation under the session lock before updating a
+  matching Login or creating a root Login for the site's origin. A Save refused for a locked
+  vault or stale binding reports "MyPass is locked" and closes. The observation stays available
+  in the popup and the card path never queues a confirmation.
 
   - **Residual risk (owner-accepted).** The page owns the DOM and can observe the solid ring, the
     dashed ring and its controls. The same host can learn which provider was used there last time.

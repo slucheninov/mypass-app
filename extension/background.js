@@ -1927,7 +1927,7 @@ function flushSocialSignInQueue() {
     for (const [key, record] of Object.entries(live)) {
       if (!canReplaySocialSignIn(epoch)) break;
       const attempt = await sendSocialSignInConfirmation(record, () =>
-        canReplaySocialSignIn(epoch) && Date.now() - record.at < socialSignIn.PENDING_TTL_MS, true);
+        canReplaySocialSignIn(epoch) && Date.now() - record.at < socialSignIn.PENDING_TTL_MS, { queued: true });
       if (!canReplaySocialSignIn(epoch)) break;
       const { response, observation } = attempt || {};
       if (nativeConnectionUnavailable(response)) {
@@ -2099,14 +2099,17 @@ function matchesQueuedSocialSignInObservation(current, queued) {
   return current?.provider === queued.provider && current.firstSeen === queued.firstSeen && current.lastSeen >= queued.lastSeen;
 }
 
-async function sendSocialSignInConfirmation(record, canSend, queued = false) {
+async function sendSocialSignInConfirmation(record, canSend, { queued = false, card = false } = {}) {
   const stored = await readSocialSignInProfile([PAIRING_STORAGE_KEY]);
   const current = await currentSocialSignInObservation(record);
   const matches = queued ? matchesQueuedSocialSignInObservation : socialSignIn.sameObservation;
   if (!matches(current, record.observation) || !canSend(stored[PAIRING_STORAGE_KEY])) return null;
   const request = {
-    type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: current.provider, source: "confirm",
+    type: "recordSocialSignIn", pageUrl: record.pageUrl, provider: current.provider,
+    source: card ? "cardConfirm" : "confirm",
   };
+  // An older bridge rejects cardConfirm instead of treating it as an unbound confirm.
+  if (card) request.vaultBinding = record.vaultBinding;
   if (record.entryId !== undefined) request.entryId = record.entryId;
   const response = await sendPairedNativeMessage(request, stored[PAIRING_STORAGE_KEY]);
   if (confirmationView(response, record)) socialSignInConfirmationRevision++;
@@ -3081,7 +3084,7 @@ function observeSocialSaveCardAvailability(message, response) {
 }
 
 function parkSocialSaveCard(card) {
-  if (liveSocialSaveCard(card) && !card.visible && socialSaveClickIsRecent(card.observation)) {
+  if (liveSocialSaveCard(card) && !card.visibilityReported && socialSaveClickIsRecent(card.observation)) {
     dropSocialSaveWaiter(socialSaveWaiters.get(card.tabId));
     const { tabId, documentId, pageUrl, origin, host, observation } = card;
     const waiter = { tabId, documentId, pageUrl, origin, host, observation };
@@ -3194,10 +3197,11 @@ async function prepareSocialSaveCard(card, trigger, expectedObservation) {
     };
     const refusal = await pageRefusal();
     if (refusal) return refusal;
-    const response = await sendNativeMessageWithPairing({ type: "getSocialSignIn", url: card.pageUrl },
+    const response = await sendNativeMessageWithPairing({ type: "getSocialSignIn", url: card.pageUrl, forSaveCard: true },
       (secret) => !secret || !liveSocialSaveCard(card) ? SOCIAL_SAVE_CARD_UNAVAILABLE : pageRefusal(),
       () => liveSocialSaveCard(card) && !socialSaveCardPriority(card));
     if (response?.type !== "socialSignIn" || response.enabled !== true || response.hasMatchingLogin !== false
+      || typeof response.vaultBinding !== "string" || !response.vaultBinding
       || !liveSocialSaveCard(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
     const finalRefusal = await pageRefusal();
     if (finalRefusal) return finalRefusal;
@@ -3206,6 +3210,7 @@ async function prepareSocialSaveCard(card, trigger, expectedObservation) {
       || !socialSignIn.sameObservation(current, observation)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
 
     clearTimeout(card.timer);
+    card.vaultBinding = response.vaultBinding;
     card.cardId = crypto.randomUUID();
     card.deadlineMs = Date.now() + SOCIAL_SAVE_CARD_LIFETIME_MS;
     card.timer = setTimeout(() => retireSocialSaveCard(card), SOCIAL_SAVE_CARD_LIFETIME_MS);
@@ -3239,23 +3244,25 @@ function boundSocialSaveCard(message, sender) {
 async function noteSocialSaveCardVisible(message, sender) {
   const card = boundSocialSaveCard(message, sender);
   if (!card || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+  // The panel has been seen. Priority can still close it while the receipt is
+  // pending, but must not park it for another show.
+  card.visibilityReported = true;
   return withSocialSignInProfile(async () => {
     try {
       const status = await socialSaveCardPageStatus(card);
-      if (!liveSocialSaveCard(card) || card.claimed) return SOCIAL_SAVE_CARD_UNAVAILABLE;
-      if (status) {
-        if (status === SOCIAL_SAVE_CARD_WAITING) parkSocialSaveCard(card);
-        else retireSocialSaveCard(card);
+      if (status) retireSocialSaveCard(card);
+      if (status === SOCIAL_SAVE_CARD_UNAVAILABLE) {
         return SOCIAL_SAVE_CARD_UNAVAILABLE;
       }
-      if (card.visible) return { type: "ok" };
+      const reply = () => liveSocialSaveCard(card) && !card.claimed
+        ? { type: "ok" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
+      if (card.receiptStored) return reply();
 
       const stored = await readSocialSignInProfile([
         SOCIAL_SIGN_IN_UNCONFIRMED_KEY, SOCIAL_SIGN_IN_NEVER_ASK_KEY, SOCIAL_SAVE_CARD_SHOWN_KEY,
       ]);
       const now = Date.now();
       const records = socialSignIn.pruneUnconfirmed(stored[SOCIAL_SIGN_IN_UNCONFIRMED_KEY], now);
-      if (!liveSocialSaveCard(card) || card.claimed || socialSaveCardPriority(card)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
       const neverAsk = pruneSocialSignInNeverAsk(stored[SOCIAL_SIGN_IN_NEVER_ASK_KEY]);
       if (neverAsk.includes(card.host)
         || !socialSignIn.sameObservation(observationForHost(records, card.host), card.observation)) {
@@ -3269,20 +3276,8 @@ async function noteSocialSaveCardVisible(message, sender) {
         return SOCIAL_SAVE_CARD_UNAVAILABLE;
       }
       await writeLocalProfile({ [SOCIAL_SAVE_CARD_SHOWN_KEY]: next });
-      if (liveSocialSaveCard(card) && !card.claimed) {
-        card.visible = true;
-      } else {
-        // A preempted card has already parked its retry. Resolve the receipt within
-        // this profile transaction so the waiter can only read the settled result.
-        try {
-          await writeLocalProfile({ [SOCIAL_SAVE_CARD_SHOWN_KEY]: receipts });
-          return SOCIAL_SAVE_CARD_UNAVAILABLE;
-        } catch (_) {
-          // The receipt is already stored. Acknowledge it and keep the card retired.
-          retireSocialSaveCard(card);
-        }
-      }
-      return { type: "ok" };
+      card.receiptStored = true;
+      return reply();
     } catch (_) {
       retireSocialSaveCard(card);
       return SOCIAL_SAVE_CARD_UNAVAILABLE;
@@ -3294,7 +3289,7 @@ async function actOnSocialSaveCard(message, sender) {
   const card = boundSocialSaveCard(message, sender);
   const { action } = message;
   if (!card || card.claimed || !["save", "never", "notNow", "close", "unavailable"].includes(action)
-    || ((action === "save" || action === "never") && !card.visible)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
+    || ((action === "save" || action === "never") && !card.receiptStored)) return SOCIAL_SAVE_CARD_UNAVAILABLE;
 
   card.claimed = action;
   const permitted = () => liveSocialSaveCard(card) && !socialSaveCardPriority(card) && socialSignInEnabledKnown === true;
@@ -3311,8 +3306,8 @@ async function actOnSocialSaveCard(message, sender) {
       return dismissed && permitted() ? { type: "ok" } : refused();
     }
 
-    const attempt = await sendSocialSignInConfirmation(card, (secret) => Boolean(secret) && permitted());
-    if (attempt?.response?.type === "locked") return { type: "locked" };
+    const attempt = await sendSocialSignInConfirmation(card, (secret) => Boolean(secret) && permitted(), { card: true });
+    if (["locked", "socialSignInStale"].includes(attempt?.response?.type)) return { type: "locked" };
     if (!permitted() || !confirmationView(attempt?.response, card)) return refused();
     await clearMatchingSocialSignInObservation(card, permitted);
     return permitted() ? { type: "ok" } : refused();
@@ -3448,7 +3443,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   // frame can report a click or frame signal. Confirm writes are constructed by the worker.
   if (message && ["getSocialSignIn", "recordSocialSignIn", "actOnSocialSignIn", "clearSocialSignInNeverAsk"].includes(message.type)) {
     const fromPopup = !sender?.tab && isToolbarPopup(sender);
-    if (message.type === "recordSocialSignIn" && (fromPopup || message.source === "confirm")) return false;
+    if (message.type === "recordSocialSignIn"
+      && (fromPopup || message.source === "confirm" || message.source === "cardConfirm")) return false;
     if (message.type === "clearSocialSignInNeverAsk" && !fromPopup) return false;
     if (!fromPopup && !isContentScriptSender(sender)) return false;
     handleSocialSignInMessage(message, sender, fromPopup).then(sendResponse, () => sendResponse({ type: "error" }));
