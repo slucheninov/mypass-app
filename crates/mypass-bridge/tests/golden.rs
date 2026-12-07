@@ -352,6 +352,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 provider: "google".into(),
                 source: SocialSignInSource::Confirm,
                 entry_id: Some("0f1e2d3c4b5a69788796a5b4c3d2e1f0".into()),
+                vault_binding: None,
                 pairing: None,
             },
             r#"{"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"confirm","entryId":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#,
@@ -360,6 +361,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             Request::GetSocialSignIn {
                 token: t(),
                 url: "https://example.com".into(),
+                for_save_card: false,
                 pairing: None,
             },
             r#"{"type":"getSocialSignIn","token":"tok-1","url":"https://example.com"}"#,
@@ -410,11 +412,43 @@ fn social_sign_in_click_has_golden_json() {
         provider: s("google"),
         source: SocialSignInSource::Click,
         entry_id: None,
+        vault_binding: None,
         pairing: None,
     };
     assert_eq!(serde_json::from_str::<Request>(golden).unwrap(), request);
     let encoded = serde_json::to_value(&request).unwrap();
     assert!(json_eq(&encoded, &serde_json::from_str(golden).unwrap()));
+}
+
+#[test]
+fn social_save_card_requests_have_golden_json() {
+    let binding = "75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42";
+    for (request, golden) in [
+        (
+            Request::GetSocialSignIn {
+                token: s("tok-1"),
+                url: s("https://example.com/login"),
+                for_save_card: true,
+                pairing: None,
+            },
+            json!({"type":"getSocialSignIn","token":"tok-1","url":"https://example.com/login","forSaveCard":true}),
+        ),
+        (
+            Request::RecordSocialSignIn {
+                token: s("tok-1"),
+                page_url: s("https://example.com/login"),
+                provider: s("google"),
+                source: SocialSignInSource::CardConfirm,
+                entry_id: None,
+                vault_binding: so(binding),
+                pairing: None,
+            },
+            json!({"type":"recordSocialSignIn","token":"tok-1","pageUrl":"https://example.com/login","provider":"google","source":"cardConfirm","vaultBinding":binding}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&request).unwrap(), golden);
+        assert_eq!(serde_json::from_value::<Request>(golden).unwrap(), request);
+    }
 }
 
 #[test]
@@ -1072,6 +1106,8 @@ fn response_cases() -> Vec<(Response, Value)> {
                 provider: so("google"),
                 last_used: so("2026-11-22T10:00:00Z"),
                 host: so("accounts.example.com"),
+                has_matching_login: None,
+                vault_binding: None,
             },
             json!({"type":"socialSignIn","enabled":true,"provider":"google","lastUsed":"2026-11-22T10:00:00Z","host":"accounts.example.com"}),
         ),
@@ -1081,8 +1117,36 @@ fn response_cases() -> Vec<(Response, Value)> {
                 provider: None,
                 last_used: None,
                 host: None,
+                has_matching_login: None,
+                vault_binding: None,
             },
             json!({"type":"socialSignIn","enabled":false}),
+        ),
+        (
+            Response::SocialSignIn {
+                enabled: true,
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(true),
+                vault_binding: None,
+            },
+            json!({"type":"socialSignIn","enabled":true,"hasMatchingLogin":true}),
+        ),
+        (
+            Response::SocialSignIn {
+                enabled: true,
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(false),
+                vault_binding: Some("75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42".into()),
+            },
+            json!({"type":"socialSignIn","enabled":true,"hasMatchingLogin":false,"vaultBinding":"75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"}),
+        ),
+        (
+            Response::SocialSignInStale,
+            json!({"type":"socialSignInStale"}),
         ),
         (
             Response::Error {

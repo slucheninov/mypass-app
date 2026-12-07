@@ -115,6 +115,8 @@ pub enum SocialSignInSource {
     Frame,
     /// The user chose to remember this provider for the site.
     Confirm,
+    /// The page card confirmed this provider for the unlocked vault that issued its lookup.
+    CardConfirm,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -403,9 +405,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
-    /// Record a social sign-in method on the HTTPS page `pageUrl`. Only `confirm` can add or
-    /// change a method or target a specific matching login with `entryId`. Missing `source`
-    /// defaults to the refresh-only `frame`.
+    /// Record a social sign-in method on the HTTPS page `pageUrl`. Only `confirm` and
+    /// `cardConfirm` can add or change a method. `confirm` may target a matching login with
+    /// `entryId`. `cardConfirm` requires `vaultBinding` and picks the login at Save time.
+    /// Missing `source` defaults to the refresh-only `frame`.
     RecordSocialSignIn {
         token: String,
         page_url: String,
@@ -415,12 +418,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
     /// The social sign-in method remembered for the https page `url`, if any.
     GetSocialSignIn {
         token: String,
         url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        for_save_card: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -561,6 +568,7 @@ pub enum Response {
     /// `lastUsed` (RFC 3339 UTC) are the method remembered for the page, absent when none is;
     /// `host` is the lowercase host the method was recorded on (absent when it was picked in the
     /// app). The extension rings a page's button only when `host` is that page's own host.
+    /// Enabled lookups also report `hasMatchingLogin` regardless of whether a method was remembered.
     SocialSignIn {
         enabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,7 +577,14 @@ pub enum Response {
         last_used: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_matching_login: Option<bool>,
+        /// Returned only for an enabled card lookup with no matching Login.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
     },
+    /// The card confirmation was issued for a different bridge instance or unlocked vault.
+    SocialSignInStale,
     Error {
         message: String,
     },
@@ -1068,6 +1083,21 @@ mod unlock_protocol_tests {
             "pageUrl": "https://example.com/login", "provider": "google", "source": "confirm"});
         let request: Request = serde_json::from_value(without_id.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), without_id);
+        let binding = "75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42";
+        let card_confirm = json!({"type": "recordSocialSignIn", "token": "t",
+            "pageUrl": "https://example.com/login", "provider": "google", "source": "cardConfirm",
+            "vaultBinding": binding});
+        let request: Request = serde_json::from_value(card_confirm.clone()).unwrap();
+        assert!(matches!(
+            &request,
+            Request::RecordSocialSignIn {
+                source: SocialSignInSource::CardConfirm,
+                entry_id: None,
+                vault_binding: Some(value),
+                ..
+            } if value == binding
+        ));
+        assert_eq!(serde_json::to_value(request).unwrap(), card_confirm);
         // A missing source is the weaker frame heuristic; an unknown one is malformed.
         let request: Request = serde_json::from_value(json!({"type": "recordSocialSignIn",
             "token": "t", "pageUrl": "https://example.com/", "provider": "google"}))
@@ -1089,23 +1119,51 @@ mod unlock_protocol_tests {
         let wire = json!({"type": "getSocialSignIn", "token": "t", "url": "https://example.com/"});
         let request: Request = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), wire);
-        assert_eq!(
-            serde_json::to_value(Response::SocialSignIn {
+        let record = Response::SocialSignIn {
+            enabled: true,
+            provider: Some("github".into()),
+            last_used: Some("2026-11-22T10:00:00Z".into()),
+            host: Some("github.com".into()),
+            has_matching_login: None,
+            vault_binding: None,
+        };
+        let wire = json!({"type": "socialSignIn", "enabled": true, "provider": "github",
+            "lastUsed": "2026-11-22T10:00:00Z", "host": "github.com"});
+        assert_eq!(serde_json::to_value(&record).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Response>(wire).unwrap(), record);
+        let old_lookup = json!({"type": "socialSignIn", "enabled": true});
+        let decoded: Response = serde_json::from_value(old_lookup.clone()).unwrap();
+        assert!(matches!(
+            &decoded,
+            Response::SocialSignIn {
+                has_matching_login: None,
+                vault_binding: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), old_lookup);
+        for has_matching_login in [true, false] {
+            let lookup = Response::SocialSignIn {
                 enabled: true,
-                provider: Some("github".into()),
-                last_used: Some("2026-11-22T10:00:00Z".into()),
-                host: Some("github.com".into()),
-            })
-            .unwrap(),
-            json!({"type": "socialSignIn", "enabled": true, "provider": "github",
-                "lastUsed": "2026-11-22T10:00:00Z", "host": "github.com"})
-        );
+                provider: None,
+                last_used: None,
+                host: None,
+                has_matching_login: Some(has_matching_login),
+                vault_binding: None,
+            };
+            let wire = json!({"type": "socialSignIn", "enabled": true,
+                "hasMatchingLogin": has_matching_login});
+            assert_eq!(serde_json::to_value(&lookup).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<Response>(wire).unwrap(), lookup);
+        }
         assert_eq!(
             serde_json::to_value(Response::SocialSignIn {
                 enabled: false,
                 provider: None,
                 last_used: None,
                 host: None,
+                has_matching_login: None,
+                vault_binding: None,
             })
             .unwrap(),
             json!({"type": "socialSignIn", "enabled": false})

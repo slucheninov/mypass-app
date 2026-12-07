@@ -106,7 +106,7 @@ pub(crate) fn get_autofill_offer(ctx: &Ctx<'_>, url: &str) -> Response {
         let enabled = ctx.deps.settings.get().offer_autofill_sign_in;
         let mut logins = Vec::new();
         if enabled && https_page(url).is_some() {
-            let nonce = ctx.autofill_offer_nonce;
+            let binding = ctx.vault_binding(incarnation);
             logins = credential_candidates(db, url)
                 .into_iter()
                 .filter(|entry| {
@@ -116,10 +116,7 @@ pub(crate) fn get_autofill_offer(ctx: &Ctx<'_>, url: &str) -> Response {
                             .is_some_and(|value| !value.is_empty())
                 })
                 .map(|entry| AutofillOfferLogin {
-                    id: format!(
-                        "{OFFER_ID_PREFIX}{nonce}:{incarnation}:{}",
-                        wire_id(entry.uuid)
-                    ),
+                    id: format!("{OFFER_ID_PREFIX}{binding}:{}", wire_id(entry.uuid)),
                     title: entry.title().to_owned(),
                     username: entry.field("UserName").unwrap_or("").to_owned(),
                 })

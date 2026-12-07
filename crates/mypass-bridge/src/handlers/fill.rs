@@ -68,13 +68,9 @@ struct Filled {
 }
 
 /// A qualified reference fences the bridge lifetime and the unlocked vault incarnation.
-fn parse_offer_reference(reference: &str, expected_nonce: Uuid) -> Option<(u64, Uuid)> {
-    let (nonce, rest) = reference.split_once(':')?;
-    if Uuid::parse_str(nonce).ok()? != expected_nonce {
-        return None;
-    }
-    let (incarnation, id) = rest.split_once(':')?;
-    Some((incarnation.parse().ok()?, Uuid::parse_str(id).ok()?))
+fn parse_offer_reference(ctx: &Ctx<'_>, reference: &str) -> Option<(u64, Uuid)> {
+    let (binding, id) = reference.rsplit_once(':')?;
+    Some((ctx.bound_incarnation(binding)?, Uuid::parse_str(id).ok()?))
 }
 
 pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
@@ -82,9 +78,7 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
     let url = url.trim();
     let page = https_page(url);
     let (wanted, incarnation) = if let Some(reference) = id.strip_prefix(OFFER_ID_PREFIX) {
-        let Some((incarnation, wanted)) =
-            parse_offer_reference(reference, ctx.autofill_offer_nonce)
-        else {
+        let Some((incarnation, wanted)) = parse_offer_reference(ctx, reference) else {
             return error(NOT_FOUND);
         };
         if page.is_none() {

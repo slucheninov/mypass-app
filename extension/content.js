@@ -842,7 +842,7 @@
       }
     }
 
-    function handleMessage(message, sender) {
+    function handleMessage(message, sender, beforeMount) {
       if (sender?.id !== workerId || sender.tab || sender.url !== workerUrl) return;
       if (message.type === 'autofillOfferDismiss') {
         if (active && (!active.sheetId || active.sheetId === message.sheetId)) retire(false);
@@ -864,8 +864,12 @@
       clearTimeout(attempt.waitTimer);
       attempt.waitTimer = undefined;
       Object.assign(attempt, { sheetId, deadlineMs, phase: 'shown' });
-      if (sheet.show(message)) return { type: 'autofillOfferShown', sheetId };
-      retire(false);
+      if (sheet.show(message, () => {
+        beforeMount?.();
+        // Restoring page focus can synchronously change the route or the form.
+        if (active === attempt && !stillEligible(attempt)) retire(false);
+      })) return { type: 'autofillOfferShown', sheetId };
+      if (active === attempt) retire(false);
       return unavailable;
     }
 
@@ -883,7 +887,200 @@
       edits.stop();
     }
 
-    return { sweep, setOfferPreference, retire, routeChanged, onInput, onAvailability, handleMessage, dispose };
+    return {
+      sweep, setOfferPreference, retire, routeChanged, onInput, onAvailability, handleMessage, dispose,
+      isOpen: () => active?.phase === 'shown'
+    };
+  }
+
+  function createSocialSaveCardPage({
+    window, document, location, readObservation, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
+  }) {
+    const { httpsHost, sameObservation, isProvider, isClickId, matchesSaveCardTrigger,
+      SAVE_CARD_CLICK_MS } = shared.socialSignIn;
+    const navigationStart = window.performance.timeOrigin;
+    let pageUrl = location.href;
+    let landingPending = true;
+    let started = false;
+    let disposed = false;
+    let click = null;
+    let trigger = null;
+    let inFlight = null;
+    let mountedId = null;
+    const seenCards = new Set();
+
+    function dismissMounted(reason) {
+      if (mountedId === null) return;
+      const cardId = mountedId;
+      if (reason !== 'locked') mountedId = null;
+      sheet.dismiss({ cardId, ...(reason === 'locked' && { reason }) });
+    }
+
+    function resetTriggers() {
+      landingPending = false;
+      click = null;
+      trigger = null;
+      dismissMounted();
+    }
+
+    function checkRoute() {
+      if (location.href === pageUrl) return;
+      pageUrl = location.href;
+      resetTriggers();
+    }
+
+    function liveTrigger() {
+      checkRoute();
+      if (trigger && !recent(trigger.startedAt)) trigger = null;
+      return trigger;
+    }
+
+    function recent(at) {
+      const age = now() - at;
+      return age >= 0 && age <= SAVE_CARD_CLICK_MS;
+    }
+
+    function matchesObservation(observation, current) {
+      return matchesSaveCardTrigger(observation, current.constraint, now());
+    }
+
+    async function requestIfReady() {
+      const current = liveTrigger();
+      if (!current?.pending || document.hidden || inFlight) return;
+      current.pending = false;
+      inFlight = { trigger: current };
+      try {
+        const observation = await readObservation(httpsHost(pageUrl));
+        if (liveTrigger() !== current) return;
+        if (document.hidden) {
+          current.pending = true;
+          return;
+        }
+        if (!matchesObservation(observation, current)) return;
+        inFlight.observation = observation;
+        await send({ type: 'socialSaveCardRequest', trigger: current.constraint, observation });
+      } catch {
+        // A failed storage read or send leaves the toolbar fallback available.
+      } finally {
+        inFlight = null;
+        if (!disposed) void requestIfReady();
+      }
+    }
+
+    function noteProviderClick(message, clickedAt) {
+      checkRoute();
+      if (disposed || !started || document.hidden || message?.source !== 'click' || message.pageUrl !== pageUrl
+        || !isProvider(message.provider) || !isClickId(message.clickId) || !Number.isFinite(clickedAt)) return;
+      // An earlier request can still be in the worker when the new click is recorded.
+      // Wait for this click's return before accepting another show on the same document.
+      trigger = null;
+      click = { provider: message.provider, clickId: message.clickId, clickedAt, departed: false };
+    }
+
+    function queueWakeUp(current) {
+      if (!current) return;
+      current.pending = true;
+      void requestIfReady();
+    }
+
+    function noteObservationChanged(host) {
+      if (host === httpsHost(location.href)) queueWakeUp(liveTrigger());
+    }
+
+    function onDeparture(event) {
+      if (event.isTrusted !== true) return;
+      checkRoute();
+      if (click) click.departed = true;
+    }
+
+    function onActivation(event) {
+      if (event.isTrusted !== true || document.hidden) return;
+      checkRoute();
+      if (landingPending) armLanding();
+      if (click?.departed) {
+        const { provider, clickId, clickedAt } = click;
+        if (recent(clickedAt)) {
+          trigger = { startedAt: clickedAt, constraint: { provider, clickId, clickedAt }, pending: true };
+        }
+        click = null;
+      }
+      void requestIfReady();
+    }
+
+    function onVisibility(event) {
+      if (document.hidden) onDeparture(event);
+      else onActivation(event);
+    }
+
+    function onRoute(event) {
+      if (event.isTrusted === true) checkRoute();
+    }
+
+    function onPageHide(event) {
+      if (event.isTrusted === true) resetTriggers();
+    }
+
+    const events = [
+      [window, 'blur', onDeparture],
+      [window, 'focus', onActivation],
+      [document, 'visibilitychange', onVisibility],
+      [window, 'pagehide', onPageHide],
+      [window, 'popstate', onRoute],
+      [window, 'hashchange', onRoute],
+      [window.navigation, 'currententrychange', onRoute]
+    ];
+
+    function armLanding() {
+      landingPending = false;
+      trigger = { startedAt: navigationStart, constraint: { navigationStart }, pending: true };
+    }
+
+    function start() {
+      if (disposed || started || !httpsHost(pageUrl)) return;
+      started = true;
+      for (const [target, type, listener] of events) target?.addEventListener(type, listener);
+      checkRoute();
+      if (!document.hidden && landingPending) {
+        armLanding();
+        void requestIfReady();
+      }
+    }
+
+    function handleMessage(message, sender) {
+      if (disposed || !started || sender?.id !== workerId || sender.tab || sender.url !== workerUrl) return;
+      const current = liveTrigger();
+      const samePage = message.pageUrl === pageUrl && message.origin === location.origin;
+      if (message.type === 'socialSaveCardDismiss') {
+        if (message.cardId === mountedId) dismissMounted(message.reason);
+      } else if (message.type === 'socialSaveCardRetry' && samePage) {
+        queueWakeUp(current);
+      } else if (message.type === 'socialSaveCardShow' && samePage && current && inFlight?.trigger === current
+        && sameObservation(message.observation, inFlight.observation)
+        && matchesObservation(message.observation, current) && message.provider === message.observation.provider
+        && typeof message.cardId === 'string' && message.cardId && !seenCards.has(message.cardId)
+        && message.host === httpsHost(pageUrl)
+        && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs) {
+        if (document.hidden) {
+          // Keep the trigger, then reread the observation on the next visible attempt.
+          current.pending = true;
+          return;
+        }
+        if (higherPriorityOpen() || !sheet.show(message)) return;
+        mountedId = message.cardId;
+        seenCards.add(mountedId);
+        return { type: 'socialSaveCardMounted', cardId: mountedId };
+      }
+    }
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      resetTriggers();
+      sheet.dispose();
+      for (const [target, type, listener] of events) target?.removeEventListener(type, listener);
+    }
+
+    return { start, noteProviderClick, noteObservationChanged, handleMessage, dispose, preempt: dismissMounted };
   }
 
   // The password fields this script has seen, so a field a show-password toggle turned into
@@ -2101,6 +2298,10 @@
     // all safe to call again, and a second pass here simply finds nothing left to do.
     function teardownExtensionContext() {
       passkeySheet?.dispose();
+      socialSaveCardPage?.dispose();
+      socialSaveCardPage = null;
+      socialObservationChanges?.removeListener(onSocialObservationChanged);
+      socialObservationChanges = null;
       if (offerPage) {
         offerPage.dispose();
         document.removeEventListener('input', offerPage.onInput, true);
@@ -2124,6 +2325,8 @@
     }
     // The social sign-in page controller (startSocialSignIn, below), or null.
     let socialSignInPage = null;
+    let socialSaveCardPage = null;
+    let socialObservationChanges = null;
     handleExtensionContextLost = teardownExtensionContext;
 
     // Adds the settings row, mounts the panel under the field and starts its ring ticker. Shared
@@ -2388,10 +2591,17 @@
     window.addEventListener('hashchange', submitWatcher.onUrlChange, true);
 
     let addressSnapshot = null;
+    const preemptSocialCard = () => socialSaveCardPage?.preempt();
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'socialSaveCardShow' || message?.type === 'socialSaveCardDismiss'
+        || message?.type === 'socialSaveCardRetry') {
+        const response = socialSaveCardPage?.handleMessage(message, _sender);
+        if (response) sendResponse(response);
+        return;
+      }
       if (message?.type === 'autofillOfferShow' || message?.type === 'autofillOfferDismiss'
         || (message?.type === 'applyFill' && Object.hasOwn(message, 'autofillOfferId'))) {
-        const response = offerPage?.handleMessage(message, _sender);
+        const response = offerPage?.handleMessage(message, _sender, preemptSocialCard);
         if (response) sendResponse(response);
         return;
       }
@@ -2403,7 +2613,7 @@
           passkeySheet.dismiss({ requestId, sheetId });
         } else if (message.originUrl === location.origin) {
           offerPage?.retire();
-          const type = passkeySheet.show(message) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
+          const type = passkeySheet.show(message, preemptSocialCard) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
           sendResponse({ type, requestId, sheetId });
         }
         return;
@@ -2714,16 +2924,69 @@
     // "Remember social sign-in" setting into storage.local; while it is off nothing is sent and
     // nothing drawn, and a page load still asks (the service worker throttles that to once a
     // minute), so turning it back on is noticed.
+    function socialObservationForHost(records, host) {
+      return Object.hasOwn(records ?? {}, host) ? records[host] : undefined;
+    }
+
+    function onSocialObservationChanged(changes, area) {
+      const change = changes?.socialSignInUnconfirmed;
+      if (area !== 'local' || !change) return;
+      if (!isExtensionContextAlive()) {
+        teardownExtensionContext();
+        return;
+      }
+      const { httpsHost, sameObservation } = shared.socialSignIn;
+      const host = httpsHost(location.href);
+      if (!host) return;
+      const before = socialObservationForHost(change.oldValue, host);
+      const after = socialObservationForHost(change.newValue, host);
+      if (before !== after && !sameObservation(before, after)) socialSaveCardPage?.noteObservationChanged(host);
+    }
+
     function startSocialSignIn() {
       if (!runsHere('socialSignIn') || location.protocol !== 'https:') return;
       const local = chrome.storage && chrome.storage.local;
+      const storage = typeof local?.get === 'function' ? {
+        get: (keys, callback) => local.get(keys, (stored) => callback(chrome.runtime.lastError ? undefined : stored)),
+      } : null;
+      if (typeof mypassSocialSaveSheet !== 'undefined') {
+        const send = (message) => new Promise((resolve) => {
+          if (!isExtensionContextAlive()) {
+            teardownExtensionContext();
+            resolve(null);
+            return;
+          }
+          sendRuntimeMessage(message, (response) => resolve(chrome.runtime.lastError ? null : response));
+        });
+        const sheet = mypassSocialSaveSheet.createController({
+          document, send, onObservationChanged: () => socialSignInPage?.refresh()
+        });
+        socialSaveCardPage = createSocialSaveCardPage({
+          window, document, location, send, sheet, workerId: chrome.runtime.id,
+          workerUrl: chrome.runtime.getURL('background-loader.js'),
+          readObservation: (host) => new Promise((resolve) => {
+            if (!isExtensionContextAlive()) {
+              teardownExtensionContext();
+              resolve();
+              return;
+            }
+            if (!storage) {
+              resolve();
+              return;
+            }
+            storage.get(['socialSignInUnconfirmed'], (stored) =>
+              resolve(socialObservationForHost(stored?.socialSignInUnconfirmed, host)));
+          }),
+          higherPriorityOpen: () => passkeySheet?.isOpen() === true || offerPage?.isOpen() === true
+        });
+        socialObservationChanges = chrome.storage?.onChanged;
+        socialObservationChanges?.addListener(onSocialObservationChanged);
+      }
       socialSignInPage = shared.socialSignIn.startPage({
         window,
         document,
         location,
-        storage: local && typeof local.get === 'function' ? {
-          get: (keys, callback) => local.get(keys, (stored) => callback(chrome.runtime.lastError ? undefined : stored)),
-        } : null,
+        storage,
         storageChanged: chrome.storage && chrome.storage.onChanged,
         sendMessage: (message, callback) => sendRuntimeMessage(message, (response) => {
           void chrome.runtime.lastError;
@@ -2731,6 +2994,11 @@
         }),
         t: (key, substitutions) => i18n.t(key, substitutions),
         now: () => Date.now(),
+        onProviderClick(message, clickedAt) {
+          if (!socialSaveCardPage) return;
+          Object.assign(message, { clickedAt, clickId: crypto.randomUUID() });
+          socialSaveCardPage.noteProviderClick(message, clickedAt);
+        },
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         requestAnimationFrame: (fn) => requestAnimationFrame(fn),
         cancelAnimationFrame: (id) => cancelAnimationFrame(id),
@@ -2738,6 +3006,7 @@
         MutationObserver: typeof MutationObserver === 'function' ? MutationObserver : null,
         contextAlive: () => isExtensionContextAlive(),
       });
+      socialSaveCardPage?.start();
     }
     startSocialSignIn();
   }
@@ -2747,7 +3016,7 @@
       scoreUsernameLikeness, findBestUsernameInput, hostnameMatches, fillTargetMatches, scoreOtpLikeness, findOtpField,
       isFieldVisible, findFillableFields, findLoginForm, resolveFillTargets, resolveApplyFillTargets,
       isNewPasswordCandidate, fillGeneratedPassword, snapshotRegistration, createRegistrationSubmitWatcher, showSaveHintToast,
-      createInlineFillIntent, snapshotInlineControl, setNativeValue, createAutofillOfferPage,
+      createInlineFillIntent, snapshotInlineControl, setNativeValue, createAutofillOfferPage, createSocialSaveCardPage,
       detectOtpauthLink, detectOtpauthText, isBase32Secret, detectManualSetupKey,
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,

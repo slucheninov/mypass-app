@@ -18,7 +18,7 @@ var mypassAutofillOfferSheet = (function () {
       }
     }
 
-    function show(model) {
+    function show(model, beforeMount) {
       if (disposed || document.hidden || !model?.rows?.length
         || !Number.isFinite(model.deadlineMs) || now() >= model.deadlineMs) return false;
       if (active?.model.sheetId === model.sheetId) return active.shell.isLive();
@@ -106,7 +106,7 @@ var mypassAutofillOfferSheet = (function () {
       }, { needsVisibility: true });
       body.appendChild(actions);
       active = { model, shell };
-      return shell.start();
+      return shell.start(beforeMount);
     }
 
     function dismiss({ sheetId }) {

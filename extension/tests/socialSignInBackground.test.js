@@ -1,10 +1,13 @@
 // Worker routing, exact-host observations in the browser profile, and the setting mirror.
 const assert = require("node:assert/strict");
-const { beforeEach, test } = require("node:test");
+const { afterEach, beforeEach, test } = require("node:test");
 
 const extensionUrl = (file) => `chrome-extension://test/${file}`;
 const popup = { id: "test", url: extensionUrl("popup.html") };
-const page = (url, extra = {}) => ({ id: "test", url, tab: { id: 7 }, frameId: 0, documentId: "doc", ...extra });
+const page = (url, extra = {}) => ({
+  id: "test", url, origin: new URL(url).origin, tab: { id: 7, windowId: 1 },
+  frameId: 0, documentId: "doc", documentLifecycle: "active", ...extra,
+});
 let nativeCalls, local, session, replies;
 global.chrome = { runtime: { id: "test", getURL: extensionUrl, onMessage: { addListener() {} } } };
 
@@ -48,13 +51,17 @@ beforeEach(() => {
   replies = [];
   chrome.runtime.sendNativeMessage = (_, message, callback) => {
     nativeCalls.push(message);
-    callback(replies.length ? replies.shift() : { type: "socialSignIn", enabled: true });
+    const reply = replies.length ? replies.shift() : { type: "socialSignIn", enabled: true };
+    if (typeof reply === "function") reply(callback);
+    else callback(reply);
   };
   chrome.action = { setIcon: async () => {} };
   chrome.storage = { local: area(local), session: area(session) };
   resetActionIconStateForTests();
   resetSocialSignInStateForTests();
 });
+
+afterEach(resetSocialSignInStateForTests);
 
 function request(message, sender) {
   return new Promise((resolve) => {
@@ -662,6 +669,8 @@ test("page actions require the current observation on the sender's exact host", 
 
 test("raw confirm records are refused at the runtime boundary", async () => {
   assert.equal(await request({ type: "recordSocialSignIn", source: "confirm", provider: "x" }, sender), "refused");
+  assert.equal(await request({ type: "recordSocialSignIn", source: "cardConfirm", provider: "x",
+    vaultBinding: "forged" }, sender), "refused");
   assert.deepEqual(nativeCalls, []);
 });
 
@@ -1167,4 +1176,389 @@ test("popup confirmation keeps its selected entry through replay before the unlo
   }));
   assert.deepEqual(queuedConfirmations(), {});
   assert.equal(local[unconfirmedKey], undefined);
+});
+
+const vaultBinding = "75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42";
+const noLogin = { ...enabled, hasMatchingLogin: false, vaultBinding };
+const unavailableCard = { type: "socialSaveCardUnavailable" };
+const shownKey = "socialSaveCardShown";
+const delayedClickId = "bb95c497-47a5-4d6c-bf67-d37371b47022";
+function cardFixture(t, age = 1000) {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const original = { provider: "google", firstSeen: now - age, lastSeen: now - age };
+  const trigger = { navigationStart: now };
+  local[unconfirmedKey] = { [shop]: original };
+  const other = page(sender.url, { tab: { id: 8, windowId: 1 }, documentId: "other-doc" });
+  const frames = new Map([[7, { ...sender }], [8, { ...other }]]);
+  const shows = [];
+  const delivered = [];
+  const state = {};
+  chrome.webNavigation = { getFrame: async ({ tabId }) => frames.get(tabId) };
+  chrome.tabs = { sendMessage: async (tabId, message, target) => {
+    delivered.push({ tabId, message, target });
+    if (message.type !== "socialSaveCardShow") return;
+    shows.push(message);
+    const ack = { type: "socialSaveCardMounted", cardId: message.cardId };
+    return state.ack ? state.ack(ack) : ack;
+  } };
+  return {
+    original, frames, shows, delivered, other, state,
+    advance: (ms) => { now += ms; },
+    requestCard: (from = sender) => request({ type: "socialSaveCardRequest", trigger }, from),
+    visible: (from = sender, cardId = shows.at(-1)?.cardId) =>
+      request({ type: "socialSaveCardVisible", cardId }, from),
+    action: (action, from = sender, cardId = shows.at(-1)?.cardId) =>
+      request({ type: "socialSaveCardAction", cardId, action, provider: "apple",
+        pageUrl: "https://ignored.example", host: "ignored.example", entryId: "ignored", vaultBinding: "ignored" }, from),
+  };
+}
+
+test("social save rejects a different provider or click before the OAuth observation is written", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin];
+  const trigger = { provider: "github", clickId: delayedClickId, clickedAt: f.original.lastSeen };
+  const requestReturn = () => request({ type: "socialSaveCardRequest", trigger }, sender);
+  assert.deepEqual(await requestReturn(), unavailableCard);
+  local[unconfirmedKey][shop] = { ...f.original, provider: "github", clickId: "9d1c29b1-f7ef-47d7-b6a6-914e0614ad3e" };
+  assert.deepEqual(await requestReturn(), unavailableCard);
+  assert.equal(f.shows.length, 0);
+  assert.equal(nativeCalls.length, 0);
+});
+
+for (const kind of ["landing", "popup return"]) {
+  test(`social save keeps the trusted click time received after ${kind}`, async (t) => {
+    const f = cardFixture(t);
+    delete local[unconfirmedKey];
+    const boundary = Date.now();
+    const clickedAt = boundary - 1;
+    const trigger = kind === "landing" ? { navigationStart: boundary }
+      : { provider: "github", clickId: delayedClickId, clickedAt };
+    const from = kind === "landing" ? f.other : sender;
+    const requestCard = () => request({ type: "socialSaveCardRequest", trigger }, from);
+    assert.deepEqual(await requestCard(), unavailableCard);
+    f.advance(1000);
+    replies = [noLogin, noLogin];
+    await request({ type: "recordSocialSignIn", provider: "github", source: "click",
+      clickedAt, clickId: delayedClickId }, sender);
+    const observation = { provider: "github", firstSeen: clickedAt, lastSeen: clickedAt, clickId: delayedClickId };
+    assert.deepEqual(local[unconfirmedKey][shop], observation);
+    assert.deepEqual(await requestCard(), { type: "socialSaveCardMounted" });
+    assert.deepEqual(f.shows[0].observation, observation);
+  });
+}
+
+for (const [label, age, reply, eligible] of [
+  ["inclusive ten-minute boundary", 600_000, noLogin, true],
+  ["expired click", 600_001, noLogin, false],
+  ["missing match bit", 1000, enabled, false],
+  ["older bridge without a vault binding", 1000, { ...enabled, hasMatchingLogin: false }, false],
+  ["matching Login", 1000, { ...enabled, hasMatchingLogin: true }, false],
+  ["disabled", 1000, { ...noLogin, enabled: false }, false],
+  ["locked", 1000, { type: "locked" }, false],
+  ["unpaired", 1000, { type: "pairingRequired" }, false],
+  ["transport failure", 1000, { type: "error", code: "connection_unavailable" }, false],
+]) {
+  test(`social save eligibility requires explicit absence and a recent click (${label})`, async (t) => {
+    const f = cardFixture(t, age);
+    replies = [reply];
+    assert.deepEqual(await f.requestCard(), eligible ? { type: "socialSaveCardMounted" } : unavailableCard);
+    assert.equal(f.shows.length, Number(eligible));
+    if (eligible) {
+      assert.deepEqual(nativeCalls, [{
+        type: "getSocialSignIn", url: sender.url, pairing: "proof", forSaveCard: true,
+      }]);
+      assert.deepEqual(f.delivered[0], {
+        tabId: 7, target: { frameId: 0, documentId: "doc" },
+        message: { type: "socialSaveCardShow", cardId: f.shows[0].cardId, pageUrl: sender.url,
+          origin: sender.origin, host: shop, provider: "google", deadlineMs: Date.now() + 60_000,
+          observation: f.original },
+      });
+      assert.equal(local[shownKey], undefined);
+      assert.deepEqual(await f.visible(), { type: "ok" });
+    }
+  });
+}
+
+test("social save rejects invalid and replaced top-frame senders and sibling observations", async (t) => {
+  const f = cardFixture(t);
+  const sibling = "https://accounts.shop.example/login";
+  for (const from of [
+    page("http://shop.example/login"), { ...sender, frameId: 1 },
+    { ...sender, documentLifecycle: "prerender" }, { ...sender, documentId: "replaced" },
+    { ...sender, url: sender.url + "#changed" }, { ...sender, origin: "https://other.example" },
+  ]) assert.deepEqual(await f.requestCard(from), unavailableCard);
+  const siblingSender = page(sibling);
+  f.frames.set(7, siblingSender);
+  assert.deepEqual(await f.requestCard(siblingSender), unavailableCard);
+  assert.equal(f.shows.length, 0);
+  assert.equal(nativeCalls.length, 0);
+});
+
+test("social save consumes a bound visible card once and ignores payload-supplied fields", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin, confirmed("google")];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.action("save"), unavailableCard);
+  assert.deepEqual(await f.action("never"), unavailableCard);
+  assert.deepEqual(await f.visible(f.other), unavailableCard);
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  for (const from of [f.other, { ...sender, documentId: "replaced" }, { ...sender, url: sender.url + "#changed" }]) {
+    assert.deepEqual(await f.action("save", from), unavailableCard);
+  }
+  assert.deepEqual(await f.action("save", sender, "wrong-id"), unavailableCard);
+  assert.deepEqual(await Promise.all([f.action("save"), f.action("save")]), [{ type: "ok" }, unavailableCard]);
+  assert.deepEqual(nativeCalls.filter((m) => m.type === "recordSocialSignIn"), [{
+    type: "recordSocialSignIn", source: "cardConfirm", pageUrl: sender.url, provider: "google",
+    vaultBinding, pairing: "proof",
+  }]);
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+for (const type of ["locked", "socialSignInStale"]) {
+  test(`a native ${type} reply on social Save is correlated and never queues`, async (t) => {
+    const f = cardFixture(t);
+    replies = [noLogin, { type }];
+    assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+    assert.deepEqual(await f.visible(), { type: "ok" });
+    assert.deepEqual(await f.action("save"), { type: "locked" });
+    assert.equal(session.socialSignInConfirmations, undefined);
+    assert.deepEqual(local[unconfirmedKey][shop], f.original);
+  });
+}
+
+for (const status of [
+  { type: "locked" }, { type: "pairingRequired" }, { type: "error", code: "connection_unavailable" },
+  { type: "passkeyProxyStatus", paired: true, unlocked: true, rememberSocialSignIn: false },
+]) {
+  test(`a delayed social eligibility reply cannot mount after ${JSON.stringify(status)}`, async (t) => {
+    const f = cardFixture(t);
+    let finish;
+    replies = [(reply) => { finish = () => reply(noLogin); }, status];
+    const pending = f.requestCard();
+    await new Promise(setImmediate);
+    assert.equal(typeof finish, "function");
+    await lookup();
+    finish();
+    assert.deepEqual(await pending, unavailableCard);
+    assert.equal(f.shows.length, 0);
+  });
+}
+
+test("close and deadline preserve the click, and a visible click stays spent across restart", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.action("close"), { type: "ok" });
+  assert.deepEqual(local[unconfirmedKey][shop], f.original);
+
+  replies = [noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  f.advance(60_000);
+  assert.deepEqual(await f.action("close"), unavailableCard);
+  assert.deepEqual(local[unconfirmedKey][shop], f.original);
+  resetSocialSignInStateForTests();
+  assert.deepEqual(await f.requestCard(f.other), unavailableCard);
+
+  replies = [noLogin, noLogin];
+  await click();
+  assert.equal(local[unconfirmedKey][shop].firstSeen, f.original.firstSeen);
+  assert.ok(local[unconfirmedKey][shop].lastSeen > f.original.lastSeen);
+  assert.deepEqual(await f.requestCard(f.other), unavailableCard, "the newer click postdates the original landing");
+  f.advance(1);
+  const next = { ...f.other, documentId: "next-doc" };
+  f.frames.set(next.tab.id, next);
+  assert.deepEqual(await request({ type: "socialSaveCardRequest", trigger: { navigationStart: Date.now() } }, next),
+    { type: "socialSaveCardMounted" });
+});
+
+for (const action of ["notNow", "never"]) {
+  test(`${action} deletes only the card observation and Never writes its exact host atomically`, async (t) => {
+    const f = cardFixture(t, 600_000);
+    const sibling = "accounts.shop.example";
+    local[unconfirmedKey][sibling] = observation("apple");
+    const writes = [];
+    const set = chrome.storage.local.set;
+    chrome.storage.local.set = (values, callback) => {
+      writes.push(values);
+      set(values, callback);
+    };
+    replies = [noLogin];
+    assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+    assert.deepEqual(await request({
+      type: "actOnSocialSignIn", action: "never", observation: { ...f.original, host: shop },
+    }, sender), { type: "error", message: "invalid_request" });
+    if (action === "never") assert.deepEqual(await f.visible(), { type: "ok" });
+    f.advance(1);
+    assert.deepEqual(await f.action(action), { type: "ok" });
+    assert.deepEqual(Object.keys(local[unconfirmedKey]), [sibling]);
+    if (action === "never") {
+      assert.deepEqual(writes.at(-1), {
+        [unconfirmedKey]: { [sibling]: local[unconfirmedKey][sibling] }, [neverAskKey]: [shop],
+      });
+    } else assert.equal(local[neverAskKey], undefined);
+  });
+}
+
+test("a new click survives cleanup of an earlier in-flight social Save", async (t) => {
+  const f = cardFixture(t);
+  let finish;
+  replies = [noLogin, (reply) => { finish = () => reply(confirmed("google")); }, noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  const saving = f.action("save");
+  await new Promise(setImmediate);
+  assert.equal(typeof finish, "function");
+  f.advance(1);
+  await click();
+  const replacement = local[unconfirmedKey][shop];
+  assert.ok(replacement.lastSeen > f.original.lastSeen);
+  finish();
+  assert.deepEqual(await saving, { type: "ok" });
+  assert.deepEqual(local[unconfirmedKey][shop], replacement);
+});
+
+test("stale receipts at the host cap cannot evict an acknowledged click", async (t) => {
+  const f = cardFixture(t);
+  const stale = { provider: "apple", firstSeen: Date.now() - 500, lastSeen: Date.now() - 500 };
+  local[shownKey] = Object.fromEntries(
+    Array.from({ length: 199 }, (_, index) => [`closed-${index}.example`, stale]),
+  );
+  const otherHost = "still-live.example";
+  local[unconfirmedKey][otherHost] = stale;
+  local[shownKey][otherHost] = stale;
+  replies = [noLogin, noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  assert.deepEqual(await f.action("close"), { type: "ok" });
+  resetSocialSignInStateForTests();
+  assert.deepEqual(await f.requestCard(f.other), unavailableCard);
+  assert.deepEqual(local[shownKey], { [shop]: f.original, [otherHost]: stale });
+});
+
+test("a failed visible receipt write retires the social card", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  failStorageOnce(chrome.storage.local, "set", shownKey);
+  assert.deepEqual(await f.visible(), unavailableCard);
+  assert.deepEqual(await f.action("save"), unavailableCard);
+  assert.deepEqual(await f.action("never"), unavailableCard);
+  assert.deepEqual(local[unconfirmedKey][shop], f.original);
+});
+
+test("an unseen social contender releases a second tab without spending the click", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin, noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.requestCard(f.other), { type: "socialSaveCardWaiting" });
+  assert.equal(f.shows.length, 1);
+  assert.deepEqual(await f.action("unavailable"), { type: "ok" });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.delivered.at(-1), { tabId: 8, target: { frameId: 0, documentId: "other-doc" },
+    message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin } });
+  assert.equal((await f.requestCard(f.other)).type, "socialSaveCardMounted");
+  assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
+});
+
+for (const timing of ["before notification", "after notification"]) {
+  test(`a stale request preserves the current social waiter (${timing})`, async (t) => {
+    const f = cardFixture(t);
+    const trigger = { navigationStart: Date.now() };
+    const current = { ...f.original, clickId: delayedClickId };
+    const stale = { ...current, clickId: "9d1c29b1-f7ef-47d7-b6a6-914e0614ad3e" };
+    local[unconfirmedKey][shop] = current;
+    const requestObservation = (observation) =>
+      request({ type: "socialSaveCardRequest", trigger, observation }, f.other);
+    const retries = () => f.delivered.filter(({ message }) => message.type === "socialSaveCardRetry");
+    const release = async () => {
+      assert.deepEqual(await f.action("unavailable"), { type: "ok" });
+      await new Promise(setImmediate);
+    };
+    replies = [noLogin, noLogin];
+    assert.deepEqual(await f.requestCard(), { type: "socialSaveCardMounted" });
+    assert.deepEqual(await requestObservation(current), { type: "socialSaveCardWaiting" });
+    assert.equal(retries().length, 0);
+    if (timing === "after notification") {
+      await release();
+      assert.equal(retries().length, 1);
+    }
+
+    assert.deepEqual(await requestObservation(stale), unavailableCard);
+    if (timing === "before notification") await release();
+    else await new Promise(setImmediate);
+    assert.equal(retries().length, timing === "before notification" ? 1 : 2);
+    assert.deepEqual(retries().at(-1), {
+      tabId: f.other.tab.id, target: { frameId: 0, documentId: f.other.documentId },
+      message: { type: "socialSaveCardRetry", pageUrl: f.other.url, origin: f.other.origin },
+    });
+    assert.deepEqual(await requestObservation(current), { type: "socialSaveCardMounted" });
+    assert.deepEqual(f.shows.at(-1).observation, current);
+    assert.equal(nativeCalls.filter((m) => m.type === "getSocialSignIn").length, 2);
+  });
+}
+
+test("an early Not now consumes the card before a delayed acknowledgement", async (t) => {
+  const f = cardFixture(t);
+  let finish;
+  f.state.ack = (ack) => new Promise((resolve) => { finish = () => resolve(ack); });
+  replies = [noLogin];
+  const pending = f.requestCard();
+  await new Promise(setImmediate);
+  assert.equal(f.shows.length, 1);
+  assert.deepEqual(await f.action("notNow"), { type: "ok" });
+  assert.equal(local[unconfirmedKey], undefined);
+  finish();
+  assert.deepEqual(await pending, unavailableCard);
+  assert.deepEqual(await f.visible(), unavailableCard);
+});
+
+test("a late mount acknowledgement cannot revive a retired social card", async (t) => {
+  const f = cardFixture(t);
+  let finish;
+  f.state.ack = (ack) => new Promise((resolve) => { finish = () => resolve(ack); });
+  replies = [noLogin];
+  const pending = f.requestCard();
+  await new Promise(setImmediate);
+  assert.equal(f.shows.length, 1);
+  f.advance(1001);
+  finish();
+  assert.deepEqual(await pending, unavailableCard);
+  assert.deepEqual(await f.visible(), unavailableCard);
+  assert.equal(local[shownKey], undefined);
+});
+
+test("an observed lock dismisses the mounted social card and preserves the observation", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin, { type: "locked" }];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  await lookup();
+  assert.deepEqual(f.delivered.at(-1), {
+    tabId: 7, target: { frameId: 0, documentId: "doc" },
+    message: { type: "socialSaveCardDismiss", cardId: f.shows[0].cardId, reason: "locked" },
+  });
+  assert.deepEqual(await f.action("save"), unavailableCard);
+  assert.deepEqual(local[unconfirmedKey][shop], f.original);
+});
+
+test("disabling social sign-in clears the persisted visibility receipt", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin, { ...noLogin, enabled: false }];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.deepEqual(await f.visible(), { type: "ok" });
+  assert.ok(local[shownKey][shop]);
+  await lookup();
+  assert.equal(local[shownKey], undefined);
+  assert.equal(local[unconfirmedKey], undefined);
+});
+
+test("a delayed timer cannot reserve the tab past an unseen card's deadline", async (t) => {
+  const f = cardFixture(t);
+  replies = [noLogin, noLogin];
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  f.advance(60_000);
+  assert.equal((await f.requestCard()).type, "socialSaveCardMounted");
+  assert.notEqual(f.shows[0].cardId, f.shows[1].cardId);
 });

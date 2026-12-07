@@ -1236,6 +1236,23 @@
   "socialSignInChooseLogin": {
     "message": "Choose a login to remember this sign-in"
   },
+    "socialSaveCardTitle": {
+      "message": "Signed in with $PROVIDER$ on $HOST$",
+      "placeholders": {
+        "provider": {
+          "content": "$1"
+        },
+        "host": {
+          "content": "$2"
+        }
+      }
+    },
+    "socialSaveCardQuestion": {
+      "message": "Remember this sign-in method?"
+    },
+    "socialSaveCardSaved": {
+      "message": "Sign-in method saved"
+    },
   "socialSignInNotNow": {
     "message": "Not now"
   },

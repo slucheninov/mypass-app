@@ -157,7 +157,7 @@ var mypassPasskeySheet = (function () {
       }
     }
 
-    function show(model) {
+    function show(model, beforeMount) {
       if (disposed || !Array.isArray(model?.matches)
         || !Number.isFinite(model.approvalCutoffMs) || !Number.isFinite(model.deadlineMs)
         || model.approvalCutoffMs >= model.deadlineMs || now() >= model.deadlineMs) return false;
@@ -200,7 +200,7 @@ var mypassPasskeySheet = (function () {
       state.approvalTimer = view.setTimeout(() => {
         if (shell.isLive()) disableExpiredApproval(state);
       }, Math.max(0, model.approvalCutoffMs - now() + 1));
-      if (!shell.start()) return false;
+      if (!shell.start(beforeMount)) return false;
       closeButton.focus({ preventScroll: true });
       return shell.isLive();
     }

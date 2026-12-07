@@ -51,17 +51,31 @@ pub struct BridgeDeps {
 pub(crate) struct Ctx<'a> {
     pub deps: &'a BridgeDeps,
     pub throttle: &'a UnlockThrottle,
-    /// An offer ID is valid only for the bridge instance that issued it.
-    pub autofill_offer_nonce: uuid::Uuid,
+    /// Qualifies page offers and save cards with the issuing bridge instance.
+    instance_nonce: uuid::Uuid,
     /// The injected wall clock at the start of the request.
     pub now: SystemTime,
     /// Monotonic time of the last `requestUnlock` that was shown to the user (the debounce).
     pub last_unlock_request: &'a Mutex<Option<Duration>>,
 }
 
+impl Ctx<'_> {
+    pub(crate) fn vault_binding(&self, incarnation: u64) -> String {
+        format!("{}:{incarnation}", self.instance_nonce)
+    }
+
+    pub(crate) fn bound_incarnation(&self, binding: &str) -> Option<u64> {
+        let (nonce, incarnation) = binding.split_once(':')?;
+        if uuid::Uuid::parse_str(nonce).ok()? != self.instance_nonce {
+            return None;
+        }
+        incarnation.parse().ok()
+    }
+}
+
 pub struct BridgeService {
     deps: BridgeDeps,
-    autofill_offer_nonce: uuid::Uuid,
+    instance_nonce: uuid::Uuid,
     throttle: Arc<UnlockThrottle>,
     last_unlock_request: Mutex<Option<Duration>>,
 }
@@ -87,7 +101,7 @@ impl BridgeService {
     pub fn new_unobserved(deps: BridgeDeps) -> Arc<Self> {
         Arc::new(Self {
             throttle: Arc::new(UnlockThrottle::new(Arc::clone(&deps.scheduler))),
-            autofill_offer_nonce: uuid::Uuid::new_v4(),
+            instance_nonce: uuid::Uuid::new_v4(),
             deps,
             last_unlock_request: Mutex::new(None),
         })
@@ -147,7 +161,7 @@ impl BridgeService {
             now: self.deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
-            autofill_offer_nonce: self.autofill_offer_nonce,
+            instance_nonce: self.instance_nonce,
         }
     }
 
@@ -172,7 +186,7 @@ impl BridgeService {
             now: deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
-            autofill_offer_nonce: self.autofill_offer_nonce,
+            instance_nonce: self.instance_nonce,
         };
         let response = Self::dispatch(&ctx, &mut request, unlocked_incarnation);
         self.note_activity(&request, &response);
@@ -325,11 +339,19 @@ impl BridgeService {
                 provider,
                 source,
                 entry_id,
+                vault_binding,
                 ..
-            } => {
-                social::record_social_sign_in(ctx, page_url, provider, *source, entry_id.as_deref())
-            }
-            Request::GetSocialSignIn { url, .. } => social::get_social_sign_in(ctx, url),
+            } => social::record_social_sign_in(
+                ctx,
+                page_url,
+                provider,
+                *source,
+                entry_id.as_deref(),
+                vault_binding.as_deref(),
+            ),
+            Request::GetSocialSignIn {
+                url, for_save_card, ..
+            } => social::get_social_sign_in(ctx, url, *for_save_card),
         }
     }
 }

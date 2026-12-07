@@ -1231,6 +1231,23 @@
   "socialSignInChooseLogin": {
     "message": "Anmeldeeintrag für diese Anmeldemethode auswählen"
   },
+    "socialSaveCardTitle": {
+      "message": "Mit $PROVIDER$ auf $HOST$ angemeldet",
+      "placeholders": {
+        "provider": {
+          "content": "$1"
+        },
+        "host": {
+          "content": "$2"
+        }
+      }
+    },
+    "socialSaveCardQuestion": {
+      "message": "Diese Anmeldemethode merken?"
+    },
+    "socialSaveCardSaved": {
+      "message": "Anmeldemethode gespeichert"
+    },
   "socialSignInNotNow": {
     "message": "Jetzt nicht"
   },
