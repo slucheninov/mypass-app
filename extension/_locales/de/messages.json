@@ -1144,6 +1144,21 @@
   "cardGeneric": {
     "message": "Karte"
   },
+  "cardSaveTitle": {
+    "message": "Diese Karte speichern?"
+  },
+  "cardSaveNotNow": {
+    "message": "Nicht jetzt"
+  },
+  "cardSaveNever": {
+    "message": "Nie für diese Website"
+  },
+  "cardSaveSaved": {
+    "message": "Karte in MyPass gespeichert"
+  },
+  "cardSaveAlreadySaved": {
+    "message": "Diese Karte ist bereits in MyPass"
+  },
   "promptFormFields": {
     "message": "Formularfelder"
   },

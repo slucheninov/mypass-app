@@ -33,6 +33,7 @@
         addressForm: require('./shared/address-form.js'),
         registrationForm: require('./shared/registration-form.js'),
         cardForm: require('./shared/card-form.js'),
+        paymentCard: require('./shared/payment-card.js'),
         totpDetection: require('./shared/totp-detection.js'),
         pageIdentifier: require('./shared/page-identifier.js'),
         securityWatch: require('./shared/security-watch.js'),
@@ -49,6 +50,7 @@
         addressForm: mypassAddressForm,
         registrationForm: mypassRegistrationForm,
         cardForm: mypassCardForm,
+        paymentCard: mypassPaymentCard,
         totpDetection: mypassTotpDetection,
         pageIdentifier: mypassPageIdentifier,
         securityWatch: mypassSecurityWatch,
@@ -1193,7 +1195,123 @@
       for (const [target, type, listener] of events) target?.removeEventListener(type, listener);
     }
 
-    return { start, noteProviderClick, noteObservationChanged, handleMessage, dispose, preempt: dismissMounted };
+    return {
+      start, noteProviderClick, noteObservationChanged, handleMessage, dispose, preempt: dismissMounted,
+      isOpen: () => mountedId !== null && sheet.isOpen?.() === true
+    };
+  }
+
+  // The page side of the card save sheet. The worker decides whether this document is a landing
+  // after a checkout (background.js requestCardSave). The page asks on load, on every URL change,
+  // when it becomes visible or focused and on a worker retry, one request at a time. A route is
+  // origin plus path: a query or fragment rewrite keeps a mounted card.
+  function createCardSavePage({
+    window, document, location, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
+  }) {
+    const { pathKey } = shared.paymentCard;
+    let pageUrl = location.href;
+    let started = false;
+    let disposed = false;
+    let inFlight = false;
+    let queued = false;
+    let mountedId = null;
+    const seenCards = new Set();
+
+    function dismissMounted(reason) {
+      if (mountedId === null) return;
+      const cardId = mountedId;
+      mountedId = null;
+      sheet.dismiss({ cardId, ...(reason === 'locked' && { reason }) });
+    }
+
+    function checkRoute() {
+      if (location.href === pageUrl) return false;
+      const previous = pageUrl;
+      pageUrl = location.href;
+      if (pathKey(previous) !== pathKey(pageUrl)) dismissMounted();
+      return true;
+    }
+
+    async function ask() {
+      if (disposed || !started || document.hidden) return;
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        await send({ type: 'cardSaveRequest', url: location.href });
+      } catch {
+        // A lost worker connection leaves the next trigger to ask again.
+      } finally {
+        inFlight = false;
+        if (queued && !disposed) {
+          queued = false;
+          void ask();
+        }
+      }
+    }
+
+    function onRoute(event) {
+      if (event.isTrusted === true && checkRoute()) void ask();
+    }
+
+    function onActivation(event) {
+      if (event.isTrusted !== true || document.hidden) return;
+      checkRoute();
+      void ask();
+    }
+
+    const events = [
+      [window, 'focus', onActivation],
+      [document, 'visibilitychange', onActivation],
+      [window, 'popstate', onRoute],
+      [window, 'hashchange', onRoute],
+      [window.navigation, 'currententrychange', onRoute]
+    ];
+
+    function start() {
+      if (disposed || started || !pathKey(pageUrl)) return;
+      started = true;
+      for (const [target, type, listener] of events) target?.addEventListener(type, listener);
+      void ask();
+    }
+
+    function handleMessage(message, sender) {
+      if (disposed || !started || sender?.id !== workerId || sender.tab || sender.url !== workerUrl) return;
+      checkRoute();
+      const samePage = message.pageUrl === location.href && message.origin === location.origin;
+      if (message.type === 'cardSaveDismiss') {
+        if (message.cardId === mountedId) dismissMounted(message.reason);
+      } else if (message.type === 'cardSaveRetry' && samePage) {
+        void ask();
+      } else if (message.type === 'cardSaveShow' && samePage && typeof message.cardId === 'string' && message.cardId
+        && !seenCards.has(message.cardId) && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs
+        && !document.hidden && !higherPriorityOpen()) {
+        const { cardId, brand, last4, expiry, deadlineMs } = message;
+        if (!sheet.show({ cardId, brand, last4, expiry, deadlineMs })) return;
+        mountedId = cardId;
+        seenCards.add(cardId);
+        return { type: 'cardSaveMounted', cardId };
+      }
+    }
+
+    // A higher-priority sheet closes the card; the sheet tells the worker it was pushed aside.
+    function preempt() {
+      if (mountedId === null) return;
+      mountedId = null;
+      sheet.close();
+    }
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      mountedId = null;
+      sheet.dispose();
+      for (const [target, type, listener] of events) target?.removeEventListener(type, listener);
+    }
+
+    return { start, handleMessage, preempt, dispose, isOpen: () => mountedId !== null && sheet.isOpen() === true };
   }
 
   // The password fields this script has seen, so a field a show-password toggle turned into
@@ -2451,6 +2569,8 @@
       passkeySheet?.dispose();
       socialSaveCardPage?.dispose();
       socialSaveCardPage = null;
+      cardSavePage?.dispose();
+      cardSavePage = null;
       socialObservationChanges?.removeListener(onSocialObservationChanged);
       socialObservationChanges = null;
       if (offerPage) {
@@ -2477,6 +2597,7 @@
     // The social sign-in page controller (startSocialSignIn, below), or null.
     let socialSignInPage = null;
     let socialSaveCardPage = null;
+    let cardSavePage = null;
     let socialObservationChanges = null;
     handleExtensionContextLost = teardownExtensionContext;
 
@@ -2811,7 +2932,8 @@
       const cardSubmitWatcher = createCardSubmitWatcher({
         document,
         send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; }),
-        enabled: () => pageAutofillSettings.showCards === true && shared.urlMatch.isHttpsAddressPage(location.href),
+        enabled: () => autofillSettingsReady && pageAutofillSettings.showCards === true
+          && shared.urlMatch.isHttpsAddressPage(location.href),
         isUserSubmit,
         wasFilled: (node, digits) => cardFilledNumbers.get(node) === digits,
       });
@@ -2825,17 +2947,27 @@
     window.addEventListener('hashchange', submitWatcher.onUrlChange, true);
 
     let addressSnapshot = null;
-    const preemptSocialCard = () => socialSaveCardPage?.preempt();
+    // Page sheet priority: passkey sheet, autofill offer, social save card, card save card.
+    const preemptPageCards = () => {
+      socialSaveCardPage?.preempt();
+      cardSavePage?.preempt();
+    };
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'cardSaveShow' || message?.type === 'cardSaveDismiss' || message?.type === 'cardSaveRetry') {
+        const response = cardSavePage?.handleMessage(message, _sender);
+        if (response) sendResponse(response);
+        return;
+      }
       if (message?.type === 'socialSaveCardShow' || message?.type === 'socialSaveCardDismiss'
         || message?.type === 'socialSaveCardRetry') {
         const response = socialSaveCardPage?.handleMessage(message, _sender);
+        if (response?.type === 'socialSaveCardMounted') cardSavePage?.preempt();
         if (response) sendResponse(response);
         return;
       }
       if (message?.type === 'autofillOfferShow' || message?.type === 'autofillOfferDismiss'
         || (message?.type === 'applyFill' && Object.hasOwn(message, 'autofillOfferId'))) {
-        const response = offerPage?.handleMessage(message, _sender, preemptSocialCard);
+        const response = offerPage?.handleMessage(message, _sender, preemptPageCards);
         if (response) sendResponse(response);
         return;
       }
@@ -2847,7 +2979,7 @@
           passkeySheet.dismiss({ requestId, sheetId });
         } else if (message.originUrl === location.origin) {
           offerPage?.retire();
-          const type = passkeySheet.show(message, preemptSocialCard) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
+          const type = passkeySheet.show(message, preemptPageCards) ? 'passkeySheetShown' : 'passkeySheetUnavailable';
           sendResponse({ type, requestId, sheetId });
         }
         return;
@@ -3249,6 +3381,29 @@
       socialSaveCardPage?.start();
     }
     startSocialSignIn();
+
+    // The card save sheet after a checkout: HTTPS top frame only. The worker checks the card
+    // setting, the pending capture and the landing before it shows anything.
+    function startCardSavePage() {
+      if (!IS_TOP_FRAME || location.protocol !== 'https:' || typeof mypassCardSaveSheet === 'undefined') return;
+      const send = (message) => new Promise((resolve) => {
+        if (!isExtensionContextAlive()) {
+          teardownExtensionContext();
+          resolve(null);
+          return;
+        }
+        sendRuntimeMessage(message, (response) => resolve(chrome.runtime.lastError ? null : response));
+      });
+      cardSavePage = createCardSavePage({
+        window, document, location, send, workerId: chrome.runtime.id,
+        workerUrl: chrome.runtime.getURL('background-loader.js'),
+        sheet: mypassCardSaveSheet.createController({ document, send }),
+        higherPriorityOpen: () => passkeySheet?.isOpen() === true || offerPage?.isOpen() === true
+          || socialSaveCardPage?.isOpen() === true
+      });
+      cardSavePage.start();
+    }
+    startCardSavePage();
   }
 
   if (typeof module !== 'undefined') {
@@ -3270,7 +3425,7 @@
       buildPanelHost, buildPanelContent, ICON_HOST_STYLE, PANEL_HOST_STYLE,
       panelRingFraction,
       FRAME_FEATURE_POLICY, isFeatureEnabledInFrame, buildMutationSweep, observeTotpCandidates,
-      createCardSubmitWatcher,
+      createCardSubmitWatcher, createCardSavePage,
       isExtensionContextAlive, sendRuntimeMessage,
     };
   }

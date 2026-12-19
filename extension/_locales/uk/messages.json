@@ -1144,6 +1144,21 @@
   "cardGeneric": {
     "message": "Картка"
   },
+  "cardSaveTitle": {
+    "message": "Зберегти цю картку?"
+  },
+  "cardSaveNotNow": {
+    "message": "Не зараз"
+  },
+  "cardSaveNever": {
+    "message": "Ніколи для цього сайту"
+  },
+  "cardSaveSaved": {
+    "message": "Картку збережено в MyPass"
+  },
+  "cardSaveAlreadySaved": {
+    "message": "Ця картка вже є в MyPass"
+  },
   "promptFormFields": {
     "message": "Поля форми"
   },

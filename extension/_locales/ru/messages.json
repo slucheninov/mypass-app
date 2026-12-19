@@ -1144,6 +1144,21 @@
   "cardGeneric": {
     "message": "Карта"
   },
+  "cardSaveTitle": {
+    "message": "Сохранить эту карту?"
+  },
+  "cardSaveNotNow": {
+    "message": "Не сейчас"
+  },
+  "cardSaveNever": {
+    "message": "Никогда для этого сайта"
+  },
+  "cardSaveSaved": {
+    "message": "Карта сохранена в MyPass"
+  },
+  "cardSaveAlreadySaved": {
+    "message": "Эта карта уже есть в MyPass"
+  },
   "promptFormFields": {
     "message": "Поля формы"
   },

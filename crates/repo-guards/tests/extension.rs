@@ -35,15 +35,20 @@ fn extension_suites_are_discovered_and_manifest_pins_the_extension_id() {
     // 59: `popupTouchIdFirst.test.js`, 60: `passkeySheet.test.js`, 61: `socialSignInStore.test.js`,
     // 62: `autofillOfferSheet.test.js`, 63: `autofillOfferPage.test.js`,
     // 64: `socialSaveSheet.test.js`, 65: `paymentCard.test.js`, 66: `cardForm.test.js`,
-    // 67: `cardFill.test.js`, 68: `cardCapture.test.js`).
+    // 67: `cardFill.test.js`, 68: `cardCapture.test.js`, 69: `cardSaveSheet.test.js`).
     let found = suites();
-    assert_eq!(found.len(), 68);
+    assert_eq!(found.len(), 69);
     for pinned in [
         "passkeySheet",
         "socialSignInStore",
         "autofillOfferSheet",
         "autofillOfferPage",
         "socialSaveSheet",
+        "paymentCard",
+        "cardForm",
+        "cardFill",
+        "cardCapture",
+        "cardSaveSheet",
     ] {
         assert!(found.contains(&format!("extension/tests/{pinned}.test.js")));
     }

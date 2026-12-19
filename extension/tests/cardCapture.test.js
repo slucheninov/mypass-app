@@ -128,7 +128,7 @@ test("reloads, query/hash changes, other tabs and a 3-D Secure detour do not ask
   assert.deepEqual(calls, [{ type: "cardExists", number, checkoutUrl, url: landingUrl, pairing: "proof" }]);
 });
 
-test("a same-document checkout path change shows masked details and consumes the capture on acknowledgment", async () => {
+test("a same-document checkout path change shows masked details and consumes the capture once the card is seen", async () => {
   await capture();
   const spa = page(landingUrl);
   frames.set(7, spa);
@@ -140,6 +140,9 @@ test("a same-document checkout path change shows masked details and consumes the
   assert.equal(message.last4, "4242");
   assert.equal(message.expiry, "08/29");
   assert.ok(!JSON.stringify(message).includes(number));
+  // The mount alone keeps the capture: a page that drops the card before it is seen can ask again.
+  assert.ok(pending());
+  assert.deepEqual(await request({ type: "cardSaveVisible", cardId: message.cardId }, spa), { type: "ok" });
   assert.equal(pending(), undefined);
   assert.equal(alarms.has(alarmName), false);
   assert.deepEqual(await landing(spa), { type: "cardSaveUnavailable" });

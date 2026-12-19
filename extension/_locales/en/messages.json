@@ -1149,6 +1149,21 @@
   "cardGeneric": {
     "message": "Card"
   },
+  "cardSaveTitle": {
+    "message": "Save this card?"
+  },
+  "cardSaveNotNow": {
+    "message": "Not now"
+  },
+  "cardSaveNever": {
+    "message": "Never for this site"
+  },
+  "cardSaveSaved": {
+    "message": "Card saved to MyPass"
+  },
+  "cardSaveAlreadySaved": {
+    "message": "This card is already in MyPass"
+  },
   "promptFormFields": {
     "message": "Form fields"
   },
