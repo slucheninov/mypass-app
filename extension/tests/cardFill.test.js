@@ -245,3 +245,57 @@ test("each sweep releases icons whose field changed role and drops the menu anch
   assert.deepEqual(staleIconInputs(attached, new Set(), cardNodes, null).release, [login, old]);
   assert.deepEqual(staleIconInputs(new Map([[number, { kind: "card" }]]), cardInputs, cardNodes, null).release, []);
 });
+
+test("a login submit drops a retained control that names itself a card field even when it is not fillable", () => {
+  const { parseHtml } = require("./miniDom.js");
+  const formDetection = require("../shared/form-detection.js");
+  const { submittedLoginValues } = require("../content.js");
+  const doc = parseHtml(`<form><label>Login<input type="text" id="user"></label><input type="password" id="password"></form>`);
+  for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
+  const loginForm = formDetection.findLoginForm(doc);
+  const user = doc.getElementById("user");
+  const password = doc.getElementById("password");
+  assert.equal(loginForm.usernameInput, user);
+  user.value = "4242424242424242";
+  password.value = "123";
+  const live = () => submittedLoginValues(loginForm, formDetection.checkoutCardNodes(doc));
+  assert.deepEqual(live(), { username: "4242424242424242", password: "123" });
+  // The page makes the retained username a disabled card number: no checkout group holds it,
+  // but it is still a card field and never a saved username.
+  user.setAttribute("autocomplete", "cc-number");
+  user.setAttribute("disabled", "");
+  assert.equal(formDetection.checkoutCardNodes(doc).has(user), false);
+  assert.deepEqual(live(), { username: "", password: "123" });
+  // The retained password becomes the CVC (still type=password): no login at all.
+  password.setAttribute("autocomplete", "cc-csc");
+  assert.equal(live(), null);
+});
+
+test("an icon whose field changed role through attributes alone no longer fits it", () => {
+  const { parseHtml } = require("./miniDom.js");
+  const cardForm = require("../shared/card-form.js");
+  const { iconKindFits } = require("../content.js");
+  const doc = parseHtml(`<form><label>Email<input type="email" id="email"></label>
+    <label>Name<input type="text" id="name"></label><input type="password" id="password"></form>`);
+  for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
+  const sets = (cardsOn) => {
+    const cardNodes = new Set(), cardInputs = new Set();
+    for (const group of cardForm.find(doc)) for (const { node, kind } of group.fields) {
+      cardNodes.add(node);
+      if (cardsOn && kind === "number") cardInputs.add(node);
+    }
+    return [cardInputs, cardNodes];
+  };
+  const name = doc.getElementById("name");
+  assert.equal(iconKindFits("identity", name, ...sets(true)), true);
+  assert.equal(iconKindFits("card", name, ...sets(true)), false);
+  // Only attributes change (no node is added or removed): the field is the card number now.
+  name.setAttribute("autocomplete", "cc-number");
+  assert.equal(iconKindFits("identity", name, ...sets(true)), false);
+  assert.equal(iconKindFits("card", name, ...sets(true)), true);
+  assert.equal(iconKindFits("card", name, ...sets(false)), false);
+  assert.equal(iconKindFits("password", doc.getElementById("password"), ...sets(true)), true);
+  // And back: the card icon no longer fits once the page drops the role again.
+  name.removeAttribute("autocomplete");
+  assert.equal(iconKindFits("card", name, ...sets(true)), false);
+});

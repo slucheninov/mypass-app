@@ -301,3 +301,31 @@ test('a pay button whose label goes on to return to the merchant still pays', ()
   assert.deepEqual(doc.querySelectorAll('button').map((button) => cardForm.isPayControl(button, group)),
     [true, false, false, false]);
 });
+
+test('a control named after a form member cannot hide the checkout from the offer or the pay check', () => {
+  const doc = withLayout(parseHtml(`<form id="f" method="post"><label>Card number<input type="text" id="number"></label>
+    <label>Month<select id="month"><option>01</option></select></label><label>Year<input type="text" id="year"></label>
+    <input type="hidden" name="elements"><input type="hidden" name="contains">
+    <input type="password" id="password"><button type="submit">Sign in</button><button type="button" id="pay">Pay now</button></form>`));
+  const form = doc.getElementById('f');
+  // What Chromium does: a named control shadows the form's own member of that name.
+  for (const name of ['elements', 'contains']) {
+    Object.defineProperty(form, name, { value: doc.querySelector(`input[name="${name}"]`), configurable: true });
+  }
+  assert.equal(login.formControlList(form).length, 8);
+  const offer = login.findAutofillOfferFields(doc);
+  assert.equal(offer.passwordInput.id, 'password');
+  assert.equal(offer.usernameInput, null);
+  const [group] = cardForm.find(doc);
+  assert.equal(cardForm.isPayControl(doc.getElementById('pay'), group), true);
+});
+
+test('a card role counts for a read value whatever the control state, a bare part name only in a checkout', () => {
+  const doc = parseHtml(`<form><input id="disabled" autocomplete="cc-number" disabled>
+    <input id="hidden" type="hidden" name="card_number"><input id="cvc" type="password" autocomplete="cc-csc">
+    <label>Security code<input id="code" readonly></label>
+    <label>Month<input id="month"></label><input id="cid" name="cid"><input id="email" type="email" name="email"></form>`);
+  const role = (id) => cardForm.hasCardRole(doc.getElementById(id));
+  assert.deepEqual(['disabled', 'hidden', 'cvc', 'code', 'month', 'cid', 'email'].map(role),
+    [true, true, true, true, false, false, false]);
+});

@@ -262,6 +262,31 @@ function cardFormModule() {
   return typeof mypassCardForm !== 'undefined' ? mypassCardForm : null;
 }
 
+// A page's named form controls shadow the form's own members: with <input name="elements"> in a
+// form, form.elements is that input, and "contains" or "action" go the same way. Members a check
+// depends on are read from the prototype chain, never from the instance. The prototypes are this
+// content script's own (an isolated world), so page script cannot replace them either.
+function prototypeMember(object, name) {
+  for (let proto = object ? Object.getPrototypeOf(object) : null; proto; proto = Object.getPrototypeOf(proto)) {
+    const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+    if (descriptor) return descriptor;
+  }
+  return null;
+}
+
+// The browser's list of a form's controls (inside it and associated through form="..."), as an array.
+function formControlList(form) {
+  const descriptor = prototypeMember(form, 'elements');
+  const list = descriptor && (descriptor.get ? descriptor.get.call(form) : descriptor.value);
+  return list && typeof list.length === 'number' ? Array.from(list) : [];
+}
+
+// node.contains(other) for a node that may be a form whose "contains" a control shadows.
+function nodeContains(node, other) {
+  const descriptor = prototypeMember(node, 'contains');
+  return !!(descriptor && typeof descriptor.value === 'function' && descriptor.value.call(node, other));
+}
+
 function checkoutCardNodes(root) {
   const cardForm = cardFormModule();
   const doc = (root && root.ownerDocument) || root || document;
@@ -361,11 +386,12 @@ function findAutofillOfferFields(doc) {
   const associated = controls.filter((node) => node.form === form);
   if (associated.some((node) => hasOfferAutocomplete(node, 'new-password'))) return null;
   // The form's checkout card fields never take a login value, OTP or username alike. They are
-  // grouped from the browser's own list of the form's controls (form.elements), so a split expiry
-  // with a <select> half, or a control associated through form="...", pairs as it does on the
-  // page; the offer sweep still runs no further document query.
+  // grouped from the browser's own list of the form's controls (form.elements, read so that a
+  // control named "elements" cannot hide it), so a split expiry with a <select> half, or a control
+  // associated through form="...", pairs as it does on the page; the offer sweep still runs no
+  // further document query.
   const cardForm = cardFormModule();
-  const cardNodes = cardForm ? cardForm.formCardFieldNodes(Array.from(form.elements || [])) : new Set();
+  const cardNodes = cardForm ? cardForm.formCardFieldNodes(formControlList(form)) : new Set();
   const fields = associated.filter((node) => node !== passwordInput && !cardNodes.has(node)
     && !offerAutocompleteTokens(node).some((token) => token.startsWith('cc-')));
   const ambiguousCodes = new Set();
@@ -790,7 +816,7 @@ var mypassFormDetection = {
   identityFieldHint,
   isSensitiveFieldHint,
   isSensitivePasswordHint,
-  checkoutCardNodes,
+  checkoutCardNodes, formControlList, nodeContains,
   isCurrentPasswordHint,
   isConfirmPasswordHint,
   isControlShown,

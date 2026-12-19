@@ -379,14 +379,25 @@
   // The login a user's submit hands to the save prompt, read from the controls found when the page
   // loaded but checked again at the submit: a page can turn those controls into checkout fields
   // later (a "Month" box becomes the card's expiry once a card number mounts, an input is reused
-  // as the card number or CVC). A control that left the document or the form, or that is a card
-  // field of the live checkout set `cardNodes` (form-detection.js `checkoutCardNodes`), gives
-  // nothing: no username, and no login at all for the password.
+  // as the card number or CVC). A control that left the document or the form, that is a card
+  // field of the live checkout set `cardNodes` (form-detection.js `checkoutCardNodes`), or that
+  // names itself a card field even where it could not be filled (card-form.js `hasCardRole`: a
+  // disabled, hidden or password-typed CVC is still a CVC) gives nothing: no username, and no
+  // login at all for the password.
   function submittedLoginValues(loginForm, cardNodes) {
     const { form, passwordInput, usernameInput } = loginForm;
-    const current = (input) => !!input && input.isConnected && input.form === form && !cardNodes.has(input);
+    const current = (input) => !!input && input.isConnected && input.form === form && !cardNodes.has(input)
+      && !shared.cardForm.hasCardRole(input);
     if (!current(passwordInput)) return null;
     return { username: current(usernameInput) ? usernameInput.value : '', password: passwordInput.value };
+  }
+
+  // Whether an icon of `kind` still belongs on `input` given the live checkout sets: a card icon
+  // only on a checkout number field that gets one, any other icon never on a checkout card field.
+  // Checked by each sweep, and again when an icon is activated and when its menu reply arrives,
+  // because a page can change a field's role through its attributes alone, which schedules no sweep.
+  function iconKindFits(kind, input, cardInputs, cardNodes) {
+    return kind === 'card' ? cardInputs.has(input) : !cardNodes.has(input);
   }
 
   // The inline icons a sweep takes down before it attaches any: a card icon whose field is no
@@ -397,7 +408,7 @@
   function staleIconInputs(attached, cardInputs, cardNodes, panelAnchor) {
     const release = [];
     attached.forEach((record, input) => {
-      if (record.kind === 'card' ? !cardInputs.has(input) : cardNodes.has(input)) release.push(input);
+      if (!iconKindFits(record.kind, input, cardInputs, cardNodes)) release.push(input);
     });
     return { release, closePanel: !!panelAnchor && release.includes(panelAnchor) };
   }
@@ -2257,15 +2268,7 @@
       // login and registration classifiers below take the same set). Icons whose field changed
       // role since the last sweep go first (staleIconInputs), so a reused field never keeps its
       // old menu.
-      const cardNodes = new Set();
-      const cardInputs = new Set();
-      const cardsOn = cardFeatureOn();
-      for (const group of shared.cardForm.find(document)) {
-        for (const { node, kind } of group.fields) {
-          cardNodes.add(node);
-          if (cardsOn && kind === 'number') cardInputs.add(node);
-        }
-      }
+      const { cardNodes, cardInputs } = liveCardSets();
       const stale = staleIconInputs(attachedIcons, cardInputs, cardNodes, panelAnchor);
       if (stale.closePanel) closePanel();
       for (const input of stale.release) releaseIcon(input, attachedIcons.get(input));
@@ -2289,6 +2292,27 @@
         attachIconTo(field.input, field.kind, field.isNewPassword);
       }
       scheduleSync();
+    }
+
+    // The page's checkouts as they are now: every card field (`cardNodes`) and the number fields
+    // that get the card icon (`cardInputs`, empty while cards are off).
+    function liveCardSets() {
+      const cardNodes = new Set();
+      const cardInputs = new Set();
+      const cardsOn = cardFeatureOn();
+      for (const group of shared.cardForm.find(document)) {
+        for (const { node, kind } of group.fields) {
+          cardNodes.add(node);
+          if (cardsOn && kind === 'number') cardInputs.add(node);
+        }
+      }
+      return { cardNodes, cardInputs };
+    }
+
+    // An icon's menu opens, and its reply mounts, only while the icon's kind still fits its field.
+    function iconStillFits(input, kind) {
+      const { cardNodes, cardInputs } = liveCardSets();
+      return input.isConnected && iconKindFits(kind, input, cardInputs, cardNodes);
     }
 
     // Card icons and fills need the card switch, an https page and the top frame.
@@ -2472,7 +2496,7 @@
       panelRequestId += 1;
       const requestId = panelRequestId;
       sendRuntimeMessage({ type: 'getIdentitySuggestions', url: location.href }, (response) => {
-        if (requestId !== panelRequestId) return;
+        if (requestId !== panelRequestId || !iconStillFits(input, 'identity')) return;
         const routed = chooseIdentityPanel(response);
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
@@ -2553,7 +2577,7 @@
       const pageUrl = location.href;
       sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
         if (requestId !== panelRequestId || location.href !== pageUrl) return;
-        if (!input.isConnected || attachedIcons.get(input)?.kind !== 'card') return;
+        if (!iconStillFits(input, 'card')) return;
         const routed = chooseCardPanel(response);
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
@@ -2604,6 +2628,12 @@
       const wasOpenForThisInput = !!(openPanel && openPanel.input === input);
       closePanel();
       if (wasOpenForThisInput) return;
+      // A field whose role changed through its attributes alone kept its old icon (attribute
+      // changes schedule no sweep): reconcile the icons now instead of opening the old menu.
+      if (!iconStillFits(input, kind)) {
+        attachIcons();
+        return;
+      }
       panelAnchor = input;
       if (kind === 'identity') {
         openIdentityPanel(input);
@@ -2622,8 +2652,9 @@
       // been unlocked since page load, and a stale locked panel is the exact failure
       // Stage 3 shipped and had to fix.
       sendRuntimeMessage({ type: 'getCredentials', url: pageUrl }, (response) => {
-        // Superseded by a later open, a close or a navigation while we were waiting.
-        if (requestId !== panelRequestId || location.href !== pageUrl) return;
+        // Superseded by a later open, a close or a navigation while we were waiting, or the
+        // field became a checkout card field meanwhile.
+        if (requestId !== panelRequestId || location.href !== pageUrl || !iconStillFits(input, kind)) return;
         const routed = chooseInlinePanel(response, kind, pageAutofillSettings);
         // Handle for manual verification only (RUN.md) — never used as logic. Identity
         // against `host` is what closePanel/isOwnHost actually rely on. The panel is a
@@ -3182,7 +3213,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
-      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs,
+      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

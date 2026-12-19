@@ -48,6 +48,22 @@ var mypassCardForm = (() => {
     return kind;
   }
 
+  // A hint that is only a bare part name ("Month", "MM", "Year") or a short code that other
+  // forms use too ("cid" for a customer id, "exp") names a card field only inside a checkout group.
+  const AMBIGUOUS_ALONE = /^(?:month|monat|mm|місяць|месяц|year|jahr|yy|yyyy|рік|год|cid|exp)$/;
+
+  // Whether a control names itself a card field (a cc-* autocomplete token, or a card number,
+  // holder, expiry or CVC label) whatever its state: unlike fieldKind, a hidden, disabled,
+  // read-only, password-typed or otherwise unfillable control counts too. Used where a value is
+  // read rather than written, so a card field never leaves the page as a login.
+  function hasCardRole(control) {
+    if (!control || typeof control.getAttribute !== 'function') return false;
+    const tokens = (control.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
+    if (tokens.some((token) => token.startsWith('cc-'))) return true;
+    const hints = formDetection.controlHints(control).filter((hint) => !AMBIGUOUS_ALONE.test(hint));
+    return FIELD_HINTS.some(([, pattern]) => hints.some((hint) => pattern.test(hint)));
+  }
+
   function groupFields(fields) {
     const kinds = new Set(fields.map((field) => field.kind));
     if (!kinds.has('number') || kinds.size !== fields.length) return null;
@@ -261,7 +277,7 @@ var mypassCardForm = (() => {
   function isPayControl(node, group) {
     if (!group) return false;
     const action = node?.closest?.(PAY_SELECTOR);
-    if (!action || !group.container.contains(action)
+    if (!action || !formDetection.nodeContains(group.container, action)
       || (action.form && action.form !== group.formElement)
       || formDetection.isEffectivelyDisabled(action) || !formDetection.isControlShown(action)) return false;
     const text = action.tagName === 'INPUT' ? action.value : action.textContent;
@@ -293,7 +309,7 @@ var mypassCardForm = (() => {
     return new Set((groupFields(fields) || []).map(({ node }) => node));
   }
 
-  return { fieldKind, find, groupFor, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
+  return { fieldKind, hasCardRole, find, groupFor, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
     cardFieldNodes, formCardFieldNodes };
 })();
 
