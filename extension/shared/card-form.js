@@ -352,9 +352,13 @@ var mypassCardForm = (() => {
     };
   }
 
+  function payControl(node) {
+    return node?.closest?.(PAY_SELECTOR);
+  }
+
   function isPayControl(node, group) {
     if (!group) return false;
-    const action = node?.closest?.(PAY_SELECTOR);
+    const action = payControl(node);
     if (!action || !formDetection.nodeContains(group.container, action)
       || (action.form && action.form !== group.formElement)
       || formDetection.isEffectivelyDisabled(action) || !formDetection.isControlShown(action)) return false;
@@ -372,7 +376,7 @@ var mypassCardForm = (() => {
     return cardNodes;
   }
 
-  return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
+  return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, fillSelection, capture, payControl, isPayControl,
     formCardFieldNodes };
 })();
 

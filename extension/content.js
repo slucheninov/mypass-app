@@ -104,6 +104,7 @@
     // The card number field icon of a checkout and its fill: vault cards go into the https top
     // frame only (an embedded payment frame is a later stage).
     cardIcon: 'topOnly',
+    cardCapture: 'topOnly',
     // The social sign-in click recording and the ring around the remembered button: the page's
     // own sign-in buttons (an embedded frame records nothing and is never ringed).
     socialSignIn: 'topOnly',
@@ -451,6 +452,37 @@
 
   function isUserSubmit(event, nav) {
     return isTrustedActivation(event) && hasLiveUserActivation(nav);
+  }
+
+  function createCardSubmitWatcher({ document, send, enabled, isUserSubmit, wasFilled, now = Date.now }) {
+    const recent = new Map();
+    function capture(group) {
+      const card = shared.cardForm.capture(group);
+      if (!card || wasFilled(group.fields.find(({ kind }) => kind === 'number').node, card.number)) return;
+      const at = now();
+      if (recent.has(card.number) && at - recent.get(card.number) < 2000) return;
+      const { number } = card;
+      recent.set(number, at);
+      setTimeout(() => {
+        if (recent.get(number) === at) recent.delete(number);
+      }, 2000);
+      send({ type: 'cardCapture', url: document.location.href, ...card });
+    }
+
+    return {
+      onSubmit(event) {
+        if (!enabled() || !isUserSubmit(event)) return;
+        // Match the native form by identity so named controls cannot shadow its DOM members.
+        capture(shared.cardForm.find(document).find((group) => group.formElement === event.target));
+      },
+      onClick(event) {
+        if (!enabled() || !isTrustedActivation(event)) return;
+        const control = shared.cardForm.payControl(event.target);
+        if (!control) return;
+        const group = shared.cardForm.groupFor(document, control);
+        if (shared.cardForm.isPayControl(control, group)) capture(group);
+      },
+    };
   }
 
   function trustedClickHandler(handler) {
@@ -2775,6 +2807,17 @@
     document.addEventListener('submit', submitWatcher.onSubmit, true);
     document.addEventListener('click', submitWatcher.onClick, true);
     document.addEventListener('keydown', submitWatcher.onKeydown, true);
+    if (runsHere('cardCapture')) {
+      const cardSubmitWatcher = createCardSubmitWatcher({
+        document,
+        send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; }),
+        enabled: () => pageAutofillSettings.showCards === true && shared.urlMatch.isHttpsAddressPage(location.href),
+        isUserSubmit,
+        wasFilled: (node, digits) => cardFilledNumbers.get(node) === digits,
+      });
+      document.addEventListener('submit', cardSubmitWatcher.onSubmit, true);
+      document.addEventListener('click', cardSubmitWatcher.onClick, true);
+    }
     // Every value typed or filled into a password field, so a later reveal is recognised.
     document.addEventListener('input', (event) => passwordFieldMemory.observe(event.target), true);
     window.addEventListener('pagehide', submitWatcher.onPageHide, true);
@@ -3227,6 +3270,7 @@
       buildPanelHost, buildPanelContent, ICON_HOST_STYLE, PANEL_HOST_STYLE,
       panelRingFraction,
       FRAME_FEATURE_POLICY, isFeatureEnabledInFrame, buildMutationSweep, observeTotpCandidates,
+      createCardSubmitWatcher,
       isExtensionContextAlive, sendRuntimeMessage,
     };
   }
