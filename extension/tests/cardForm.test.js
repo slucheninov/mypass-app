@@ -400,6 +400,70 @@ test('a bare Security code label stays an OTP outside checkout', () => {
   assert.equal(login.findOtpField(doc), code);
 });
 
+test('a card-number label alone does not override an explicit login identifier', () => {
+  const { resolveApplyFillTargets, submittedLoginValues } = require('../content.js');
+  for (const [label, type, token] of [
+    ['Card number', 'text', 'username'],
+    ['Library card number', 'text', 'username'],
+    ['Email or card number', 'email', 'email'],
+  ]) {
+    const doc = withLayout(checkout(`<label>${label}<input type="${type}" autocomplete="${token}" id="user" value="member-7"></label>
+      <input type="password" id="password" value="test-password">`));
+    const user = doc.getElementById('user');
+    const found = login.findLoginForm(doc);
+    assert.equal(found.usernameInput?.id, user.id, label);
+    assert.equal(resolveApplyFillTargets({ type: 'applyFill' }, null, doc).usernameInput?.id, user.id, label);
+    assert.equal(login.isLiveCardField(user), false, label);
+    assert.deepEqual(submittedLoginValues(found, login.checkoutCardNodes(doc)), { username: 'member-7', password: 'test-password' });
+    assert.deepEqual(cardForm.find(doc), [], label);
+  }
+});
+
+test('a card label alone does not override explicit account password metadata', () => {
+  for (const token of ['current-password', 'new-password']) {
+    const doc = withLayout(checkout(`<label>Card number<input id="user" type="text" autocomplete="username"></label>
+      <label>Name auf der Karte<input id="password" type="password" autocomplete="${token}"></label>`));
+    const password = doc.getElementById('password');
+    const found = login.findLoginForm(doc);
+    assert.equal(found?.passwordInput?.id, 'password', token);
+    assert.equal(found?.usernameInput?.id, 'user', token);
+    assert.equal(login.isLiveCardField(password), false, token);
+  }
+});
+
+test('independent card fields support the role of a card label with conflicting login metadata', () => {
+  for (const tag of ['form', 'section']) {
+    const doc = withLayout(parseHtml(`<${tag}><label>Card number<input type="text" id="number" autocomplete="username"></label>
+      <label>Expiry date<input type="text" id="expiry"></label><label>Month<input type="text" id="month"></label>
+      <label>Year<select id="year"><option>2029</option></select></label>
+      <label>Security code<input id="code" autocomplete="one-time-code"></label>
+      <label>Card security code<input type="password" id="masked" autocomplete="current-password"></label>
+      <input type="password" id="password"></${tag}>`));
+    const role = (id) => login.isLiveCardField(doc.getElementById(id));
+    assert.deepEqual(['number', 'expiry', 'month', 'year', 'code', 'masked', 'password'].map(role),
+      [true, true, true, true, true, true, false], tag);
+    assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expiry', 'expMonth', 'expYear', 'cvc'], tag);
+    assert.equal(selection(doc), null, tag);
+  }
+});
+
+test('hidden inputs and payment choices do not turn a Security code OTP into a CVC', () => {
+  for (const cardHint of [
+    '<input type="hidden" name="credit_card_id">',
+    '<input type="text" hidden name="credit_card_id">',
+    '<label>Pay by credit card<input type="radio" name="method"></label>',
+    '<label>Pay by credit card<input type="checkbox" name="method"></label>',
+  ]) {
+    const doc = withLayout(checkout(`${cardHint}
+      <label>Security code<input type="text" id="code" autocomplete="one-time-code"></label>
+      <input type="password" id="password">`));
+    const code = doc.getElementById('code');
+    assert.equal(login.findOtpField(doc)?.id, 'code', cardHint);
+    assert.equal(login.findAutofillOfferFields(doc).otpInput, code, cardHint);
+    assert.equal(login.isLiveCardField(code), false, cardHint);
+  }
+});
+
 test('an address fill skips a control that turned into a card field during the fill', () => {
   const addressForm = require('../shared/address-form.js');
   const doc = withLayout(parseHtml(`<form><input id="name" autocomplete="name"><input id="org" autocomplete="organization">

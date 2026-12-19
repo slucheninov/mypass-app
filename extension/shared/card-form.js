@@ -38,7 +38,8 @@ var mypassCardForm = (() => {
   const WALLET_TEXT = words('paypal');
   const BACK_TEXT = /^(?:go )?(?:back|return|zurück|назад|повернутися|вернуться)(?: |$)/;
 
-  const NON_CARD_TOKENS = new Set(['username', 'email', 'current-password', 'new-password', 'one-time-code',
+  const LOGIN_TOKENS = ['username', 'email', 'current-password', 'new-password'];
+  const NON_CARD_TOKENS = new Set([...LOGIN_TOKENS, 'one-time-code',
     'tel', 'tel-national', 'tel-local', 'bday', 'bday-day', 'bday-month', 'bday-year', 'postal-code',
     'street-address', 'address-line1', 'address-line2', 'address-line3']);
 
@@ -50,9 +51,8 @@ var mypassCardForm = (() => {
     return patterns.find(([, pattern]) => hints.some((hint) => pattern.test(hint)))?.[0] || null;
   }
 
-  // Classify the role independently of writability. Explicit cc-* wins, then a clear label.
-  // An unrelated autocomplete token beats identifier guesses. Short codes and bare Month/Year
-  // are ambiguous and can only be resolved with independent card-number evidence.
+  // Explicit cc-* wins. A clear label that conflicts with explicit login metadata needs
+  // independent checkout evidence. Short codes and bare Month/Year need a number control.
   function cardEvidence(node) {
     if (!node || !['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return null;
     const tokens = autocompleteTokens(node);
@@ -61,7 +61,10 @@ var mypassCardForm = (() => {
 
     const labels = formDetection.controlLabelHints(node);
     const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_ABBREVIATION.test(label)) ? 'cvc' : null);
-    if (labelKind) return { node, kind: labelKind };
+    if (labelKind) {
+      return tokens.some((token) => LOGIN_TOKENS.includes(token))
+        ? { node, loginConflictKind: labelKind } : { node, kind: labelKind };
+    }
     const hints = formDetection.controlHints(node, labels);
     if (!tokens.some((token) => NON_CARD_TOKENS.has(token))) {
       const kind = hintedKind(hints, CARD_HINTS);
@@ -93,14 +96,32 @@ var mypassCardForm = (() => {
       || !tokens.some((token) => NON_CARD_TOKENS.has(token) && !(kind === 'cvc' && token === 'one-time-code'));
   }
 
-  function checkoutFields(evidence, cardNodes, isVisible) {
-    const numbers = evidence.filter(({ kind }) => kind === 'number');
-    const hasVisibleNumber = numbers.some(({ node, kind }) => fieldKind(node, kind) && (!isVisible || isVisible(node)));
+  function isNumberControl(node) {
+    return node.tagName === 'INPUT' && INPUT_TYPES.has(node.type) && node.type !== 'month';
+  }
+
+  function resolveCardLabels(evidence) {
+    if (!evidence.some(({ loginConflictKind }) => loginConflictKind)) return evidence;
+    // Two conflicting labels cannot corroborate each other. Only count an independently
+    // classified, displayed card control, including an explicit cc-* token on a masked input.
+    const hasCardPeer = evidence.some(({ node, kind }) => kind && (kind !== 'number' || isNumberControl(node))
+      && !['hidden', 'radio', 'checkbox'].includes(node.type) && formDetection.isControlShown(node));
+    if (!hasCardPeer) return evidence;
+    return evidence.map((field) => field.loginConflictKind ? { ...field, kind: field.loginConflictKind } : field);
+  }
+
+  function checkoutFields(evidence, cardNodes, { isVisible, stopAtMultipleNumbers = false } = {}) {
+    const candidates = resolveCardLabels(evidence);
+    // A displayed but disabled number can still identify a checkout's masked CVC.
+    const numbers = candidates.filter(({ node, kind }) => kind === 'number' && isNumberControl(node)
+      && formDetection.isControlShown(node));
+    const writableNumbers = numbers.filter(({ node, kind }) => fieldKind(node, kind) && (!isVisible || isVisible(node)));
+    if (stopAtMultipleNumbers && writableNumbers.length > 1) return null;
     const fields = [];
-    for (const { node, kind, nearbyKind } of evidence) {
+    for (const { node, kind, nearbyKind } of candidates) {
       // A masked code is still sensitive beside a disabled number. Bare date parts need a
       // visible checkout anchor so they stay available to ordinary sign-up forms.
-      const numberSupportsHint = hasVisibleNumber || (numbers.length > 0 && ['cvc', 'expiry'].includes(nearbyKind));
+      const numberSupportsHint = writableNumbers.length > 0 || (numbers.length > 0 && ['cvc', 'expiry'].includes(nearbyKind));
       const role = kind || (numberSupportsHint ? nearbyKind : null);
       if (!role) continue;
       cardNodes.add(node);
@@ -143,13 +164,14 @@ var mypassCardForm = (() => {
           parent = parent.parentElement, level += 1) {
           addField(loose, parent, field);
         }
-        if (field.kind === 'number' && fieldKind(node, field.kind) && (!isVisible || isVisible(node))) looseNumbers.push(node);
+        const numberHint = field.kind === 'number' || field.loginConflictKind === 'number';
+        if (numberHint && fieldKind(node, 'number') && (!isVisible || isVisible(node))) looseNumbers.push(node);
       }
     }
 
     const groups = [];
     for (const [form, fields] of forms) {
-      const accepted = groupFields(checkoutFields(fields, cardNodes, isVisible));
+      const accepted = groupFields(checkoutFields(fields, cardNodes, { isVisible }));
       if (accepted) groups.push({ container: form, formElement: form, fields: accepted });
     }
     for (const node of looseNumbers) {
@@ -158,13 +180,13 @@ var mypassCardForm = (() => {
       // Collect the card fields within reach of this number, stopping at another checkout.
       for (let parent = node.parentElement; isLooseContainer(parent) && ancestors.length < PROXIMITY_LEVELS;
         parent = parent.parentElement) {
-        const nearby = loose.get(parent);
-        if (nearby.filter(({ node, kind }) => kind === 'number' && fieldKind(node, kind) && (!isVisible || isVisible(node))).length > 1) {
+        const nearby = checkoutFields(loose.get(parent), cardNodes, { isVisible, stopAtMultipleNumbers: true });
+        if (!nearby) {
           // A run of separately wrapped number boxes can be a split card field.
           if (fields?.length === 1) fields = null;
           break;
         }
-        fields = checkoutFields(nearby, cardNodes, isVisible);
+        fields = nearby;
         ancestors.push(parent);
       }
       const accepted = fields && groupFields(fields);
