@@ -615,12 +615,16 @@ change is done.
   No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
   entry that stores one. A trusted native submit with live user activation, or a trusted click on
   a recognized localized pay control in the group, captures a plausible number, the holder and an
-  `MM/YY` expiry. A number unchanged since MyPass filled it is skipped, and the same number is
+  `MM/YY` expiry. The worker collapses holder whitespace, removes control and format characters,
+  and omits the holder if it cannot be saved as a clean line of up to 256 Unicode characters.
+  A number unchanged since MyPass filled it is skipped, and the same number is
   captured at most once per two seconds in a document. The worker keeps the newest capture per
   tab, evicting the oldest beyond 20 tabs, in memory and in `chrome.storage.session`
   (`paymentCardPending`), never in `chrome.storage.local`, and never changes the session storage
   access level. A capture is dropped on any of these:
-  - an observed unlocked-to-locked transition (a capture taken while locked is kept);
+  - an observed unlocked-to-locked transition. A capture taken after the worker observed the
+    lock survives a locked landing. If the worker last saw the vault unlocked and missed an
+    auto-lock before capture, the landing's locked reply drops the capture;
   - a pairing change or `showCards` turning off;
   - closing or replacing the tab;
   - a landing lookup that finds the card already saved;
@@ -685,7 +689,8 @@ change is done.
     - A show declined while the page was hidden or behind a higher-priority sheet can be delayed
       by up to about 30 s by the activation throttle.
   - **Lock state across a worker restart (owner-accepted, 2026-12-19).** The worker keeps its
-    lock-transition state in memory. After a worker restart (for example during a 3-D Secure
+    lock-transition state in memory. Successful card lookup, list, fill and save replies provide
+    evidence that the vault was unlocked. After a worker restart (for example during a 3-D Secure
     detour) a later lock may not be observed as an unlocked-to-locked transition, so the pending
     card can survive it until it expires, the same class as the social sign-in queue note. The
     binding comes from the `cardExists` lookup right before the show, so a vault switch the worker
