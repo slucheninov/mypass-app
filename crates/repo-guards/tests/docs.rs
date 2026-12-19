@@ -557,6 +557,61 @@ fn run_md_pins_autofill_offer_checks() {
 }
 
 #[test]
+fn run_md_pins_payment_card_checks() {
+    let run = read("RUN.md");
+    let range = "(PC1\u{2013}PC8)";
+    assert_eq!(
+        run.matches(range).count(),
+        1,
+        "missing or duplicate {range}"
+    );
+    let (_, block) = run.split_once(range).unwrap();
+    let block = block.split("\n## ").next().unwrap();
+    let mut sections = block.split("\n### PC");
+    assert!(
+        !sections.next().unwrap().trim().is_empty(),
+        "{range} needs setup instructions"
+    );
+    for number in 1..=8 {
+        let marker = format!("\n### PC{number} ");
+        assert_eq!(
+            run.matches(&marker).count(),
+            1,
+            "missing or duplicate PC{number}"
+        );
+        let section = sections.next().unwrap_or_default();
+        assert!(
+            section.starts_with(&format!("{number} ")),
+            "missing or out-of-order PC{number}"
+        );
+        assert!(
+            section.contains("\n- [ ] "),
+            "PC{number} needs a checklist item"
+        );
+        assert!(section.contains("\u{41e}\u{447}\u{456}\u{43a}\u{443}\u{454}\u{442}\u{44c}\u{441}\u{44f}, \u{449}\u{43e}"), "PC{number} needs an expected result");
+    }
+    assert!(sections.next().is_none());
+    let agents = read("AGENTS.md");
+    assert!(agents
+        .lines()
+        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("PC1 to PC8")));
+}
+
+#[test]
+fn agents_md_documents_payment_cards() {
+    let agents = read("AGENTS.md");
+    for needle in [
+        "**Payment cards.**",
+        "chrome.storage.session",
+        "cardAlreadySaved",
+        "paymentCardNeverSites",
+        "No CVC is captured",
+    ] {
+        assert!(agents.contains(needle), "AGENTS.md must mention {needle}");
+    }
+}
+
+#[test]
 fn run_md_pins_tray_extension_and_duplicate_regressions() {
     let run = read("RUN.md");
     assert_eq!(run.matches("**P14 ").count(), 1);

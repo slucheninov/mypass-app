@@ -100,3 +100,12 @@ Last updated: 2026-11-20
   secondary copy, but production creates a fresh engine for each sync run. An unreadable
   secondary therefore fails closed even without a restart, including when its ciphertext
   matches the checkpoint.
+
+## Payment cards
+
+- [ ] Manual: walk PC1 to PC8 in `RUN.md` in a separate Chromium profile on a vault copy with
+  fictitious cards and a controlled https test shop.
+- [ ] Payment cards stage 3: fill and capture in cross-origin payment iframes (hosted card fields).
+  The current card path is https top frame only, so such checkouts get no icon and no save card.
+- [ ] A gift-card or loyalty card-number field in a checkout counts as a second card number, so
+  detection rejects the checkout and the real card number gets no icon.
