@@ -3518,12 +3518,19 @@ async function capturePaymentCard(message, sender) {
   });
 }
 
-function retireCardSaveSheet(sheet, reason, dismiss = true) {
+function retireCardSaveSheet(sheet, reason, dismiss = true, expired = false) {
   if (!sheet || paymentCardSheets.get(sheet.tabId) !== sheet) return;
   paymentCardSheets.delete(sheet.tabId);
   sheet.retired = reason ?? true;
   clearTimeout(sheet.timer);
   sheet.cancelMount?.();
+  // The sheet's lifetime ends its capture too, whichever retirement (timer, action, navigation,
+  // tab removal or a replacing request) sees the deadline first: the card is not offered again.
+  if (expired || Date.now() >= sheet.deadlineMs) {
+    void withPaymentCardStore((records) => {
+      if (records[sheet.tabId]?.id === sheet.pendingId) return removePendingPaymentCard(records, sheet.tabId);
+    }).catch(() => {});
+  }
   // The number leaves with the sheet. A claimed action already holds what it sends.
   sheet.number = undefined;
   sheet.holder = undefined;
@@ -3711,13 +3718,9 @@ function boundCardSaveSheet(message, sender) {
   return sheet;
 }
 
-// The sheet's lifetime ends its capture too: an unseen card is not offered again.
+// The timer may fire a moment before the wall clock reaches the deadline: it expires explicitly.
 function expireCardSaveSheet(sheet) {
-  if (paymentCardSheets.get(sheet.tabId) !== sheet) return;
-  retireCardSaveSheet(sheet);
-  void withPaymentCardStore((records) => {
-    if (records[sheet.tabId]?.id === sheet.pendingId) return removePendingPaymentCard(records, sheet.tabId);
-  }).catch(() => {});
+  retireCardSaveSheet(sheet, undefined, true, true);
 }
 
 // The first sight of the card is its one show: an accepted receipt consumes the pending capture

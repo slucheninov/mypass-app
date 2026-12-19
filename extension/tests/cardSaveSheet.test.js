@@ -317,6 +317,28 @@ test("focus and visibility on an unchanged route wake the worker at most once pe
   assert.equal(p.requests.length, 4);
 });
 
+test("a show declined while hidden lets the next activation ask at once despite the 30 second limit", async () => {
+  let clock = 6000;
+  const p = cardPage({ hidden: true, now: () => clock });
+  p.controller.start();
+  p.setHidden(false);
+  assert.equal(p.requests.length, 1);
+  // The landing hides during the lookup and declines the worker's show.
+  p.doc.hidden = true;
+  p.doc.dispatch("visibilitychange");
+  assert.equal(p.controller.handleMessage(show, worker), undefined);
+  assert.deepEqual(p.shown, []);
+  await p.reply();
+  clock += 2000;
+  p.setHidden(false);
+  assert.equal(p.requests.length, 2, "the returning landing asks again");
+  assert.equal(p.controller.handleMessage({ ...show, cardId: "two" }, worker)?.type, "cardSaveMounted");
+  await p.reply();
+  // The exemption is spent: a further activation within the interval stays quiet.
+  p.win.dispatch("focus");
+  assert.equal(p.requests.length, 2);
+});
+
 test("a hidden page asks when it becomes visible, and popstate and hashchange count as route changes", async () => {
   const p = cardPage({ hidden: true });
   p.controller.start();
@@ -598,6 +620,24 @@ test("the sheet's deadline drops an unseen capture, so it is not offered again",
     await settle();
     assert.equal(pending(), undefined);
     assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(shows().length, 1);
+});
+
+test("a navigation that retires the sheet at its deadline drops the unseen capture", async () => {
+  const realNow = Date.now;
+  await shownCard({ seen: false });
+  const { deadlineMs } = shows().at(-1).message;
+  const next = page(landingUrl, { documentId: "next" });
+  Date.now = () => deadlineMs;
+  try {
+    events.onCommitted.emit({ tabId: 7, frameId: 0, url: landingUrl, documentId: "next" });
+    frames.set(7, next);
+    await settle();
+    assert.equal(pending(), undefined);
+    assert.deepEqual(await landing(next), { type: "cardSaveUnavailable" });
   } finally {
     Date.now = realNow;
   }

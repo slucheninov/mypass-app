@@ -1223,6 +1223,7 @@
   }) {
     const { pathKey } = shared.paymentCard;
     let lastActivation = -Infinity;
+    let declinedShow = false;
     let pageUrl = location.href;
     let started = false;
     let disposed = false;
@@ -1271,10 +1272,12 @@
     }
 
     // Focus and visibility wake the worker at most once per interval on a document whose
-    // route did not change; a route change, a retry and the start still ask at once.
+    // route did not change; a route change, a retry, the start and the first activation after
+    // a declined show (the capture is still pending) ask at once.
     function onActivation(event) {
       if (event.isTrusted !== true || document.hidden) return;
-      if (checkRoute()) {
+      if (checkRoute() || declinedShow) {
+        declinedShow = false;
         void ask();
         return;
       }
@@ -1307,8 +1310,11 @@
       } else if (message.type === 'cardSaveRetry' && samePage) {
         void ask();
       } else if (message.type === 'cardSaveShow' && samePage && typeof message.cardId === 'string' && message.cardId
-        && !seenCards.has(message.cardId) && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs
-        && !document.hidden && !higherPriorityOpen()) {
+        && !seenCards.has(message.cardId) && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs) {
+        if (document.hidden || higherPriorityOpen()) {
+          declinedShow = true;
+          return;
+        }
         const { cardId, brand, last4, expiry, deadlineMs } = message;
         if (!sheet.show({ cardId, brand, last4, expiry, deadlineMs })) return;
         mountedId = cardId;
