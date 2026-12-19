@@ -646,11 +646,12 @@ change is done.
   most once. A card pushed aside
   before it was seen (`preempted`) keeps the capture and is retried when the higher-priority sheet
   ends. Priority is passkey sheet, autofill offer, social save card, then the card save card. The
-  page asks the worker on load, on a route change to a new path and on a correlated worker
-  `cardSaveRetry`, each at once, and on a trusted focus or visibility return. The focus and
-  visibility triggers are throttled to once per 30 s per document. A show declined while hidden
-  or behind a higher-priority sheet keeps one trailing retry, which waits until 30 s after the
-  last request, and same-path query or fragment rewrites keep that throttle window. Save sends `saveCard` with the binding. The bridge checks it under the session
+  page asks the worker on load, on a route change and on a correlated worker `cardSaveRetry`,
+  each at once, and on a trusted focus or visibility return. A route change includes a query or
+  fragment rewrite of the same path. The focus and visibility triggers are throttled to once per
+  30 s per document. A show declined while hidden or behind a higher-priority sheet keeps one
+  trailing retry, which waits until 30 s after the last request. A same-path query or fragment
+  rewrite while that retry is pending keeps its throttle window instead of asking at once. Save sends `saveCard` with the binding. The bridge checks it under the session
   lock and answers `cardAlreadySaved` without writing for a live card with the same digits,
   `cardSaveStale` for another vault and `locked` while locked (both shown as "MyPass is locked").
   Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
