@@ -366,6 +366,23 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             },
             r#"{"type":"getSocialSignIn","token":"tok-1","url":"https://example.com"}"#,
         ),
+        (
+            Request::ListCards {
+                token: t(),
+                url: s("https://shop.example/checkout"),
+                pairing: None,
+            },
+            r#"{"type":"listCards","token":"tok-1","url":"https://shop.example/checkout"}"#,
+        ),
+        (
+            Request::FillCard {
+                token: t(),
+                id: s("card-v1:75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42:0f1e2d3c4b5a69788796a5b4c3d2e1f0"),
+                url: s("https://shop.example/checkout"),
+                pairing: None,
+            },
+            r#"{"type":"fillCard","token":"tok-1","id":"card-v1:75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42:0f1e2d3c4b5a69788796a5b4c3d2e1f0","url":"https://shop.example/checkout"}"#,
+        ),
     ]
 }
 
@@ -489,7 +506,7 @@ fn autofill_offer_wire_round_trip_uses_summary_only() {
 #[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 36);
+    assert_eq!(set.len(), 38);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
@@ -1149,6 +1166,39 @@ fn response_cases() -> Vec<(Response, Value)> {
             json!({"type":"socialSignInStale"}),
         ),
         (
+            Response::CardList {
+                cards: vec![
+                    ExtensionCardSummary {
+                        id: s("card-v1:x"),
+                        brand: so("Visa"),
+                        last4: s("4242"),
+                        holder: s("Alice"),
+                    },
+                    ExtensionCardSummary {
+                        id: s("card-v1:y"),
+                        brand: None,
+                        last4: s("0000"),
+                        holder: String::new(),
+                    },
+                ],
+            },
+            json!({"type":"cardList","cards":[{"id":"card-v1:x","brand":"Visa","last4":"4242","holder":"Alice"},{"id":"card-v1:y","last4":"0000","holder":""}]}),
+        ),
+        (
+            Response::Card {
+                card: Box::new(ExtensionCard {
+                    id: s("card-v1:x"),
+                    number: s("4242424242424242"),
+                    holder: s("Alice"),
+                    expiry: s("08/29"),
+                    expiry_month: Some(8),
+                    expiry_year: Some(2029),
+                    cvv: s("123"),
+                }),
+            },
+            json!({"type":"card","card":{"id":"card-v1:x","number":"4242424242424242","holder":"Alice","expiry":"08/29","expiryMonth":8,"expiryYear":2029,"cvv":"123"}}),
+        ),
+        (
             Response::Error {
                 message: s("invalid_code"),
             },
@@ -1372,6 +1422,16 @@ fn explicit_null_decodes_as_the_default() {
         serde_json::from_str(r#"{"type":"deleteGeneratedPassword","token":"t","id":null}"#)
             .unwrap();
     assert!(matches!(r, Request::DeleteGeneratedPassword { ref id, .. } if id.is_empty()));
+}
+
+#[test]
+fn card_response_debug_prints_only_the_tag() {
+    let (_, golden) = response_cases()
+        .into_iter()
+        .find(|(_, value)| value["type"] == "card")
+        .unwrap();
+    let decoded: Response = serde_json::from_value(golden).unwrap();
+    assert_eq!(format!("{decoded:?}"), "Response::Card { .. }");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The wire `type` of every [`Request`] variant, in declaration order.
-pub const REQUEST_TYPES: [&str; 36] = [
+pub const REQUEST_TYPES: [&str; 38] = [
     "getCredentials",
     "getAutofillOffer",
     "getFavorites",
@@ -50,6 +50,8 @@ pub const REQUEST_TYPES: [&str; 36] = [
     "getUnlockOptions",
     "recordSocialSignIn",
     "getSocialSignIn",
+    "listCards",
+    "fillCard",
 ];
 
 /// Inspect the tag without deserialising the other fields into serde's enum buffer.
@@ -431,6 +433,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
+    ListCards {
+        token: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
+    FillCard {
+        token: String,
+        id: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
 }
 
 /// A response from the app. It never carries the endpoint token.
@@ -585,9 +600,69 @@ pub enum Response {
     },
     /// The card confirmation was issued for a different bridge instance or unlocked vault.
     SocialSignInStale,
+    CardList {
+        cards: Vec<ExtensionCardSummary>,
+    },
+    Card {
+        card: Box<ExtensionCard>,
+    },
     Error {
         message: String,
     },
+}
+
+/// A display row for the checkout menu.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCardSummary {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    pub last4: String,
+    pub holder: String,
+}
+
+impl fmt::Debug for ExtensionCardSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtensionCardSummary")
+            .field("id", &self.id)
+            .field("brand", &self.brand)
+            .field("last4", &self.last4)
+            .field("holder", &Redacted)
+            .finish()
+    }
+}
+
+/// The selected card's values, sent only in response to an explicit fill.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCard {
+    pub id: String,
+    pub number: String,
+    pub holder: String,
+    pub expiry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry_month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry_year: Option<u16>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cvv: String,
+}
+
+impl fmt::Debug for ExtensionCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtensionCard").finish_non_exhaustive()
+    }
+}
+
+impl Drop for ExtensionCard {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.number.zeroize();
+        self.holder.zeroize();
+        self.expiry.zeroize();
+        self.cvv.zeroize();
+    }
 }
 
 /// The only entry data exposed by the proactive lookup. The ID is opaque to the extension.
@@ -883,6 +958,13 @@ impl fmt::Debug for Request {
 
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Avoid copying card values into a temporary JSON object just to get the tag.
+        if matches!(self, Self::Card { .. }) {
+            return f.write_str("Response::Card { .. }");
+        }
+        if matches!(self, Self::CardList { .. }) {
+            return f.write_str("Response::CardList { .. }");
+        }
         write!(f, "Response::{} {{ .. }}", message_tag(self))
     }
 }
@@ -1052,14 +1134,16 @@ mod unlock_protocol_tests {
     }
 
     #[test]
-    fn request_types_lists_36_names_ending_with_the_social_sign_in_requests() {
-        assert_eq!(REQUEST_TYPES.len(), 36);
+    fn request_types_lists_38_names_ending_with_the_card_requests() {
+        assert_eq!(REQUEST_TYPES.len(), 38);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
             "unlockWithDevice",
             "getUnlockOptions",
             "recordSocialSignIn",
             "getSocialSignIn",
+            "listCards",
+            "fillCard",
         ]));
     }
 

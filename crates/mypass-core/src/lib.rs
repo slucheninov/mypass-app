@@ -37,6 +37,8 @@ pub mod duplicates;
 /// Pure UUID-keyed two-way vault merge.
 pub mod merge;
 
+pub mod card;
+
 /// Length and character rules for text from less trusted callers.
 pub mod text;
 

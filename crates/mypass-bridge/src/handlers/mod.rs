@@ -2,6 +2,7 @@
 //! and its own fields; the gates have already run.
 
 pub(crate) mod browse;
+pub(crate) mod cards;
 pub(crate) mod create;
 pub(crate) mod fill;
 pub(crate) mod generator;

@@ -528,6 +528,17 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             for_save_card: false,
             pairing: p(),
         },
+        Request::ListCards {
+            token: t(),
+            url: "https://shop.example/checkout".into(),
+            pairing: p(),
+        },
+        Request::FillCard {
+            token: t(),
+            id: "card-v1:x".into(),
+            url: "https://shop.example/checkout".into(),
+            pairing: p(),
+        },
     ]
 }
 

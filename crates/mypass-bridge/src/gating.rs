@@ -49,7 +49,9 @@ impl Request {
             | Self::UnlockWithDevice { token, .. }
             | Self::GetUnlockOptions { token, .. }
             | Self::RecordSocialSignIn { token, .. }
-            | Self::GetSocialSignIn { token, .. } => token,
+            | Self::GetSocialSignIn { token, .. }
+            | Self::ListCards { token, .. }
+            | Self::FillCard { token, .. } => token,
         }
     }
 
@@ -90,7 +92,9 @@ impl Request {
             | Self::UnlockWithDevice { pairing, .. }
             | Self::GetUnlockOptions { pairing, .. }
             | Self::RecordSocialSignIn { pairing, .. }
-            | Self::GetSocialSignIn { pairing, .. } => pairing.as_deref(),
+            | Self::GetSocialSignIn { pairing, .. }
+            | Self::ListCards { pairing, .. }
+            | Self::FillCard { pairing, .. } => pairing.as_deref(),
         }
     }
 
@@ -133,6 +137,8 @@ impl Request {
             Self::GetUnlockOptions { .. } => "getUnlockOptions",
             Self::RecordSocialSignIn { .. } => "recordSocialSignIn",
             Self::GetSocialSignIn { .. } => "getSocialSignIn",
+            Self::ListCards { .. } => "listCards",
+            Self::FillCard { .. } => "fillCard",
         }
     }
 
@@ -175,7 +181,9 @@ impl Request {
             | Self::GetGeneratedPasswordHistory { .. }
             | Self::DeleteGeneratedPassword { .. }
             | Self::RecordSocialSignIn { .. }
-            | Self::GetSocialSignIn { .. } => false,
+            | Self::GetSocialSignIn { .. }
+            | Self::ListCards { .. }
+            | Self::FillCard { .. } => false,
         }
     }
 
@@ -224,6 +232,8 @@ impl Request {
             // A trusted click on a social sign-in button (`isTrusted` in the content script), or
             // that click replayed right after the user unlocked: a gesture either way.
             Self::RecordSocialSignIn { .. } => true,
+            // The checkout menu and its selection each follow a user gesture.
+            Self::ListCards { .. } | Self::FillCard { .. } => true,
             // Page-triggerable, no user gesture required: the automatic credential lookup on any
             // detected login form, the social sign-in lookup at page load, and the passkey
             // create/get events forwarded for page-initiated `navigator.credentials` calls.
@@ -286,7 +296,9 @@ impl Request {
             | Self::GetUnlockOptions { .. }
             | Self::DeleteGeneratedPassword { .. }
             | Self::RecordSocialSignIn { .. }
-            | Self::GetSocialSignIn { .. } => true,
+            | Self::GetSocialSignIn { .. }
+            | Self::ListCards { .. }
+            | Self::FillCard { .. } => true,
         }
     }
 
@@ -328,7 +340,9 @@ impl Request {
             | Self::GetUnlockOptions { .. }
             | Self::DeleteGeneratedPassword { .. }
             | Self::RecordSocialSignIn { .. }
-            | Self::GetSocialSignIn { .. } => false,
+            | Self::GetSocialSignIn { .. }
+            | Self::ListCards { .. }
+            | Self::FillCard { .. } => false,
         }
     }
 }
@@ -373,7 +387,9 @@ impl Response {
             | Self::EntryCreated
             | Self::Acknowledged
             | Self::PasswordHistory { .. }
-            | Self::SocialSignIn { .. } => true,
+            | Self::SocialSignIn { .. }
+            | Self::CardList { .. }
+            | Self::Card { .. } => true,
         }
     }
 }
@@ -492,6 +508,8 @@ mod tests {
             "getGeneratedPasswordHistory",
             "deleteGeneratedPassword",
             "recordSocialSignIn",
+            "listCards",
+            "fillCard",
         ];
         let no = [
             "getCredentials",
@@ -510,7 +528,7 @@ mod tests {
             "openApp",
             "getUnlockOptions",
         ];
-        assert_eq!(yes.len() + no.len(), 36);
+        assert_eq!(yes.len() + no.len(), 38);
         assert_eq!(names_where(Request::resets_auto_lock_timer), sorted(&yes));
         let others = names_where(|r| !r.resets_auto_lock_timer());
         assert_eq!(others, sorted(&no));
@@ -520,7 +538,7 @@ mod tests {
     fn pairing_required_for_all_but_the_two_handshake_requests() {
         let no = names_where(|r| !r.requires_pairing());
         assert_eq!(no, vec!["completePairing", "startPairing"]);
-        assert_eq!(names_where(Request::requires_pairing).len(), 34);
+        assert_eq!(names_where(Request::requires_pairing).len(), 36);
     }
 
     #[test]
@@ -552,9 +570,9 @@ mod tests {
     }
 
     #[test]
-    fn name_matches_serde_tag_for_all_36() {
+    fn name_matches_serde_tag_for_all_38() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 36);
+        assert_eq!(all.len(), 38);
         for (r, expected) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), expected);
             let v = serde_json::to_value(r).unwrap();
@@ -566,6 +584,18 @@ mod tests {
         PasskeyErrorDetails {
             name: "NotAllowedError".into(),
             message: "no".into(),
+        }
+    }
+
+    #[test]
+    fn card_requests_are_paired_locked_gated_and_classified_for_activity() {
+        for name in ["listCards", "fillCard"] {
+            let request: Request =
+                serde_json::from_value(request_json(name, Some("paired"))).unwrap();
+            assert!(request.requires_pairing());
+            assert!(!request.is_answerable_while_locked());
+            assert!(request.resets_auto_lock_timer());
+            assert!(!request.is_passkey());
         }
     }
 
@@ -640,6 +670,18 @@ mod tests {
             Response::EntryCreated,
             Response::Acknowledged,
             Response::PasswordHistory { entries: vec![] },
+            Response::CardList { cards: vec![] },
+            Response::Card {
+                card: Box::new(crate::protocol::ExtensionCard {
+                    id: "card-v1:x".into(),
+                    number: "4242424242424242".into(),
+                    holder: String::new(),
+                    expiry: String::new(),
+                    expiry_month: None,
+                    expiry_year: None,
+                    cvv: String::new(),
+                }),
+            },
             Response::SocialSignIn {
                 enabled: true,
                 provider: None,
