@@ -138,9 +138,8 @@
   //     to be the new-password field. When no new-password field is found this fills
   //     NOTHING — never the first password field — because the safe failure for a
   //     generated password is to go nowhere.
-  //  3. Everything else: the popup's ordinary credential fill. A page with a password
-  //     still goes through findLoginForm. A phone- or email-only first step has no
-  //     password, so the username field from findFillableFields is filled instead.
+  //  3. Everything else: the popup's ordinary credential fill uses findFillableFields
+  //     for the username, password and OTP, including a username-only first step.
   function resolveApplyFillTargets(message, target, root) {
     if (target || message?.inlineRequestId !== undefined) return resolveFillTargets(target);
 
@@ -165,8 +164,8 @@
 
   // Fills only the field whose icon was clicked — a deliberate product decision. Clicking the
   // password icon must not touch the username, and vice versa. The popup's fill path is
-  // unaffected: it has no clicked field and still fills username and password together via
-  // findLoginForm.
+  // unaffected: it has no clicked field and resolves username, password and OTP via
+  // findFillableFields in resolveApplyFillTargets.
   function resolveFillTargets(target) {
     if (!target || !target.input) {
       return { usernameInput: null, passwordInput: null, otpInput: null };

@@ -839,6 +839,16 @@ test("save omits an empty holder and expiry and reports an existing card", async
   assert.deepEqual(calls.at(-1), { type: "saveCard", number, url: landingUrl, vaultBinding: "b", pairing: "proof" });
 });
 
+test("save normalizes a holder recovered from an older pending capture", async () => {
+  await capture();
+  session[pendingKey][7].holder = "Alice\t Zero\u200bwidth";
+  background.resetPaymentCardStateForTests();
+  assert.deepEqual(await landing(), { type: "cardSaveMounted" });
+  assert.deepEqual(await receipt(), { type: "ok" });
+  assert.deepEqual(await act("save"), { type: "ok", outcome: "saved" });
+  assert.equal(calls.at(-1).holder, "Alice Zerowidth");
+});
+
 test("save and never need the visible receipt", async () => {
   await shownCard({ seen: false });
   assert.deepEqual(await act("save"), { type: "cardSaveUnavailable" });

@@ -99,13 +99,25 @@ test("capture is scoped to the tab and stored only in session without CVC", asyn
   assert.equal(pending().number, newNumber);
 });
 
+for (const [label, holder, expected] of [
+  ["whitespace and invisible characters", " Alice\t\u200b \u00adEx\u0007ample ", "Alice Example"],
+  ["256 Unicode scalar values", "\u{1F9D1}".repeat(256), "\u{1F9D1}".repeat(256)],
+  ["an overlong name", "x".repeat(257), ""],
+  ["an unpaired surrogate", "Alice\uD800", ""],
+]) {
+  test(`capture keeps the card and normalizes its holder with ${label}`, async () => {
+    assert.deepEqual(await capture(checkout, { holder }), { type: "ok" });
+    assert.equal(pending().number, number);
+    assert.equal(pending().holder, expected);
+  });
+}
+
 test("capture refuses subframes, HTTP, mismatched URLs, implausible numbers, invalid metadata, never sites and disabled settings", async () => {
   const refusals = [
     () => capture(page(checkoutUrl, { frameId: 1 })),
     () => capture(page("http://shop.example/checkout")),
     () => capture(checkout, { url: landingUrl }),
     () => capture(checkout, { number: "4242424242424241" }),
-    () => capture(checkout, { holder: "Alice\nBob" }),
     () => capture(checkout, { expiry: "13/29" }),
     () => capture(checkout, { expiry: "08/29\n" }),
     () => { local[neverKey] = ["example"]; return capture(); },
@@ -179,14 +191,44 @@ test("duplicates and never sites consume a capture; native site mismatch and mis
 });
 
 test("a capture made while locked survives for a later unlocked request", async () => {
-  await capture();
   nativeReply = (_message, reply) => reply({ type: "locked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  await capture();
   assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
   assert.ok(pending());
   nativeReply = (_message, reply) => reply({ type: "unlocked" });
   await request({ type: "getUnlockOptions" }, popup);
   nativeReply = (_message, reply) => reply(status);
   assert.deepEqual(await landing(), { type: "cardSaveMounted" });
+});
+
+const fillId = "card-v1:binding:0123456789abcdef0123456789abcdef";
+for (const [type, response] of [
+  ["getCardSuggestions", { type: "cardList", cards: [] }],
+  ["fillCard", { type: "card", card: { id: fillId, number } }],
+]) {
+  test(`a successful ${type} lets a later lock clear the capture at landing`, async () => {
+    nativeReply = (_message, reply) => reply(response);
+    assert.equal((await request({ type, id: fillId, url: checkoutUrl }, checkout)).type, response.type);
+    await capture();
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    assert.equal(pending(), undefined);
+  });
+}
+
+test("a delayed card list does not overwrite a newer locked observation", async () => {
+  let finish;
+  nativeReply = (_message, reply) => { finish = reply; };
+  const menu = request({ type: "getCardSuggestions", url: checkoutUrl }, checkout);
+  await flush();
+  nativeReply = (_message, reply) => reply({ type: "locked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  finish({ type: "cardList", cards: [] });
+  await menu;
+  await capture();
+  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  assert.ok(pending());
 });
 
 test("an observed unlocked-to-locked transition clears the pending card and dismisses mounted sheets", async () => {
@@ -337,24 +379,24 @@ test("an expired capture cannot show even when the native existence check starte
   assert.equal(pending(), undefined);
 });
 
-function watcherFixture({ html, enabled = () => true, isUserSubmit = (e) => e.user, wasFilled = () => false } = {}) {
+function watcherFixture(t, { html, enabled = () => true, isUserSubmit = (e) => e.user, wasFilled = () => false } = {}) {
   const document = parseHtml(html || `<form><input id="number" autocomplete="cc-number" value="${number}">
     <input autocomplete="cc-name" value="Alice"><input autocomplete="cc-exp" value="8/2029">
     <input id="cvc" autocomplete="cc-csc" value="123"><button id="pay">Pay now</button></form>`);
   document.location = new URL(checkoutUrl);
   const sent = [];
-  let now = 100;
-  const watcher = createCardSubmitWatcher({ document, enabled, isUserSubmit, wasFilled, now: () => now,
+  const watcher = createCardSubmitWatcher({ document, enabled, isUserSubmit, wasFilled,
     send: (msg) => sent.push(msg) });
-  return { document, watcher, sent, advance: (ms) => { now += ms; },
+  return { document, watcher, sent, advance: (ms) => t.mock.timers.tick(ms),
     submit: (user = true) => watcher.onSubmit({ target: document.querySelector("form"), isTrusted: true, user }),
     click: (isTrusted = true) => watcher.onClick({ target: document.getElementById("pay"), isTrusted }),
   };
 }
 
-test("trusted Pay and submit deduplicate; script submits and untrusted clicks send nothing", () => {
+test("trusted Pay and submit deduplicate; script submits and untrusted clicks send nothing", (t) => {
   assert.equal(FRAME_FEATURE_POLICY.cardCapture, "topOnly");
-  const f = watcherFixture();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const f = watcherFixture(t);
   Object.defineProperty(f.document.getElementById("cvc"), "value", { get() { assert.fail("CVC read"); } });
   f.click(false);
   f.submit(false);
@@ -368,9 +410,10 @@ test("trusted Pay and submit deduplicate; script submits and untrusted clicks se
   assert.equal(f.sent.length, 2);
 });
 
-test("disabled capture and controls that lost their live role are never read", () => {
+test("disabled capture and controls that lost their live role are never read", (t) => {
   let enabled = false;
-  const f = watcherFixture({ enabled: () => enabled });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const f = watcherFixture(t, { enabled: () => enabled });
   const node = f.document.getElementById("number");
   Object.defineProperty(node, "value", { get() { assert.fail("number read"); } });
   f.submit();
@@ -382,8 +425,9 @@ test("disabled capture and controls that lost their live role are never read", (
   assert.deepEqual(f.sent, []);
 });
 
-test("an unchanged MyPass fill is skipped, including when a page formats the digits", () => {
-  const f = watcherFixture({ wasFilled: (node, digits) => node.id === "number" && digits === number });
+test("an unchanged MyPass fill is skipped, including when a page formats the digits", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const f = watcherFixture(t, { wasFilled: (node, digits) => node.id === "number" && digits === number });
   const node = f.document.getElementById("number");
   node.value = "4242 4242-4242 4242";
   f.submit();
@@ -393,12 +437,13 @@ test("an unchanged MyPass fill is skipped, including when a page formats the dig
   assert.equal(f.sent[0].number, newNumber);
 });
 
-test("JavaScript pay controls work in a formless checkout and native form member names cannot shadow capture", () => {
-  const loose = watcherFixture({ html: `<div><input autocomplete="cc-number" value="${number}">
+test("JavaScript pay controls work in a formless checkout and native form member names cannot shadow capture", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const loose = watcherFixture(t, { html: `<div><input autocomplete="cc-number" value="${number}">
     <div role="button"><span id="pay">Pay now</span></div></div>` });
   loose.click();
   assert.equal(loose.sent[0].number, number);
-  const native = watcherFixture();
+  const native = watcherFixture(t);
   const form = native.document.querySelector("form");
   Object.defineProperties(form, { elements: { value: null }, contains: { value: null } });
   native.click();

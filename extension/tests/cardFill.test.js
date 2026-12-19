@@ -74,6 +74,23 @@ test("card suggestions require the https top frame and showCards", async () => {
   assert.equal(nativeCalls.length, 1);
 });
 
+for (const [label, attempt, reply] of [
+  ["suggestions", suggestions, { type: "cardList", cards: [] }],
+  ["fill", fill, { type: "card", card: { id: ID, number: "4242424242424242" } }],
+]) test(`card ${label} stays off when the settings read fails`, async () => {
+  const read = chrome.storage.local.get;
+  chrome.storage.local.get = (keys, callback) => {
+    if (![].concat(keys).includes("mypassAutofillSettings")) return read(keys, callback);
+    chrome.runtime.lastError = { message: "storage read failed" };
+    try { callback({}); } finally { delete chrome.runtime.lastError; }
+  };
+  assert.deepEqual(await attempt(), disabled);
+  assert.deepEqual(nativeCalls, []);
+  chrome.storage.local.get = read;
+  replies = [reply];
+  assert.equal((await attempt()).type, reply.type);
+});
+
 test("card suggestions keep only id, brand, last4 and holder", async () => {
   const cards = Array.from({ length: 60 }, (_, index) => ({
     id: `card-v1:binding:${String(index).padStart(32, "0")}`, brand: "Visa",

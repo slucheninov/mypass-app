@@ -23,6 +23,7 @@ const ACTION_ICON_PATHS = Object.fromEntries(
 );
 const UNREACHABLE_ICON_ERRORS = ["app_not_running", "connection_unavailable", "native_host_not_found"];
 const POPUP_UNLOCK_TYPES = ["unlockWithPassword", "unlockWithDevice", "getUnlockOptions"];
+const CARD_UNLOCKED_RESPONSES = ["cardStatus", "cardList", "card", "cardSaved", "cardAlreadySaved"];
 let lastActionIcon = null;
 
 function iconStateForResponse(response) {
@@ -179,7 +180,7 @@ function sendNativeMessage(message, offerCurrent) {
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
       const vaultState = socialSignInVaultState(message, response);
-      const cardVaultState = vaultState ?? (response.type === "cardStatus" ? "unlocked" : null);
+      const cardVaultState = vaultState ?? (CARD_UNLOCKED_RESPONSES.includes(response.type) ? "unlocked" : null);
       const cardLock = cardVaultState === "unlocked" && lockRevision !== socialSignInLockRevision
         ? undefined : notePaymentCardLockState(cardVaultState);
       // An unlocked reply can predate a lock or transport pause observed while it was in flight.
@@ -1625,7 +1626,7 @@ function cardSummaryRow(row) {
 }
 
 async function cardSuggestions(sender) {
-  if (!(await readAutofillSettings()).showCards) return cardError("card_disabled");
+  if (!(await cardAutofillEnabled())) return cardError("card_disabled");
   const response = await sendNativeMessageWithPairing({ type: "listCards", url: sender.url });
   if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
   if (!response || response.type !== "cardList" || !Array.isArray(response.cards)) {
@@ -1656,7 +1657,7 @@ function sanitizedCard(card) {
 
 async function cardFill(message, sender) {
   if (!isCardId(message.id)) return cardError("card_unavailable");
-  if (!(await readAutofillSettings()).showCards) return cardError("card_disabled");
+  if (!(await cardAutofillEnabled())) return cardError("card_disabled");
   const response = await sendNativeMessageWithPairing({ type: "fillCard", id: message.id, url: sender.url });
   if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
   if (!response || response.type !== "card" || !response.card || response.card.id !== message.id) {
@@ -1664,6 +1665,12 @@ async function cardFill(message, sender) {
   }
   const card = sanitizedCard(response.card);
   return card ? { type: "card", card } : cardError("card_unavailable");
+}
+
+async function cardAutofillEnabled() {
+  const key = autofillSettings.AUTOFILL_SETTINGS_KEY;
+  const stored = await readProfileStorage(chrome.storage?.local, [key]).catch(() => null);
+  return stored !== null && autofillSettings.normalizeAutofillSettings(stored[key]).showCards;
 }
 
 // --- Pending prompts: save a login, save a 2FA seed, open settings ---------------------------
@@ -3487,15 +3494,23 @@ async function readPaymentCardPreferences() {
   };
 }
 
+function normalizedCapturedHolder(value) {
+  if (typeof value !== "string") return "";
+  // Keep word boundaries from whitespace controls such as tabs. Rust's is_clean_line
+  // rejects control and format characters and counts Unicode scalar values.
+  const holder = value.replace(/\p{White_Space}/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/ +/g, " ").trim();
+  return /\p{Cs}/u.test(holder) || [...holder].length > CARD_HOLDER_MAX ? "" : holder;
+}
+
 async function capturePaymentCard(message, sender) {
   const source = autofillOfferSender(sender);
   if (!source || message.url !== source.pageUrl || !paymentCard.pathKey(source.pageUrl)) return CARD_CAPTURE_REFUSED;
   return withPaymentCardStore(async (records) => {
     const { enabled, neverSites } = await readPaymentCardPreferences();
     if (!enabled) return CARD_CAPTURE_REFUSED;
-    const { holder, expiry } = message;
+    const { expiry } = message;
     if (!paymentCard.isPlausibleCardNumber(message.number)
-      || typeof holder !== "string" || holder.length > 256 || /[\r\n\v\f\u0085\u2028\u2029]/.test(holder)
       || typeof expiry !== "string"
       || (expiry !== "" && (expiry.length !== 5 || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)))) {
       return CARD_CAPTURE_REFUSED;
@@ -3505,7 +3520,7 @@ async function capturePaymentCard(message, sender) {
     const capturedAt = Date.now();
     const record = {
       id: crypto.randomUUID(), tabId, documentId, checkoutUrl, checkoutHost,
-      number: paymentCard.cardDigits(message.number), holder, expiry, capturedAt,
+      number: paymentCard.cardDigits(message.number), holder: normalizedCapturedHolder(message.holder), expiry, capturedAt,
     };
     const recent = Object.values(records).filter((previous) =>
       previous.tabId !== tabId && capturedAt - previous.capturedAt < paymentCard.PENDING_TTL_MS);
@@ -3667,7 +3682,7 @@ async function requestCardSave(message, sender) {
     if (currentCardSaveSheet(source)) return CARD_SAVE_UNAVAILABLE;
     const next = {
       ...source, cardId: crypto.randomUUID(), pendingId: pending.id, seen: false, receipted: false, site: response.site,
-      number: pending.number, holder: pending.holder, expiry: pending.expiry,
+      number: pending.number, holder: normalizedCapturedHolder(pending.holder), expiry: pending.expiry,
       brand: response.brand ?? null, last4: paymentCard.lastFour(pending.number),
       vaultBinding: response.vaultBinding, deadlineMs: Date.now() + paymentCard.SHEET_LIFETIME_MS,
       captureDeadlineMs: pending.capturedAt + paymentCard.PENDING_TTL_MS,
