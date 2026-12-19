@@ -354,6 +354,29 @@ impl BridgeService {
             } => social::get_social_sign_in(ctx, url, *for_save_card),
             Request::ListCards { url, .. } => cards::list_cards(ctx, url),
             Request::FillCard { id, url, .. } => cards::fill_card(ctx, id, url),
+            Request::CardExists {
+                number,
+                checkout_url,
+                url,
+                ..
+            } => cards::card_exists(ctx, number, checkout_url, url),
+            Request::SaveCard {
+                number,
+                holder,
+                expiry,
+                url,
+                vault_binding,
+                ..
+            } => cards::save_card(
+                ctx,
+                &cards::SaveCardArgs {
+                    number,
+                    holder,
+                    expiry,
+                    url,
+                    vault_binding,
+                },
+            ),
         }
     }
 }
@@ -478,7 +501,7 @@ mod tests {
     #[test]
     fn request_table_matches_wire_types() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 38);
+        assert_eq!(all.len(), 40);
         for (r, name) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), name);
         }
@@ -835,7 +858,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 72);
+        assert_eq!(n, 76);
     }
 
     #[test]

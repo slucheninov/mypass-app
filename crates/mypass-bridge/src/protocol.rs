@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The wire `type` of every [`Request`] variant, in declaration order.
-pub const REQUEST_TYPES: [&str; 38] = [
+pub const REQUEST_TYPES: [&str; 40] = [
     "getCredentials",
     "getAutofillOffer",
     "getFavorites",
@@ -52,6 +52,8 @@ pub const REQUEST_TYPES: [&str; 38] = [
     "getSocialSignIn",
     "listCards",
     "fillCard",
+    "cardExists",
+    "saveCard",
 ];
 
 /// Inspect the tag without deserialising the other fields into serde's enum buffer.
@@ -100,6 +102,38 @@ impl Serialize for WirePassword {
 }
 
 impl<'de> Deserialize<'de> for WirePassword {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::new)
+    }
+}
+
+/// A payment card number received from the extension. Its backing string is wiped on drop.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WireCardNumber(Zeroizing<String>);
+
+impl WireCardNumber {
+    pub fn new(number: String) -> Self {
+        Self(Zeroizing::new(number))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for WireCardNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WireCardNumber(<redacted>)")
+    }
+}
+
+impl Serialize for WireCardNumber {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for WireCardNumber {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer).map(Self::new)
     }
@@ -446,6 +480,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
+    /// Whether the card typed at `checkout_url` is already saved, asked on the landing page `url`.
+    CardExists {
+        token: String,
+        number: WireCardNumber,
+        checkout_url: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
+    /// Saves the captured card into the unlocked vault that answered `cardExists`.
+    SaveCard {
+        token: String,
+        number: WireCardNumber,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        holder: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        expiry: String,
+        url: String,
+        vault_binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
 }
 
 /// A response from the app. It never carries the endpoint token.
@@ -606,6 +662,23 @@ pub enum Response {
     Card {
         card: Box<ExtensionCard>,
     },
+    /// The `cardExists` answer. Everything but the two flags is absent for different sites;
+    /// `vault_binding` is present only when the card is not saved yet.
+    CardStatus {
+        same_site: bool,
+        exists: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brand: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
+    },
+    CardSaved,
+    /// A live card with the same number is already in the vault; nothing was written.
+    CardAlreadySaved,
+    /// The save was issued for a different bridge instance or unlocked vault.
+    CardSaveStale,
     Error {
         message: String,
     },
@@ -1134,8 +1207,8 @@ mod unlock_protocol_tests {
     }
 
     #[test]
-    fn request_types_lists_38_names_ending_with_the_card_requests() {
-        assert_eq!(REQUEST_TYPES.len(), 38);
+    fn request_types_lists_40_names_ending_with_the_card_requests() {
+        assert_eq!(REQUEST_TYPES.len(), 40);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
             "unlockWithDevice",
@@ -1144,6 +1217,8 @@ mod unlock_protocol_tests {
             "getSocialSignIn",
             "listCards",
             "fillCard",
+            "cardExists",
+            "saveCard",
         ]));
     }
 

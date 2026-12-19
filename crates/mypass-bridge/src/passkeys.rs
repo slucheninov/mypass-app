@@ -294,7 +294,9 @@ impl PasskeyHandler for PasskeyService {
             | Request::UnlockWithDevice { .. }
             | Request::GetUnlockOptions { .. }
             | Request::ListCards { .. }
-            | Request::FillCard { .. } => error("unsupported request"),
+            | Request::FillCard { .. }
+            | Request::CardExists { .. }
+            | Request::SaveCard { .. } => error("unsupported request"),
         }
     }
 

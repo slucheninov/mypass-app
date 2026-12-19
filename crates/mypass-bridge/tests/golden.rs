@@ -383,6 +383,28 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             },
             r#"{"type":"fillCard","token":"tok-1","id":"card-v1:75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42:0f1e2d3c4b5a69788796a5b4c3d2e1f0","url":"https://shop.example/checkout"}"#,
         ),
+        (
+            Request::CardExists {
+                token: t(),
+                number: WireCardNumber::new(s("4242424242424242")),
+                checkout_url: s("https://pay.shop.example/checkout"),
+                url: s("https://shop.example/thanks"),
+                pairing: None,
+            },
+            r#"{"type":"cardExists","token":"tok-1","number":"4242424242424242","checkoutUrl":"https://pay.shop.example/checkout","url":"https://shop.example/thanks"}"#,
+        ),
+        (
+            Request::SaveCard {
+                token: t(),
+                number: WireCardNumber::new(s("4242424242424242")),
+                holder: s("Alice Example"),
+                expiry: s("08/29"),
+                url: s("https://shop.example/thanks"),
+                vault_binding: s("75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"),
+                pairing: None,
+            },
+            r#"{"type":"saveCard","token":"tok-1","number":"4242424242424242","holder":"Alice Example","expiry":"08/29","url":"https://shop.example/thanks","vaultBinding":"75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"}"#,
+        ),
     ]
 }
 
@@ -404,6 +426,26 @@ fn every_request_case_has_golden_json() {
         let decoded: Request = serde_json::from_str(golden).unwrap();
         assert_eq!(decoded, request, "decode {golden}");
     }
+}
+
+#[test]
+fn save_card_holder_and_expiry_default_to_empty_and_are_omitted() {
+    let golden = r#"{"type":"saveCard","token":"tok-1","number":"4242424242424242","url":"https://shop.example/thanks","vaultBinding":"75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"}"#;
+    let request = Request::SaveCard {
+        token: s("tok-1"),
+        number: WireCardNumber::new(s("4242424242424242")),
+        holder: String::new(),
+        expiry: String::new(),
+        url: s("https://shop.example/thanks"),
+        vault_binding: s("75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"),
+        pairing: None,
+    };
+    let decoded: Request = serde_json::from_str(golden).unwrap();
+    assert_eq!(decoded, request);
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::from_str::<Value>(golden).unwrap()
+    );
 }
 
 #[test]
@@ -506,7 +548,7 @@ fn autofill_offer_wire_round_trip_uses_summary_only() {
 #[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 38);
+    assert_eq!(set.len(), 40);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
@@ -1198,6 +1240,42 @@ fn response_cases() -> Vec<(Response, Value)> {
             },
             json!({"type":"card","card":{"id":"card-v1:x","number":"4242424242424242","holder":"Alice","expiry":"08/29","expiryMonth":8,"expiryYear":2029,"cvv":"123"}}),
         ),
+        (
+            Response::CardStatus {
+                same_site: true,
+                exists: false,
+                site: so("shop.example"),
+                brand: so("Visa"),
+                vault_binding: so("75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"),
+            },
+            json!({"type":"cardStatus","sameSite":true,"exists":false,"site":"shop.example","brand":"Visa","vaultBinding":"75a6b0d1-438b-4d3e-83d9-f4ba22df0df5:42"}),
+        ),
+        (
+            Response::CardStatus {
+                same_site: false,
+                exists: false,
+                site: None,
+                brand: None,
+                vault_binding: None,
+            },
+            json!({"type":"cardStatus","sameSite":false,"exists":false}),
+        ),
+        (
+            Response::CardStatus {
+                same_site: true,
+                exists: true,
+                site: so("shop.example"),
+                brand: None,
+                vault_binding: None,
+            },
+            json!({"type":"cardStatus","sameSite":true,"exists":true,"site":"shop.example"}),
+        ),
+        (Response::CardSaved, json!({"type":"cardSaved"})),
+        (
+            Response::CardAlreadySaved,
+            json!({"type":"cardAlreadySaved"}),
+        ),
+        (Response::CardSaveStale, json!({"type":"cardSaveStale"})),
         (
             Response::Error {
                 message: s("invalid_code"),
