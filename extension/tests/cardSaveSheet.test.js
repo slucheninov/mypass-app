@@ -339,6 +339,45 @@ test("a show declined while hidden lets the next activation ask at once despite 
   assert.equal(p.requests.length, 2);
 });
 
+test("repeated declines in one interval reach the worker and the app at most twice", async () => {
+  assert.deepEqual(await capture(), { type: "ok" });
+  let clock = 6000;
+  const inflight = [];
+  let p;
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    delivered.push({ tabId, message, target });
+    return p.controller.handleMessage(message, worker);
+  };
+  p = cardPage({
+    hidden: true, now: () => clock,
+    send(message) {
+      const reply = request(message, landed);
+      inflight.push(reply);
+      return reply;
+    },
+  });
+  p.controller.start();
+  const lookups = () => calls.filter(({ type }) => type === "cardExists").length;
+  // The landing becomes visible, then hides before the lookup returns, five times in 25 s.
+  for (let round = 0; round < 5; round++) {
+    p.setHidden(false);
+    p.setHidden(true);
+    await Promise.all(inflight);
+    await settle();
+    clock += 5000;
+  }
+  assert.ok(p.requests.length <= 2, `worker requests: ${p.requests.length}`);
+  assert.ok(lookups() <= 2, `native lookups: ${lookups()}`);
+  assert.equal(shows().length, lookups());
+  assert.ok(pending());
+  // After the interval the next activation asks again and the card mounts.
+  clock += 30_000;
+  p.setHidden(false);
+  await Promise.all(inflight);
+  await settle();
+  assert.equal(p.shown.length, 1);
+});
+
 test("a hidden page asks when it becomes visible, and popstate and hashchange count as route changes", async () => {
   const p = cardPage({ hidden: true });
   p.controller.start();
@@ -642,6 +681,29 @@ test("a navigation that retires the sheet at its deadline drops the unseen captu
     Date.now = realNow;
   }
   assert.equal(shows().length, 1);
+});
+
+test("a show refused at its provisional deadline keeps the capture for its own lifetime", async () => {
+  const realNow = Date.now;
+  assert.deepEqual(await capture(), { type: "ok" });
+  const deliver = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    if (message.type !== "cardSaveShow") return deliver(tabId, message, target);
+    delivered.push({ tabId, message, target });
+    // The page refuses the show just as the provisional sheet deadline passes.
+    Date.now = () => message.deadlineMs;
+    return undefined;
+  };
+  try {
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    await settle();
+  } finally {
+    Date.now = realNow;
+    chrome.tabs.sendMessage = deliver;
+  }
+  assert.ok(pending(), "a sheet that never mounted does not end the capture");
+  assert.deepEqual(await landing(), { type: "cardSaveMounted" });
+  assert.equal(shows().length, 2);
 });
 
 test("the sheet's expiry timer drops an unseen capture, so it is not offered again", async () => {

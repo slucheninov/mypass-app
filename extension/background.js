@@ -3524,9 +3524,10 @@ function retireCardSaveSheet(sheet, reason, dismiss = true, expired = false) {
   sheet.retired = reason ?? true;
   clearTimeout(sheet.timer);
   sheet.cancelMount?.();
-  // The sheet's lifetime ends its capture too, whichever retirement (timer, action, navigation,
-  // tab removal or a replacing request) sees the deadline first: the card is not offered again.
-  if (expired || Date.now() >= sheet.deadlineMs) {
+  // A mounted sheet's lifetime ends its capture too, whichever retirement (timer, action,
+  // navigation, tab removal or a replacing request) sees the deadline first: the card is not
+  // offered again. A sheet that never mounted leaves the capture to its own 10-minute lifetime.
+  if (expired || (sheet.mounted && Date.now() >= sheet.deadlineMs)) {
     void withPaymentCardStore((records) => {
       if (records[sheet.tabId]?.id === sheet.pendingId) return removePendingPaymentCard(records, sheet.tabId);
     }).catch(() => {});
@@ -3697,6 +3698,7 @@ async function mountPaymentCardSaveSheet(sheet, pendingId) {
     mounted = await withPaymentCardStore((records) =>
       records[tabId]?.id === pendingId && paymentCardSheets.get(tabId) === sheet);
     if (!mounted) return CARD_SAVE_UNAVAILABLE;
+    sheet.mounted = true;
     sheet.timer = setTimeout(() => expireCardSaveSheet(sheet), Math.max(0, deadlineMs - Date.now()));
     return { type: "cardSaveMounted" };
   } finally {
