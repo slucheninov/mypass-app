@@ -47,6 +47,11 @@ assert.ok(
 );
 const backgroundSource = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
 assert.ok(
+  loaderCode.includes("importScripts('shared/payment-card.js')")
+    && loaderCode.indexOf("importScripts('shared/payment-card.js')") < loaderCode.indexOf("importScripts('background.js')"),
+  'payment-card.js must load before background.js'
+);
+assert.ok(
   !backgroundSource.includes('importScripts('),
   'background.js must not call importScripts itself: Chrome rejects that call once other startup code has run, and the message listener never registers'
 );
@@ -77,6 +82,8 @@ assert.deepStrictEqual(
     'shared/autofill-settings.js',
     'shared/address-form.js',
     'shared/registration-form.js',
+    'shared/payment-card.js',
+    'shared/card-form.js',
     'shared/totp-detection.js',
     'shared/placement.js',
     'shared/social-sign-in.js',

@@ -70,6 +70,8 @@
         "shared/autofill-settings.js",
         "shared/address-form.js",
         "shared/registration-form.js",
+        "shared/payment-card.js",
+        "shared/card-form.js",
         "shared/totp-detection.js",
         "shared/placement.js",
         "shared/social-sign-in.js",

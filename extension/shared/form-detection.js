@@ -760,6 +760,7 @@ var mypassFormDetection = {
   findAutofillOfferFields,
   addressFieldHint,
   labelTexts,
+  controlHints,
   identityFieldHint,
   isSensitiveFieldHint,
   isSensitivePasswordHint,

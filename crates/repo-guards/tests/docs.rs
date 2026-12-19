@@ -186,9 +186,11 @@ fn cyrillic_allowed(rel: &str) -> bool {
             rel,
             // The extension keeps localized keyword lists (and the tests that pin them) as copied.
             "extension/shared/form-detection.js"
+                | "extension/shared/card-form.js"
                 | "extension/shared/page-identifier.js"
                 | "extension/shared/social-sign-in.js"
                 | "extension/tests/formDetection.test.js"
+                | "extension/tests/cardForm.test.js"
                 | "extension/tests/inlineIcon.test.js"
                 | "extension/tests/pageIdentifier.test.js"
                 | "extension/tests/socialSignIn.test.js"
@@ -214,9 +216,11 @@ fn cyrillic_allowlist_covers_only_the_translation_files() {
     ));
     for f in [
         "extension/shared/form-detection.js",
+        "extension/shared/card-form.js",
         "extension/shared/page-identifier.js",
         "extension/shared/social-sign-in.js",
         "extension/tests/formDetection.test.js",
+        "extension/tests/cardForm.test.js",
         "extension/tests/inlineIcon.test.js",
         "extension/tests/pageIdentifier.test.js",
         "extension/tests/socialSignIn.test.js",
