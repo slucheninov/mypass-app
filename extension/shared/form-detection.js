@@ -185,7 +185,7 @@ function scoreOtpLikeness(input, { includeUnwritable = false } = {}) {
   return score;
 }
 
-function findOtpField(root) {
+function findOtpField(root, cardNodes) {
   const scope = root || document;
   const candidates = Array.from(scope.querySelectorAll('input, textarea'));
   let best = null;
@@ -194,6 +194,8 @@ function findOtpField(root) {
     if (candidate.offsetParent === null) continue;
     const score = scoreOtpLikeness(candidate);
     if (score > bestScore) {
+      cardNodes ??= checkoutCardNodes(scope);
+      if (cardNodes.has(candidate)) continue;
       bestScore = score;
       best = candidate;
     }
@@ -251,12 +253,7 @@ function isNewPasswordCandidate(input, allPasswordInputs) {
   return false;
 }
 
-// The controls of every checkout card group in the document of `root` (card-form.js
-// `cardFieldNodes`): a card number, holder, expiry or CVC is never a login or registration field,
-// even in a form that also signs the user up or in. Groups are found document-wide whatever part
-// of the page a caller scans, so a field is a card field or not wherever it is looked at.
-// card-form.js loads after this file and builds on it, so it is looked up when a page is scanned,
-// not when this file loads; a context without it has no checkout groups.
+// card-form.js loads after this file and builds on it. Look it up when classifying a page.
 function cardFormModule() {
   if (typeof require === 'function') return require('./card-form.js');
   return typeof mypassCardForm !== 'undefined' ? mypassCardForm : null;
@@ -290,18 +287,20 @@ function nodeContains(node, other) {
 function checkoutCardNodes(root) {
   const cardForm = cardFormModule();
   const doc = (root && root.ownerDocument) || root || document;
-  return cardForm ? cardForm.cardFieldNodes(doc) : new Set();
+  return cardForm ? cardForm.inspect(doc).cardNodes : new Set();
 }
 
-// Whether `node` is a card field right now: it names itself one whatever its state (card-form.js
-// `hasCardRole`, e.g. a disabled or password-masked CVC), or it is a field of a live checkout
-// group of its document. Every login, code and address write checks its control with this right
-// before writing, because a page can turn a field into a checkout field while a menu is open or
-// a fill reply is on its way. `doc` is the document being filled (default: the node's own).
+// Fresh role lookup for writes. For a native form, its associated controls provide the same
+// checkout context without scanning the rest of the document.
 function isLiveCardField(node, doc) {
   const cardForm = cardFormModule();
   if (!cardForm || !node) return false;
-  return cardForm.hasCardRole(node) || checkoutCardNodes(doc || node).has(node);
+  if (node.form) {
+    const controls = formControlList(node.form);
+    if (!controls.includes(node)) controls.push(node);
+    return cardForm.formCardFieldNodes(controls).has(node);
+  }
+  return cardForm.inspect(node.getRootNode?.() || doc || node.ownerDocument).cardNodes.has(node);
 }
 
 // Returns every field the inline icon may attach to. Deliberately looser than the old
@@ -313,22 +312,20 @@ function findFillableFields(root, options) {
   const scope = root || document;
   const fields = [];
 
-  const cardRole = (input) => { const cardForm = cardFormModule(); return !!cardForm && cardForm.hasCardRole(input); };
+  const cardNodes = options?.cardNodes || checkoutCardNodes(scope);
   // A password-masked CVC is a card field, not a password.
   const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
-    .filter(isFieldVisible).filter((input) => !cardRole(input));
+    .filter(isFieldVisible).filter((input) => !cardNodes.has(input));
   for (const password of passwords) {
     fields.push({ input: password, kind: 'password', isNewPassword: isNewPasswordCandidate(password, passwords) });
   }
 
   const formScope = (passwords[0] && passwords[0].closest && passwords[0].closest('form')) || scope;
-  let cardNodes = (options && options.cardNodes) || null;
-  const isCardField = (input) => cardRole(input) || (cardNodes = cardNodes || checkoutCardNodes(scope)).has(input);
   const usernameCandidates = Array.from(
     formScope.querySelectorAll(
       'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
     )
-  ).filter(isFieldVisible).filter((input) => !isAddressContactField(input, formScope) && !isCardField(input));
+  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isAddressContactField(input, formScope));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
   // password field IS present, its presence is itself strong evidence that the nearby text
@@ -343,8 +340,8 @@ function findFillableFields(root, options) {
   // An OTP input is type=text or type=tel, so it also satisfies the username selector
   // above and can win findBestUsernameInput on a 2FA-only page. Classify it as otp and
   // drop the duplicate rather than letting one element carry two icons.
-  const otp = findOtpField(scope);
-  if (otp && !isCardField(otp)) {
+  const otp = findOtpField(scope, cardNodes);
+  if (otp) {
     const duplicate = fields.findIndex((field) => field.input === otp);
     if (duplicate >= 0) fields.splice(duplicate, 1);
     fields.push({ input: otp, kind: 'otp' });
@@ -406,10 +403,8 @@ function findAutofillOfferFields(doc) {
   // further document query.
   const cardForm = cardFormModule();
   const cardNodes = cardForm ? cardForm.formCardFieldNodes(formControlList(form)) : new Set();
-  if (cardForm && cardForm.hasCardRole(passwordInput)) return null;
-  const fields = associated.filter((node) => node !== passwordInput && !cardNodes.has(node)
-    && !(cardForm && cardForm.hasCardRole(node))
-    && !offerAutocompleteTokens(node).some((token) => token.startsWith('cc-')));
+  if (cardNodes.has(passwordInput)) return null;
+  const fields = associated.filter((node) => node !== passwordInput && !cardNodes.has(node));
   const ambiguousCodes = new Set();
   const otps = fields.filter((node) => {
     if (hasOfferAutocomplete(node, 'one-time-code')) return true;
@@ -701,13 +696,14 @@ const REGISTRATION_ACTION_TEXT = WORD([
   'зарегистрироваться', 'регистрация', 'создать (?:аккаунт|учетную запись|учётную запись)',
 ].join('|'));
 
-// The texts that describe a control: name, id, aria-label, placeholder, its labels (labelTexts).
-function controlHints(control) {
-  const labels = labelTexts(control);
-  return [
-    control.getAttribute('name'), control.getAttribute('id'), control.getAttribute('aria-label'),
-    control.getAttribute('placeholder'), ...labels,
-  ].map(normalizedHint).filter(Boolean);
+function controlLabelHints(control) {
+  return [control.getAttribute('aria-label'), control.getAttribute('placeholder'), ...labelTexts(control)]
+    .map(normalizedHint).filter(Boolean);
+}
+
+// Include identifiers for callers that also use name and id as hints.
+function controlHints(control, labels = controlLabelHints(control)) {
+  return [normalizedHint(control.getAttribute('name')), normalizedHint(control.getAttribute('id')), ...labels].filter(Boolean);
 }
 
 function isSensitiveFieldHint(control) {
@@ -832,7 +828,7 @@ var mypassFormDetection = {
   identityFieldHint,
   isSensitiveFieldHint,
   isSensitivePasswordHint,
-  checkoutCardNodes, formControlList, nodeContains, isLiveCardField,
+  checkoutCardNodes, formControlList, nodeContains, isLiveCardField, controlLabelHints,
   isCurrentPasswordHint,
   isConfirmPasswordHint,
   isControlShown,

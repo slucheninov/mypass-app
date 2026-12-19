@@ -10,15 +10,26 @@ var mypassCardForm = (() => {
     'cc-exp-month': 'expMonth', 'cc-exp-year': 'expYear', 'cc-csc': 'cvc',
   };
   const words = (alternatives) => new RegExp('(?:^| )(?:' + alternatives + ')(?: |$)');
-  const FIELD_HINTS = [
-    ['cvc', words('cvc2?|cvv2?|csc|cid|security code|card code|prüfnummer|kartenprüfnummer|sicherheitscode|код безпеки|код безопасности')],
-    ['holder', words('card ?holder|name on (?:the )?card|holder name|karteninhaber|name auf der karte|власник картки|ім я на картці|держатель карты|имя на карте')],
-    // Match bare part names as whole hints so "MM / YY" is a combined expiry.
-    ['expMonth', /^(?:month|monat|mm|місяць|месяц)$|(?:^| )exp(?:iry|iration)? month(?: |$)/],
-    ['expYear', /^(?:year|jahr|yy|yyyy|рік|год)$|(?:^| )exp(?:iry|iration)? year(?: |$)/],
-    ['expiry', words('exp(?:iry|iration)?(?: date)?|valid thru|mm yy(?:yy)?|mmyy|gültig bis|ablaufdatum|термін дії|строк дії|срок действия')],
+  // Strong hints identify a card role without needing a checkout nearby.
+  const CARD_HINTS = [
+    ['cvc', words('card (?:security |verification )?code|card cvc|card cvv|kartenprüfnummer|prüfnummer')],
+    ['holder', words('card ?holder|name on (?:the )?card|karteninhaber|name auf der karte|власник картки|ім я на картці|держатель карты|имя на карте')],
+    ['expMonth', words('(?:card )?exp(?:iry|iration)? month')],
+    ['expYear', words('(?:card )?exp(?:iry|iration)? year')],
+    ['expiry', words('card exp(?:iry|iration)?(?: date)?|exp date|expiry|expiration|valid thru|gültig bis|ablaufdatum|термін дії|строк дії|срок действия')],
     // "Credit card type" or "Credit card brand" names the card's kind, not its number.
-    ['number', words('card ?number|cc ?num(?:ber)?|credit ?card(?: number)?(?! (?:type|brand)(?: |$))|kartennummer|номер картки|номер карты')],
+    ['number', words('card ?numbers?|cc ?num(?:ber)?|(?:credit|debit) ?card(?: number)?(?! (?:type|brand)(?: |$))|kartennummer|номер картки|номер карты')],
+  ];
+  const CVC_ABBREVIATION = /^(?:cvc2?|cvv2?|csc)$/;
+  const CVC_HINT = /(?:^| )(?:cvc2?|cvv2?|csc|security code|sicherheitscode|код безпеки|код безопасности)(?: |$)|^cid$/;
+  const QUALIFIED_CVC_HINT = words('(?:payment|billing) (?:cvc2?|cvv2?|csc|cid)');
+  const CHECKOUT_HINTS = [
+    ['cvc', CVC_HINT],
+    ['holder', words('holder name')],
+    // Whole hints so "MM / YY" is a combined expiry.
+    ['expMonth', /^(?:month|monat|mm|місяць|месяц)$/],
+    ['expYear', /^(?:year|jahr|yy|yyyy|рік|год)$/],
+    ['expiry', /^(?:exp|mm yy(?:yy)?|mmyy)$/],
   ];
   const PAY_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
   const PAY_TEXT = words('pay|place (?:an? )?order|buy|checkout|check out|bezahlen|zahlungspflichtig bestellen|jetzt kaufen|сплатити|оплатити|оформити замовлення|оплатить|оформить заказ');
@@ -27,74 +38,75 @@ var mypassCardForm = (() => {
   const WALLET_TEXT = words('paypal');
   const BACK_TEXT = /^(?:go )?(?:back|return|zurück|назад|повернутися|вернуться)(?: |$)/;
 
-  function fieldKind(control) {
-    if (!control || !['INPUT', 'SELECT'].includes(control.tagName)) return null;
-    if (control.readOnly || control.multiple || formDetection.isEffectivelyDisabled(control)
-      || !formDetection.isControlShown(control)) return null;
-    if (control.tagName === 'INPUT' && !INPUT_TYPES.has(control.type)) return null;
-
-    let kind = null;
-    const tokens = autocompleteTokens(control);
-    const token = tokens.find((part) => part.startsWith('cc-'));
-    if (token) {
-      kind = AUTOCOMPLETE_KINDS[token] || null;
-    } else if (tokens.some((part) => part !== 'one-time-code' && NON_CARD_TOKENS.has(part))) {
-      // The page says this is a username, email, password, phone, birthday or address field.
-      // A one-time-code token alone does not: a page that marks its CVC so stays a checkout.
-      return null;
-    } else {
-      const hints = formDetection.controlHints(control);
-      const entry = FIELD_HINTS.find(([, pattern]) => hints.some((hint) => pattern.test(hint)));
-      if (entry) kind = entry[0];
-    }
-    if (control.tagName === 'SELECT' && kind !== 'expMonth' && kind !== 'expYear') return null;
-    if (control.type === 'month' && kind !== 'expiry') return null;
-    return kind;
-  }
-
-  // An autocomplete token that says what a field is, and that it is not a card field: a page that
-  // marks a field username, email, a password, a one-time code, a phone number, a birthday or an
-  // address part is believed over any name, id or label that looks like a card's.
   const NON_CARD_TOKENS = new Set(['username', 'email', 'current-password', 'new-password', 'one-time-code',
     'tel', 'tel-national', 'tel-local', 'bday', 'bday-day', 'bday-month', 'bday-year', 'postal-code',
     'street-address', 'address-line1', 'address-line2', 'address-line3']);
-  // Labels that name a card field on their own, in any form, with no checkout around them. Short
-  // codes ("cvc", "cid", "exp") and bare part names ("Month", "MM") are not among them: other forms
-  // use them too (a "customer_cid", a "login_exp"), so they count only with card context.
-  const CLEAR_CARD_HINT = words('card ?numbers?|cc ?num(?:ber)?|credit ?card|debit ?card|card ?holder(?: name)?'
-    + '|name on (?:the )?card|card (?:security |verification )?code|card cvc|card cvv|card ?exp(?:iry|iration)?(?: date)?'
-    + '|exp(?:iry|iration) date|expiry|expiration|valid thru'
-    + '|kartennummer|karteninhaber|name auf der karte|kartenprüfnummer|prüfnummer|gültig bis|ablaufdatum'
-    + '|номер картки|власник картки|ім я на картці|термін дії|строк дії|номер карты|держатель карты|имя на карте|срок действия');
-  const SHORT_CARD_HINT = /^(?:cvc2?|cvv2?|csc|cid|exp)$/;
 
   function autocompleteTokens(control) {
     return (control.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
   }
 
-  // Whether a control says it is a card field by itself: a cc-* token, or a clear card label and
-  // no explicit non-card token.
-  function namesCardRole(control) {
-    const tokens = autocompleteTokens(control);
-    if (tokens.some((token) => token.startsWith('cc-'))) return true;
-    if (tokens.some((token) => NON_CARD_TOKENS.has(token))) return false;
-    return formDetection.controlHints(control).some((hint) => CLEAR_CARD_HINT.test(hint));
+  function hintedKind(hints, patterns) {
+    return patterns.find(([, pattern]) => hints.some((hint) => pattern.test(hint)))?.[0] || null;
   }
 
-  // Whether a control is a card field whatever its state: unlike fieldKind, a hidden, disabled,
-  // read-only, password-typed or otherwise unfillable control counts too. Used before a login,
-  // address or code is read from or written into a control, so a card field never takes one.
-  // A short code hint ("cvc" as a whole name) counts only with card context: another control
-  // of the same form names itself a card field.
-  function hasCardRole(control) {
-    if (!control || typeof control.getAttribute !== 'function') return false;
-    if (namesCardRole(control)) return true;
-    const tokens = autocompleteTokens(control);
-    if (tokens.some((token) => NON_CARD_TOKENS.has(token))) return false;
-    if (!formDetection.controlHints(control).some((hint) => SHORT_CARD_HINT.test(hint))) return false;
-    const form = control.form;
-    return !!form && formDetection.formControlList(form)
-      .some((peer) => peer !== control && typeof peer.getAttribute === 'function' && namesCardRole(peer));
+  // Classify the role independently of writability. Explicit cc-* wins, then a clear label.
+  // An unrelated autocomplete token beats identifier guesses. Short codes and bare Month/Year
+  // are ambiguous and can only be resolved with independent card-number evidence.
+  function cardEvidence(node) {
+    if (!node || !['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return null;
+    const tokens = autocompleteTokens(node);
+    const cc = tokens.find((token) => token.startsWith('cc-'));
+    if (cc) return { node, kind: AUTOCOMPLETE_KINDS[cc] || 'card' };
+
+    const labels = formDetection.controlLabelHints(node);
+    const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_ABBREVIATION.test(label)) ? 'cvc' : null);
+    if (labelKind) return { node, kind: labelKind };
+    const hints = formDetection.controlHints(node, labels);
+    if (!tokens.some((token) => NON_CARD_TOKENS.has(token))) {
+      const kind = hintedKind(hints, CARD_HINTS);
+      const nearbyKind = hintedKind(hints, CHECKOUT_HINTS);
+      return kind || nearbyKind ? { node, kind, nearbyKind } : null;
+    }
+    // A security-code label or a qualified payment code name needs the checkout number to
+    // resolve conflicting metadata. A bare name like "cvv" still yields to "username".
+    const codeHints = tokens.includes('one-time-code') ? hints : labels;
+    if (codeHints.some((hint) => CVC_HINT.test(hint)) || hints.some((hint) => QUALIFIED_CVC_HINT.test(hint))) {
+      return { node, nearbyKind: 'cvc' };
+    }
+    return null;
+  }
+
+  function fieldKind(node, kind = cardEvidence(node)?.kind) {
+    if (!kind || kind === 'card' || !['INPUT', 'SELECT'].includes(node.tagName)) return null;
+    if (node.tagName === 'SELECT' && kind !== 'expMonth' && kind !== 'expYear') return null;
+    if (node.tagName === 'INPUT' && (!INPUT_TYPES.has(node.type) || (node.type === 'month' && kind !== 'expiry'))) return null;
+    return node.readOnly || node.multiple || formDetection.isEffectivelyDisabled(node)
+      || !formDetection.isControlShown(node) ? null : kind;
+  }
+
+  // A conflicting label still protects the field from login and identity writes. Keep the
+  // stricter checkout write policy for unrelated autocomplete, except CVC marked one-time-code.
+  function acceptsCardWrite(node, kind) {
+    const tokens = autocompleteTokens(node);
+    return tokens.some((token) => token.startsWith('cc-'))
+      || !tokens.some((token) => NON_CARD_TOKENS.has(token) && !(kind === 'cvc' && token === 'one-time-code'));
+  }
+
+  function checkoutFields(evidence, cardNodes, isVisible) {
+    const numbers = evidence.filter(({ kind }) => kind === 'number');
+    const hasVisibleNumber = numbers.some(({ node, kind }) => fieldKind(node, kind) && (!isVisible || isVisible(node)));
+    const fields = [];
+    for (const { node, kind, nearbyKind } of evidence) {
+      // A masked code is still sensitive beside a disabled number. Bare date parts need a
+      // visible checkout anchor so they stay available to ordinary sign-up forms.
+      const numberSupportsHint = hasVisibleNumber || (numbers.length > 0 && ['cvc', 'expiry'].includes(nearbyKind));
+      const role = kind || (numberSupportsHint ? nearbyKind : null);
+      if (!role) continue;
+      cardNodes.add(node);
+      if (fieldKind(node, role) && (!isVisible || isVisible(node))) fields.push({ node, kind: role });
+    }
+    return fields;
   }
 
   function groupFields(fields) {
@@ -115,27 +127,29 @@ var mypassCardForm = (() => {
     return node && !['FORM', 'BODY', 'HTML'].includes(node.tagName);
   }
 
-  function find(doc, { isVisible } = {}) {
+  function inspect(doc, { isVisible } = {}) {
+    const cardNodes = new Set();
     const forms = new Map();
     const loose = new Map();
     const looseNumbers = [];
-    for (const node of doc.querySelectorAll('input, select')) {
-      const kind = fieldKind(node);
-      if (!kind || (isVisible && !isVisible(node))) continue;
-      const field = { node, kind };
+    for (const node of doc?.querySelectorAll?.('input, select, textarea') || []) {
+      const field = cardEvidence(node);
+      if (!field) continue;
+      if (field.kind) cardNodes.add(node);
       if (node.form) {
         addField(forms, node.form, field);
       } else {
-        for (let parent = node.parentElement; isLooseContainer(parent); parent = parent.parentElement) {
+        for (let parent = node.parentElement, level = 0; isLooseContainer(parent) && level < PROXIMITY_LEVELS;
+          parent = parent.parentElement, level += 1) {
           addField(loose, parent, field);
         }
-        if (kind === 'number') looseNumbers.push(node);
+        if (field.kind === 'number' && fieldKind(node, field.kind) && (!isVisible || isVisible(node))) looseNumbers.push(node);
       }
     }
 
     const groups = [];
     for (const [form, fields] of forms) {
-      const accepted = groupFields(fields);
+      const accepted = groupFields(checkoutFields(fields, cardNodes, isVisible));
       if (accepted) groups.push({ container: form, formElement: form, fields: accepted });
     }
     for (const node of looseNumbers) {
@@ -145,12 +159,12 @@ var mypassCardForm = (() => {
       for (let parent = node.parentElement; isLooseContainer(parent) && ancestors.length < PROXIMITY_LEVELS;
         parent = parent.parentElement) {
         const nearby = loose.get(parent);
-        if (nearby.filter(({ kind }) => kind === 'number').length > 1) {
+        if (nearby.filter(({ node, kind }) => kind === 'number' && fieldKind(node, kind) && (!isVisible || isVisible(node))).length > 1) {
           // A run of separately wrapped number boxes can be a split card field.
           if (fields?.length === 1) fields = null;
           break;
         }
-        fields = nearby;
+        fields = checkoutFields(nearby, cardNodes, isVisible);
         ancestors.push(parent);
       }
       const accepted = fields && groupFields(fields);
@@ -159,7 +173,11 @@ var mypassCardForm = (() => {
         groups.push({ container, formElement: null, fields: accepted });
       }
     }
-    return groups;
+    return { groups, cardNodes };
+  }
+
+  function find(doc, options) {
+    return inspect(doc, options).groups;
   }
 
   function groupFor(doc, node) {
@@ -168,10 +186,15 @@ var mypassCardForm = (() => {
     return find(doc).find((group) => group.formElement ? group.formElement === form : formDetection.nodeContains(group.container, node)) || null;
   }
 
+  function numberTarget(group) {
+    const number = group?.fields.find(({ kind }) => kind === 'number')?.node;
+    return number && acceptsCardWrite(number, 'number') ? number : null;
+  }
+
   // Store node references and kinds at the user's selection so later DOM changes can be checked.
   function selectionFor(doc, input) {
     const group = groupFor(doc, input);
-    if (!group || !group.fields.some(({ node, kind }) => node === input && kind === 'number')) return null;
+    if (!input || numberTarget(group) !== input) return null;
     return { anchor: input, formElement: group.formElement, container: group.container, controls: group.fields };
   }
 
@@ -270,8 +293,8 @@ var mypassCardForm = (() => {
       // Each write can fire page handlers, so re-check the anchor and each target before writing.
       const current = groupFor(doc, selection.anchor);
       if (!current || current.formElement !== selection.formElement || current.container !== selection.container
-        || !current.fields.some((field) => field.node === selection.anchor && field.kind === 'number')) break;
-      if (!current.fields.some((field) => field.node === node && field.kind === kind)) continue;
+        || numberTarget(current) !== selection.anchor) break;
+      if (!current.fields.some((field) => field.node === node && field.kind === kind) || !acceptsCardWrite(node, kind)) continue;
       const value = Object.hasOwn(values, kind) ? values[kind] : expiryValueFor(node, kind, card);
       if (typeof value !== 'string' || !value || value.length > maxLength(node) || value === node.value) continue;
       setValue(node, value);
@@ -320,30 +343,15 @@ var mypassCardForm = (() => {
       && hints.some((hint) => PAY_TEXT.test(hint));
   }
 
-  // Every control of every checkout group under `root`: the fields the login and registration
-  // classifiers must leave alone.
-  function cardFieldNodes(root) {
-    const nodes = new Set();
-    for (const group of find(root)) {
-      for (const { node } of group.fields) nodes.add(node);
-    }
-    return nodes;
-  }
-
-  // The same for the controls of one native form that a caller has already collected (the
-  // autofill offer scan, which must not query the document again): the form's checkout group as
-  // `find` would accept it, from these controls only.
+  // The offer already has the browser-associated controls and needs no document-wide scan.
   function formCardFieldNodes(controls) {
-    const fields = [];
-    for (const node of controls) {
-      const kind = fieldKind(node);
-      if (kind) fields.push({ node, kind });
-    }
-    return new Set((groupFields(fields) || []).map(({ node }) => node));
+    const cardNodes = new Set();
+    checkoutFields(controls.map(cardEvidence).filter(Boolean), cardNodes);
+    return cardNodes;
   }
 
-  return { fieldKind, hasCardRole, find, groupFor, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
-    cardFieldNodes, formCardFieldNodes };
+  return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
+    formCardFieldNodes };
 })();
 
 if (typeof module !== 'undefined') {

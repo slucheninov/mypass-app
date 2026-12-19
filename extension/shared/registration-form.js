@@ -457,9 +457,12 @@ var mypassRegistrationForm = (() => {
   // `options` takes `isVisible` and `wasPassword` as in `find`. Node references only.
   function newPasswordTargets(doc, input, options) {
     if (!input) return [];
+    const cardNodes = formDetection.checkoutCardNodes(doc);
+    if (cardNodes.has(input)) return [];
     const isVisible = (options && options.isVisible) || formDetection.isControlShown;
     const entries = [];
     for (const node of doc.querySelectorAll('input')) {
+      if (cardNodes.has(node)) continue;
       if (node === input || usablePassword(node, isVisible, options)) entries.push({ node, role: 'password' });
     }
     if (!entries.some((entry) => entry.node === input)) return [input];

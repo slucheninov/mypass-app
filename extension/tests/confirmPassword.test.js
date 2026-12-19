@@ -133,6 +133,18 @@ test('a confirm field moved into another form after the first write is left alon
   assert.equal(confirm.value, '');
 });
 
+test('a generated password skips a confirmation field relabelled as a card field', () => {
+  const doc = parseHtml(SIGN_UP);
+  const input = doc.getElementById('password');
+  const confirm = doc.getElementById('password-confirm');
+  const filled = fillGeneratedPassword(doc, input, 'Gen-3rated!', (node, value) => {
+    node.value = value;
+    if (node === input) confirm.setAttribute('aria-label', 'Name auf der Karte');
+  });
+  assert.deepEqual(filled.map((node) => node.id), ['password']);
+  assert.equal(confirm.value, '');
+});
+
 test('off-screen and pixel-sized password fields are never chosen as confirm fields', () => {
   for (const rect of ['-9999,0,100,30', '0,-9999,100,30', '0,0,1,1']) {
     const doc = parseHtml(SIGN_UP);

@@ -152,12 +152,11 @@
     // findLoginForm requires a password field, so a phone-only or email-only first
     // step (no password yet) used to resolve to nothing and the popup wrote nowhere.
     // The username field findFillableFields already recognized is the fill target.
-    const loginForm = findLoginForm(scope);
-    const usernameField = findFillableFields(scope).find((field) => field.kind === 'username');
+    const fields = findFillableFields(scope);
     return {
-      usernameInput: (loginForm && loginForm.usernameInput) || (usernameField ? usernameField.input : null),
-      passwordInput: loginForm ? loginForm.passwordInput : null,
-      otpInput: findOtpField(scope),
+      usernameInput: fields.find(({ kind }) => kind === 'username')?.input || null,
+      passwordInput: fields.find(({ kind }) => kind === 'password')?.input || null,
+      otpInput: fields.find(({ kind }) => kind === 'otp')?.input || null,
     };
   }
 
@@ -379,15 +378,11 @@
   // The login a user's submit hands to the save prompt, read from the controls found when the page
   // loaded but checked again at the submit: a page can turn those controls into checkout fields
   // later (a "Month" box becomes the card's expiry once a card number mounts, an input is reused
-  // as the card number or CVC). A control that left the document or the form, that is a card
-  // field of the live checkout set `cardNodes` (form-detection.js `checkoutCardNodes`), or that
-  // names itself a card field even where it could not be filled (card-form.js `hasCardRole`: a
-  // disabled, hidden or password-typed CVC is still a CVC) gives nothing: no username, and no
-  // login at all for the password.
+  // as the card number or CVC). Check form ownership and the live card role before reading
+  // either value, including card controls that cannot be filled.
   function submittedLoginValues(loginForm, cardNodes) {
     const { form, passwordInput, usernameInput } = loginForm;
-    const current = (input) => !!input && input.isConnected && input.form === form && !cardNodes.has(input)
-      && !shared.cardForm.hasCardRole(input);
+    const current = (input) => !!input && input.isConnected && input.form === form && !cardNodes.has(input);
     if (!current(passwordInput)) return null;
     return { username: current(usernameInput) ? usernameInput.value : '', password: passwordInput.value };
   }
@@ -397,20 +392,7 @@
   // Checked by each sweep, and again when an icon is activated and when its menu reply arrives,
   // because a page can change a field's role through its attributes alone, which schedules no sweep.
   function iconKindFits(kind, input, cardInputs, cardNodes) {
-    return kind === 'card' ? cardInputs.has(input)
-      : !cardNodes.has(input) && !shared.cardForm.hasCardRole(input);
-  }
-
-  // The login, password and code targets of a fill, minus any control that is a card field right
-  // now (form-detection.js `isLiveCardField`). Taken right before the writes, so a field that
-  // became a checkout field while the menu was open or the fill reply was on its way gets nothing.
-  function withoutCardFields(targets) {
-    const keep = (input) => (input && !shared.formDetection.isLiveCardField(input) ? input : null);
-    return {
-      usernameInput: keep(targets.usernameInput),
-      passwordInput: keep(targets.passwordInput),
-      otpInput: keep(targets.otpInput),
-    };
+    return kind === 'card' ? cardInputs.has(input) : !cardNodes.has(input);
   }
 
   // The inline icons a sweep takes down before it attaches any: a card icon whose field is no
@@ -1216,7 +1198,7 @@
       && registration.newPasswordTargets(doc, input, opts).includes(node);
     const written = [];
     for (const node of targets) {
-      if (!stillTarget(node)) continue;
+      if (!stillTarget(node) || shared.formDetection.isLiveCardField(node, doc)) continue;
       setValue(node, password);
       written.push(node);
     }
@@ -2310,13 +2292,12 @@
     // The page's checkouts as they are now: every card field (`cardNodes`) and the number fields
     // that get the card icon (`cardInputs`, empty while cards are off).
     function liveCardSets() {
-      const cardNodes = new Set();
+      const { groups, cardNodes } = shared.cardForm.inspect(document);
       const cardInputs = new Set();
-      const cardsOn = cardFeatureOn();
-      for (const group of shared.cardForm.find(document)) {
-        for (const { node, kind } of group.fields) {
-          cardNodes.add(node);
-          if (cardsOn && kind === 'number') cardInputs.add(node);
+      if (cardFeatureOn()) {
+        for (const group of groups) {
+          const number = shared.cardForm.numberTarget(group);
+          if (number) cardInputs.add(number);
         }
       }
       return { cardNodes, cardInputs };
@@ -2904,8 +2885,11 @@
       }
       if (message.type === 'queryPageIdentifier') {
         if (!runsHere('pageIdentifierQuery')) return;
+        const cardNodes = shared.formDetection.checkoutCardNodes(document);
         const found = shared.pageIdentifier.readPageIdentifier(document, {
-          isFieldVisible, findOtpField, scoreUsernameLikeness
+          isFieldVisible: (input) => !cardNodes.has(input) && isFieldVisible(input),
+          findOtpField: (root) => findOtpField(root, cardNodes),
+          scoreUsernameLikeness,
         });
         sendResponse(found || { value: '', kind: '' });
         return;
@@ -2922,26 +2906,26 @@
         // See resolveApplyFillTargets for the priority order and for why a
         // `fillTarget: 'newPassword'` message must never fall back to the first password
         // field on the page.
-        // Each target is checked once more right before the writes: a field that became a
-        // checkout card field meanwhile gets no login, password or code (withoutCardFields).
-        const { usernameInput, passwordInput, otpInput } = withoutCardFields(
-          resolveApplyFillTargets(message, target, document));
+        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, document);
+        // Each write dispatches synchronous events that can change the next target's role.
+        const writable = (input) => input && input.isConnected && !shared.formDetection.isLiveCardField(input, document);
 
-        if (usernameInput && message.username) {
+        if (message.username && writable(usernameInput)) {
           setNativeValue(usernameInput, message.username);
         }
         let wrotePassword = false;
-        if (passwordInput && message.password) {
+        if (message.password && writable(passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
-            fillGeneratedPassword(document, passwordInput, message.password, setNativeValue);
-            showSaveHint(passwordInput);
+            const written = fillGeneratedPassword(document, passwordInput, message.password, setNativeValue);
+            wrotePassword = written.includes(passwordInput);
+            if (wrotePassword) showSaveHint(passwordInput);
           } else {
             setNativeValue(passwordInput, message.password);
+            wrotePassword = true;
           }
-          wrotePassword = true;
         }
-        if (message.totp && otpInput) {
+        if (message.totp && writable(otpInput)) {
           setNativeValue(otpInput, message.totp);
         }
         // Opt-in only. click() is not a trusted user click; some sites ignore it.
@@ -3234,7 +3218,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
-      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits, withoutCardFields,
+      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

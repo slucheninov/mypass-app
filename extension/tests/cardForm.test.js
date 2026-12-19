@@ -134,7 +134,7 @@ test('login and registration capture skip card fields in a mixed checkout and si
   // Without a card number there is no checkout: a bare Month and Year stay registration fields.
   const birthday = withLayout(parseHtml(`<form><label>Month<input type="text" id="month"></label>
     <label>Year<input type="text" id="year"></label>${account}</form>`));
-  assert.deepEqual(cardForm.cardFieldNodes(birthday).size, 0);
+  assert.equal(login.checkoutCardNodes(birthday).size, 0);
   assert.deepEqual(ids(registration.find(birthday)[0].fields.map(({ node }) => node)), ['month', 'year', 'email', 'first']);
 });
 
@@ -325,7 +325,7 @@ test('a card role counts for a read value whatever the control state, a bare par
     <input id="hidden" type="hidden" name="card_number"><input id="cvc" type="password" autocomplete="cc-csc">
     <label>Card security code<input id="code" readonly></label>
     <label>Month<input id="month"></label><input id="cid" name="cid"><input id="email" type="email" name="email"></form>`);
-  const role = (id) => cardForm.hasCardRole(doc.getElementById(id));
+  const role = (id) => login.isLiveCardField(doc.getElementById(id));
   assert.deepEqual(['disabled', 'hidden', 'cvc', 'code', 'month', 'cid', 'email'].map(role),
     [true, true, true, true, false, true, false]);
 });
@@ -337,7 +337,7 @@ test('short card codes in login names are not card roles; an explicit non-card t
     <input id="f" name="card_number" autocomplete="username"><input id="g" type="password" name="password"></form>
     <form><input id="number" autocomplete="cc-number"><input id="cvc" name="cvc"><input id="cid" name="cid">
     <input id="user" name="cvv" autocomplete="username"><label>Name on card<input id="holder"></label></form>`);
-  const role = (id) => cardForm.hasCardRole(doc.getElementById(id));
+  const role = (id) => login.isLiveCardField(doc.getElementById(id));
   // No card context and no clear card label: login names keep their values.
   assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(role), [false, false, false, false, false, false, false]);
   // cc-* and clear labels count alone; whole short codes count beside a card field; username wins.
@@ -362,6 +362,42 @@ test('a password-masked CVC is never a login password, for the icons or the offe
   assert.equal(login.findAutofillOfferFields(doc), null);
   assert.equal(login.isLiveCardField(doc.getElementById('cvc')), true);
   assert.equal(login.isLiveCardField(doc.getElementById('email')), false);
+});
+
+test('a labelled card number with conflicting autocomplete still protects its expiry and CVC', () => {
+  const doc = withLayout(checkout(`<label>Card number<input type="text" autocomplete="tel" id="number"></label>
+    <label>Month<select id="month"><option>08</option></select></label>
+    <label>Year<input type="text" id="year"></label>
+    <label>CVC<input type="text" id="cvc" autocomplete="one-time-code"></label>
+    <input type="password" id="password">`));
+  const offer = login.findAutofillOfferFields(doc);
+  assert.equal(offer.passwordInput.id, 'password');
+  assert.deepEqual([offer.usernameInput?.id, offer.otpInput?.id], [undefined, undefined]);
+  assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expMonth', 'expYear', 'cvc']);
+  assert.equal(selection(doc), null, 'the conflicting tel field is not a card fill destination');
+  for (const id of ['number', 'month', 'year', 'cvc']) assert.equal(login.isLiveCardField(doc.getElementById(id)), true, id);
+});
+
+test('a masked code with a qualified CVV name beside the number never enters login or registration', () => {
+  const { submittedLoginValues } = require('../content.js');
+  for (const [name, attrs] of [['payment_cvv', ''], ['billing_cvv', 'autocomplete="current-password"']]) {
+    const doc = withLayout(checkout(`${NUMBER}<label>Email<input type="email" id="user"></label>
+      <input type="password" id="code" name="${name}" ${attrs} value="123">
+      <button>Create account</button>`));
+    const passwordInput = doc.getElementById('code');
+    const retained = { form: passwordInput.form, usernameInput: doc.getElementById('user'), passwordInput };
+    assert.equal(submittedLoginValues(retained, login.checkoutCardNodes(doc)), null, name);
+    assert.equal(login.findLoginForm(doc), null, name);
+    assert.equal(login.findAutofillOfferFields(doc), null, name);
+    assert.equal(registration.find(doc).length, 0, name);
+  }
+});
+
+test('a bare Security code label stays an OTP outside checkout', () => {
+  const doc = withLayout(checkout(`<label>Security code<input id="code" autocomplete="one-time-code"></label>`));
+  const code = doc.getElementById('code');
+  assert.equal(login.isLiveCardField(code), false);
+  assert.equal(login.findOtpField(doc), code);
 });
 
 test('an address fill skips a control that turned into a card field during the fill', () => {

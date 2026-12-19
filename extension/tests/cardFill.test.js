@@ -264,7 +264,7 @@ test("a login submit drops a retained control that names itself a card field eve
   // but it is still a card field and never a saved username.
   user.setAttribute("autocomplete", "cc-number");
   user.setAttribute("disabled", "");
-  assert.equal(formDetection.checkoutCardNodes(doc).has(user), false);
+  assert.equal(formDetection.checkoutCardNodes(doc).has(user), true);
   assert.deepEqual(live(), { username: "", password: "123" });
   // The retained password becomes the CVC (still type=password): no login at all.
   password.setAttribute("autocomplete", "cc-csc");
@@ -279,10 +279,13 @@ test("an icon whose field changed role through attributes alone no longer fits i
     <label>Name<input type="text" id="name"></label><input type="password" id="password"></form>`);
   for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
   const sets = (cardsOn) => {
-    const cardNodes = new Set(), cardInputs = new Set();
-    for (const group of cardForm.find(doc)) for (const { node, kind } of group.fields) {
-      cardNodes.add(node);
-      if (cardsOn && kind === "number") cardInputs.add(node);
+    const { cardNodes, groups } = cardForm.inspect(doc);
+    const cardInputs = new Set();
+    if (cardsOn) {
+      for (const group of groups) {
+        const number = cardForm.numberTarget(group);
+        if (number) cardInputs.add(number);
+      }
     }
     return [cardInputs, cardNodes];
   };
@@ -302,26 +305,65 @@ test("an icon whose field changed role through attributes alone no longer fits i
 
 test("login, password and code writes skip a target that became a card field after the menu opened", () => {
   const { parseHtml } = require("./miniDom.js");
-  const { withoutCardFields, iconKindFits } = require("../content.js");
+  const { isLiveCardField, checkoutCardNodes } = require("../shared/form-detection.js");
+  const { iconKindFits } = require("../content.js");
   const doc = parseHtml(`<form><label>Card number<input type="text" id="number" disabled></label>
     <label>Month<input type="text" id="month"></label><label>Year<input type="text" id="year"></label>
     <label>Login<input type="text" id="user"></label><input type="password" id="password">
     <label>Code<input type="text" id="otp" autocomplete="one-time-code"></label></form>`);
   for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
   const el = (id) => doc.getElementById(id);
-  const targets = { usernameInput: el("month"), passwordInput: el("password"), otpInput: el("otp") };
+  const targets = [el("month"), el("password"), el("otp")];
+  const cardTargets = () => targets.filter((input) => isLiveCardField(input));
   // The menu was opened (or the fill asked for) while nothing here was a card field.
-  assert.deepEqual(withoutCardFields(targets), targets);
+  assert.deepEqual(cardTargets(), []);
   // Then the card number mounts: Month is the card's expiry now and takes no username.
   el("number").removeAttribute("disabled");
-  assert.deepEqual(withoutCardFields(targets), { usernameInput: null, passwordInput: el("password"), otpInput: el("otp") });
+  assert.deepEqual(cardTargets(), [el("month")]);
   // A password field the page turns into a masked CVC, and a code field turned into the CVC.
   el("password").setAttribute("autocomplete", "cc-csc");
   el("otp").setAttribute("autocomplete", "cc-csc");
-  assert.deepEqual(withoutCardFields(targets), { usernameInput: null, passwordInput: null, otpInput: null });
-  // Other targets are untouched, and missing targets stay missing.
-  assert.deepEqual(withoutCardFields({ usernameInput: el("user"), passwordInput: null, otpInput: null }),
-    { usernameInput: el("user"), passwordInput: null, otpInput: null });
+  assert.deepEqual(cardTargets(), targets);
+  assert.equal(isLiveCardField(el("user")), false);
   // A login icon on the now-masked CVC no longer fits, even though it is no checkout fill target.
-  assert.equal(iconKindFits("password", el("password"), new Set(), new Set()), false);
+  assert.equal(iconKindFits("password", el("password"), new Set(), checkoutCardNodes(doc)), false);
+});
+
+test("a popup fill rechecks the password and OTP after writing the username", () => {
+  const { readFileSync } = require("node:fs");
+  const { createContext, runInContext } = require("node:vm");
+  const { parseHtml } = require("./miniDom.js");
+  const document = parseHtml(`<form><input type="email" autocomplete="username" id="user">
+    <input type="password" id="password"><input autocomplete="one-time-code" id="otp"></form>`);
+  const user = document.getElementById("user");
+  const password = document.getElementById("password");
+  const otp = document.getElementById("otp");
+  for (const input of [user, password, otp]) input.offsetParent = input.parentElement;
+  user.addEventListener("input", () => {
+    password.setAttribute("autocomplete", "cc-csc");
+    otp.setAttribute("autocomplete", "cc-exp");
+  });
+
+  const url = "https://example.test/checkout";
+  let onMessage;
+  const context = createContext({
+    document,
+    window: { addEventListener() {}, requestAnimationFrame() {} },
+    location: new URL(url),
+    URL,
+    MutationObserver: class { observe() {} },
+    chrome: {
+      runtime: { id: "test", sendMessage() {}, onMessage: { addListener: (fn) => { onMessage = fn; } } },
+      storage: { local: { get() {} } },
+    },
+  });
+  const scripts = require("../manifest.json").content_scripts.find(({ js }) => js.includes("content.js")).js;
+  for (const script of scripts) {
+    const path = require.resolve("../" + script);
+    runInContext(readFileSync(path, "utf8"), context, { filename: path });
+  }
+  onMessage({ type: "applyFill", url, username: "test-user", password: "test-password", totp: "123456" }, { id: "test" });
+
+  assert.equal(user.value, "test-user");
+  assert.deepEqual([password.value, otp.value], ["", ""]);
 });
