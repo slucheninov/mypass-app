@@ -3670,6 +3670,7 @@ async function requestCardSave(message, sender) {
       number: pending.number, holder: pending.holder, expiry: pending.expiry,
       brand: response.brand ?? null, last4: paymentCard.lastFour(pending.number),
       vaultBinding: response.vaultBinding, deadlineMs: Date.now() + paymentCard.SHEET_LIFETIME_MS,
+      captureDeadlineMs: pending.capturedAt + paymentCard.PENDING_TTL_MS,
       timer: null, claimed: false,
     };
     paymentCardSheets.set(tabId, next);
@@ -3680,7 +3681,11 @@ async function requestCardSave(message, sender) {
 
 async function mountPaymentCardSaveSheet(sheet, pendingId) {
   if (paymentCardSheets.get(sheet.tabId) !== sheet) return CARD_SAVE_UNAVAILABLE;
-  const { tabId, cardId, pageUrl, origin, brand, last4, expiry, deadlineMs } = sheet;
+  const { tabId, cardId, pageUrl, origin, brand, last4, expiry, deadlineMs, captureDeadlineMs } = sheet;
+  if (Date.now() >= captureDeadlineMs) {
+    retireCardSaveSheet(sheet, undefined, false);
+    return CARD_SAVE_UNAVAILABLE;
+  }
   const ackBy = Date.now() + PASSKEY_SHEET_ACK_MS;
   let ackTimer;
   let mounted = false;
@@ -3690,7 +3695,7 @@ async function mountPaymentCardSaveSheet(sheet, pendingId) {
   });
   try {
     const ack = await Promise.race([cancellation, sendSaveCardMessage(sheet, {
-      type: "cardSaveShow", cardId, pageUrl, origin, brand, last4, expiry, deadlineMs,
+      type: "cardSaveShow", cardId, pageUrl, origin, brand, last4, expiry, deadlineMs, captureDeadlineMs,
     })]);
     if (Date.now() > ackBy || ack?.type !== "cardSaveMounted" || ack.cardId !== cardId
       || paymentCardSheets.get(tabId) !== sheet) return CARD_SAVE_UNAVAILABLE;

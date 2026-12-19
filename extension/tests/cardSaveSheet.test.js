@@ -207,7 +207,10 @@ test("a worker dismissal closes silently, or announces a lock", () => {
 
 const worker = { id: "mypass", url: "chrome-extension://mypass/background-loader.js" };
 const origin = "https://shop.example";
-const show = { type: "cardSaveShow", cardId: "one", pageUrl: landingUrl, origin, brand: "Visa", last4: "4242", expiry: "08/29", deadlineMs: 66_000 };
+const show = {
+  type: "cardSaveShow", cardId: "one", pageUrl: landingUrl, origin, brand: "Visa", last4: "4242", expiry: "08/29",
+  deadlineMs: 66_000, captureDeadlineMs: 600_000,
+};
 
 function eventTarget() {
   const listeners = [];
@@ -225,7 +228,9 @@ function eventTarget() {
 }
 
 function cardPage({ hidden = false, href = landingUrl, send, now = () => 6000 } = {}) {
-  const win = Object.assign(eventTarget(), { navigation: eventTarget() });
+  const win = Object.assign(eventTarget(), {
+    navigation: eventTarget(), setTimeout: (...args) => setTimeout(...args), clearTimeout: (id) => clearTimeout(id),
+  });
   const doc = Object.assign(eventTarget(), { hidden });
   const location = { href, origin, protocol: "https:" };
   const requests = [];
@@ -317,9 +322,9 @@ test("focus and visibility on an unchanged route wake the worker at most once pe
   assert.equal(p.requests.length, 4);
 });
 
-test("a show declined while hidden lets the next activation ask at once despite the 30 second limit", async () => {
-  let clock = 6000;
-  const p = cardPage({ hidden: true, now: () => clock });
+test("a show declined while hidden retries after the activation interval", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  const p = cardPage({ hidden: true, now: () => Date.now() });
   p.controller.start();
   p.setHidden(false);
   assert.equal(p.requests.length, 1);
@@ -329,17 +334,19 @@ test("a show declined while hidden lets the next activation ask at once despite 
   assert.equal(p.controller.handleMessage(show, worker), undefined);
   assert.deepEqual(p.shown, []);
   await p.reply();
-  clock += 2000;
+  t.mock.timers.tick(2000);
   p.setHidden(false);
-  assert.equal(p.requests.length, 2, "the returning landing asks again");
+  assert.equal(p.requests.length, 1, "the returning landing respects the throttle");
+  t.mock.timers.tick(28_000);
+  assert.equal(p.requests.length, 2, "the stationary landing asks again");
   assert.equal(p.controller.handleMessage({ ...show, cardId: "two" }, worker)?.type, "cardSaveMounted");
   await p.reply();
-  // The exemption is spent: a further activation within the interval stays quiet.
+  // A further activation within the interval stays quiet.
   p.win.dispatch("focus");
   assert.equal(p.requests.length, 2);
 });
 
-test("repeated declines in one interval reach the worker and the app at most twice", async () => {
+test("repeated declines in one interval reach the worker and the app only once", async () => {
   assert.deepEqual(await capture(), { type: "ok" });
   let clock = 6000;
   const inflight = [];
@@ -366,8 +373,8 @@ test("repeated declines in one interval reach the worker and the app at most twi
     await settle();
     clock += 5000;
   }
-  assert.ok(p.requests.length <= 2, `worker requests: ${p.requests.length}`);
-  assert.ok(lookups() <= 2, `native lookups: ${lookups()}`);
+  assert.equal(p.requests.length, 1);
+  assert.equal(lookups(), 1);
   assert.equal(shows().length, lookups());
   assert.ok(pending());
   // After the interval the next activation asks again and the card mounts.
@@ -376,6 +383,157 @@ test("repeated declines in one interval reach the worker and the app at most twi
   await Promise.all(inflight);
   await settle();
   assert.equal(p.shown.length, 1);
+});
+
+test("a landing that stays visible after two hidden refusals retries without another activation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  assert.deepEqual(await capture(), { type: "ok" });
+  const p = cardPage({ hidden: true, now: () => Date.now(), send: (message) => request(message, landed) });
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    delivered.push({ tabId, message, target });
+    return p.controller.handleMessage(message, worker);
+  };
+  p.controller.start();
+  p.setHidden(false);
+  p.setHidden(true);
+  await settle();
+  assert.equal(shows().length, 1);
+
+  let releaseLookup;
+  replies.cardExists = (_message, reply) => { releaseLookup = () => reply(status); };
+  t.mock.timers.tick(2000);
+  p.setHidden(false);
+  await settle();
+  t.mock.timers.tick(28_000);
+  await settle();
+  p.setHidden(true);
+  releaseLookup();
+  await settle();
+  assert.equal(shows().length, 2);
+  assert.deepEqual(p.shown, []);
+  assert.ok(pending());
+
+  replies.cardExists = status;
+  t.mock.timers.tick(1);
+  p.setHidden(false);
+  p.win.dispatch("focus");
+  t.mock.timers.tick(29_998);
+  await settle();
+  assert.equal(p.requests.length, 2);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 2);
+
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(p.shown.length, 1, "the stationary landing mounts at the end of the throttle interval");
+  assert.equal(p.requests.length, 3);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 3);
+  assert.deepEqual(await receipt(), { type: "ok" });
+  assert.equal(pending(), undefined);
+  p.win.dispatch("focus");
+  await settle();
+  assert.equal(p.requests.length, 3);
+});
+
+test("a show declined for a higher-priority sheet retries after it closes without a focus event", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  const p = cardPage({ now: () => Date.now() });
+  p.controller.start();
+  p.setHigher(true);
+  assert.equal(p.controller.handleMessage(show, worker), undefined);
+  await p.reply();
+  p.setHigher(false);
+  t.mock.timers.tick(30_000);
+  assert.equal(p.requests.length, 2);
+  assert.equal(p.controller.handleMessage({ ...show, cardId: "two" }, worker)?.type, "cardSaveMounted");
+  await p.reply();
+});
+
+test("a worker retry delivered while hidden is retained for the next visible attempt", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  const p = cardPage({ hidden: true, now: () => Date.now() });
+  p.controller.start();
+  p.setHidden(false);
+  await p.reply({ type: "cardSaveWaiting" });
+  p.setHidden(true);
+  p.controller.handleMessage({ type: "cardSaveRetry", pageUrl: landingUrl, origin }, worker);
+  assert.equal(p.requests.length, 1);
+  p.setHidden(false);
+  t.mock.timers.tick(29_999);
+  assert.equal(p.requests.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(p.requests.length, 2);
+  await p.reply();
+});
+
+for (const departure of ["hidden", "pagehide", "route change", "dispose"]) {
+  test(`a trailing activation is cancelled on ${departure}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+    const p = cardPage({ hidden: true, now: () => Date.now() });
+    p.controller.start();
+    p.setHidden(false);
+    p.setHidden(true);
+    assert.equal(p.controller.handleMessage(show, worker), undefined);
+    await p.reply();
+    p.setHidden(false);
+    t.mock.timers.tick(29_999);
+    assert.equal(p.requests.length, 1);
+
+    if (departure === "hidden") p.setHidden(true);
+    if (departure === "pagehide") p.win.dispatch("pagehide");
+    if (departure === "route change") {
+      p.navigate("https://shop.example/account");
+      await p.reply();
+    }
+    if (departure === "dispose") p.controller.dispose();
+    t.mock.timers.tick(1);
+    assert.equal(p.requests.length, departure === "route change" ? 2 : 1);
+
+    if (departure === "hidden") p.setHidden(false);
+    if (departure === "pagehide") p.win.dispatch("pageshow", { persisted: true });
+    if (departure === "hidden" || departure === "pagehide") {
+      assert.equal(p.requests.length, 2, "returning to the same document can still retry");
+      await p.reply();
+    }
+  });
+}
+
+test("activation on an unrelated HTTPS tab never schedules a trailing retry or native lookup", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  assert.deepEqual(await capture(), { type: "ok" });
+  const sender = page("https://shop.example/account", { tab: { id: 8, windowId: 1 } });
+  const p = cardPage({ hidden: true, href: sender.url, now: () => Date.now(), send: (msg) => request(msg, sender) });
+  p.controller.start();
+  p.setHidden(false);
+  await settle();
+  p.win.dispatch("focus");
+  p.setHidden(true);
+  p.setHidden(false);
+  t.mock.timers.tick(30_000);
+  await settle();
+  assert.equal(p.requests.length, 1);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 0);
+  assert.deepEqual(shows(), []);
+  assert.ok(pending());
+});
+
+test("a show delivered at the capture deadline cannot mount even if the lookup finished in time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  assert.deepEqual(await capture(), { type: "ok" });
+  const p = cardPage({ now: () => Date.now(), send: (message) => request(message, landed) });
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    delivered.push({ tabId, message, target });
+    if (message.type === "cardSaveShow") t.mock.timers.tick(1);
+    return p.controller.handleMessage(message, worker);
+  };
+  t.mock.timers.tick(599_999);
+  p.controller.start();
+  await settle();
+  assert.equal(shows().length, 1);
+  assert.equal(Date.now(), pending().capturedAt + 600_000);
+  assert.deepEqual(p.shown, []);
+  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  assert.equal(pending(), undefined);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 1);
 });
 
 test("a hidden page asks when it becomes visible, and popstate and hashchange count as route changes", async () => {

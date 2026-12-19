@@ -136,7 +136,9 @@ test("a same-document checkout path change shows masked details and consumes the
   const [{ message, target, tabId }] = shows();
   assert.equal(tabId, 7);
   assert.deepEqual(target, { frameId: 0, documentId: spa.documentId });
-  assert.deepEqual(Object.keys(message).sort(), ["brand", "cardId", "deadlineMs", "expiry", "last4", "origin", "pageUrl", "type"]);
+  assert.deepEqual(Object.keys(message).sort(), [
+    "brand", "captureDeadlineMs", "cardId", "deadlineMs", "expiry", "last4", "origin", "pageUrl", "type",
+  ]);
   assert.equal(message.last4, "4242");
   assert.equal(message.expiry, "08/29");
   assert.ok(!JSON.stringify(message).includes(number));

@@ -1222,14 +1222,16 @@
     window, document, location, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
   }) {
     const { pathKey } = shared.paymentCard;
-    let lastActivation = -Infinity;
-    let declinedShow = false;
-    let exemptionAt = -Infinity;
+    let lastActivationEnd = -Infinity;
+    let lastRequestEnd = -Infinity;
+    let needsRetry = false;
+    let retryTimer;
     let pageUrl = location.href;
+    let pageActive = true;
     let started = false;
     let disposed = false;
     let inFlight = false;
-    let queued = false;
+    let queued = null;
     let mountedId = null;
     const seenCards = new Set();
 
@@ -1244,16 +1246,27 @@
       if (location.href === pageUrl) return false;
       const previous = pageUrl;
       pageUrl = location.href;
+      clearRetryTimer();
+      needsRetry = false;
+      queued = null;
       if (pathKey(previous) !== pathKey(pageUrl)) dismissMounted();
       return true;
     }
 
-    async function ask() {
-      if (disposed || !started || document.hidden) return;
+    function clearRetryTimer() {
+      if (retryTimer === undefined) return;
+      window.clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+
+    async function ask(trigger = 'immediate') {
+      if (disposed || !started || !pageActive || document.hidden) return;
       if (inFlight) {
-        queued = true;
+        if (queued !== 'immediate') queued = trigger;
         return;
       }
+      clearRetryTimer();
+      needsRetry = false;
       inFlight = true;
       try {
         await send({ type: 'cardSaveRequest', url: location.href });
@@ -1261,10 +1274,12 @@
         // A lost worker connection leaves the next trigger to ask again.
       } finally {
         inFlight = false;
-        if (queued && !disposed) {
-          queued = false;
-          void ask();
-        }
+        lastRequestEnd = now();
+        if (trigger === 'activation') lastActivationEnd = lastRequestEnd;
+        const next = queued;
+        queued = null;
+        if (next === 'immediate') void ask();
+        else if (next === 'activation' || needsRetry) activate();
       }
     }
 
@@ -1272,28 +1287,47 @@
       if (event.isTrusted === true && checkRoute()) void ask();
     }
 
-    // Focus and visibility wake the worker at most once per interval on a document whose
-    // route did not change; a route change, a retry and the start ask at once. The first
-    // activation after a declined show (the capture is still pending) is exempt, at most once per
-    // interval: it counts as the interval's activation, and a show declined again within the
-    // interval of that exemption grants no new one.
-    function onActivation(event) {
-      if (event.isTrusted !== true || document.hidden) return;
-      const routed = checkRoute();
-      if (routed || declinedShow) {
-        if (!routed) exemptionAt = lastActivation = now();
-        declinedShow = false;
-        void ask();
-        return;
+    // A refused show keeps one trailing activation pending. The worker rechecks the live
+    // capture when the interval ends. An ordinary focus or visibility event creates no timer.
+    function activate() {
+      if (disposed || !started || !pageActive || document.hidden) return;
+      const lastAttempt = needsRetry ? lastRequestEnd : lastActivationEnd;
+      const wait = lastAttempt + CARD_SAVE_ACTIVATION_INTERVAL_MS - now();
+      if (wait <= 0) {
+        void ask('activation');
+      } else if (needsRetry && !inFlight && retryTimer === undefined) {
+        retryTimer = window.setTimeout(() => {
+          retryTimer = undefined;
+          if (!checkRoute() && needsRetry) activate();
+        }, wait);
       }
-      if (now() - lastActivation < CARD_SAVE_ACTIVATION_INTERVAL_MS) return;
-      lastActivation = now();
-      void ask();
+    }
+
+    function onActivation(event) {
+      if (event.isTrusted !== true) return;
+      const routed = checkRoute();
+      if (document.hidden) clearRetryTimer();
+      else if (routed) void ask();
+      else activate();
+    }
+
+    function onPageHide(event) {
+      if (event.isTrusted !== true) return;
+      pageActive = false;
+      clearRetryTimer();
+    }
+
+    function onPageShow(event) {
+      if (event.isTrusted !== true) return;
+      pageActive = true;
+      if (needsRetry) onActivation(event);
     }
 
     const events = [
       [window, 'focus', onActivation],
       [document, 'visibilitychange', onActivation],
+      [window, 'pagehide', onPageHide],
+      [window, 'pageshow', onPageShow],
       [window, 'popstate', onRoute],
       [window, 'hashchange', onRoute],
       [window.navigation, 'currententrychange', onRoute]
@@ -1313,15 +1347,20 @@
       if (message.type === 'cardSaveDismiss') {
         if (message.cardId === mountedId) dismissMounted(message.reason);
       } else if (message.type === 'cardSaveRetry' && samePage) {
+        needsRetry = true;
         void ask();
       } else if (message.type === 'cardSaveShow' && samePage && typeof message.cardId === 'string' && message.cardId
-        && !seenCards.has(message.cardId) && Number.isFinite(message.deadlineMs) && now() < message.deadlineMs) {
-        if (document.hidden || higherPriorityOpen()) {
-          if (now() - exemptionAt >= CARD_SAVE_ACTIVATION_INTERVAL_MS) declinedShow = true;
+        && !seenCards.has(message.cardId) && Number.isFinite(message.deadlineMs)
+        && Number.isFinite(message.captureDeadlineMs) && now() < Math.min(message.deadlineMs, message.captureDeadlineMs)) {
+        if (!pageActive || document.hidden || higherPriorityOpen()) {
+          needsRetry = true;
+          if (!inFlight) activate();
           return;
         }
         const { cardId, brand, last4, expiry, deadlineMs } = message;
         if (!sheet.show({ cardId, brand, last4, expiry, deadlineMs })) return;
+        clearRetryTimer();
+        needsRetry = false;
         mountedId = cardId;
         seenCards.add(cardId);
         return { type: 'cardSaveMounted', cardId };
@@ -1338,6 +1377,7 @@
     function dispose() {
       if (disposed) return;
       disposed = true;
+      clearRetryTimer();
       mountedId = null;
       sheet.dispose();
       for (const [target, type, listener] of events) target?.removeEventListener(type, listener);
