@@ -1138,6 +1138,12 @@
   "panelNoAddresses": {
     "message": "Keine Personen oder Adressen in MyPass"
   },
+  "panelNoCards": {
+    "message": "Keine Karten in MyPass"
+  },
+  "cardGeneric": {
+    "message": "Karte"
+  },
   "promptFormFields": {
     "message": "Formularfelder"
   },

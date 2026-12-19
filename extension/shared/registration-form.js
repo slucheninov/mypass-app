@@ -24,7 +24,8 @@
 // autocomplete attribute; then the localized hints in form-detection.js. Hidden, invisible,
 // disabled (also through a disabled fieldset) and read-only controls, password fields other than
 // the one new password, card, one-time-code and other sensitive fields are never classified,
-// captured or filled.
+// captured or filled. Neither is a control of a checkout card group (card-form.js), whatever its
+// hints: in a form that signs up and pays at once, a bare "Month" and "Year" are the card's expiry.
 //
 // Grouping: controls of a <form> belong to that form. Controls outside any form are grouped by
 // proximity, never document-wide: two such controls share a group when they sit under the same
@@ -375,8 +376,12 @@ var mypassRegistrationForm = (() => {
   function find(doc, options) {
     const isVisible = (options && options.isVisible) || formDetection.isControlShown;
     const submitter = (options && options.submitter) || null;
+    // The fields of a checkout card group (card number, holder, expiry, CVC) are never registration
+    // fields, also in a form that signs up and pays at once: a bare "Month" is then the card's.
+    const cardNodes = formDetection.checkoutCardNodes(doc);
     const entries = [];
     for (const node of doc.querySelectorAll('input, select, textarea')) {
+      if (cardNodes.has(node)) continue;
       if (usablePassword(node, isVisible, options)) {
         entries.push({ node, role: 'password' });
         continue;

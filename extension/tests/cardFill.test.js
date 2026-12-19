@@ -1,0 +1,192 @@
+// The card number field menu and fill: the worker routes (sender, setting, sanitized replies) and
+// the content helpers (panel routing, latest-selection filler, frame policy).
+const assert = require("node:assert/strict");
+const { beforeEach, test } = require("node:test");
+
+const extensionUrl = (file) => `chrome-extension://test/${file}`;
+const page = (url, extra = {}) => ({
+  id: "test", url, origin: new URL(url).origin, tab: { id: 7, windowId: 1 },
+  frameId: 0, documentId: "doc", documentLifecycle: "active", ...extra,
+});
+let nativeCalls, local, replies;
+global.chrome = { runtime: { id: "test", getURL: extensionUrl, onMessage: { addListener() {} } } };
+
+const { handleRuntimeMessage, resetActionIconStateForTests } = require("../background.js");
+const { chooseCardPanel, createCardFiller, isFeatureEnabledInFrame } = require("../content.js");
+
+function area(store) {
+  return {
+    get: (keys, callback) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      callback(Object.fromEntries(list.filter((k) => k in store).map((k) => [k, store[k]])));
+    },
+    set: (value, callback) => { Object.assign(store, value); callback && callback(); },
+    remove: (keys, callback) => { for (const k of [].concat(keys)) delete store[k]; callback && callback(); },
+  };
+}
+
+beforeEach(() => {
+  nativeCalls = [];
+  local = { pairingSecret: "proof" };
+  replies = [];
+  chrome.runtime.sendNativeMessage = (_, message, callback) => {
+    nativeCalls.push(message);
+    callback(replies.length ? replies.shift() : { type: "error", message: "unexpected" });
+  };
+  chrome.action = { setIcon: async () => {} };
+  chrome.storage = { local: area(local), session: area({}) };
+  resetActionIconStateForTests();
+});
+
+function request(message, sender) {
+  return new Promise((resolve) => {
+    if (!handleRuntimeMessage(message, sender, resolve)) resolve("refused");
+  });
+}
+
+const sender = page("https://shop.example/checkout?step=pay");
+const ID = "card-v1:binding:0123456789abcdef0123456789abcdef";
+const unauthorized = { type: "error", code: "card_unauthorized" };
+const disabled = { type: "error", code: "card_disabled" };
+const unavailable = { type: "error", code: "card_unavailable" };
+const suggestions = (from = sender, url = from.url) => request({ type: "getCardSuggestions", url }, from);
+const fill = (id = ID, from = sender, url = from.url) => request({ type: "fillCard", id, url }, from);
+
+test("card suggestions require the https top frame and showCards", async () => {
+  for (const [from, url] of [
+    [page(sender.url, { frameId: 3 }), sender.url],
+    [page("http://shop.example/checkout"), "http://shop.example/checkout"],
+    [sender, "https://other.example/checkout"],
+    [page(sender.url, { documentId: undefined }), sender.url],
+  ]) {
+    assert.deepEqual(await suggestions(from, url), unauthorized, `${from.url} ${from.frameId} ${url}`);
+    assert.deepEqual(await fill(ID, from, url), unauthorized, `${from.url} ${from.frameId} ${url}`);
+  }
+  local.mypassAutofillSettings = { showCards: false };
+  assert.deepEqual(await suggestions(), disabled);
+  assert.deepEqual(await fill(), disabled);
+  assert.deepEqual(nativeCalls, []);
+
+  // Re-read per request: turning the setting back on takes effect at once.
+  local.mypassAutofillSettings = { showCards: true };
+  replies = [{ type: "cardList", cards: [] }];
+  assert.deepEqual(await suggestions(), { type: "cardList", cards: [] });
+  assert.equal(nativeCalls.length, 1);
+});
+
+test("card suggestions keep only id, brand, last4 and holder", async () => {
+  const cards = Array.from({ length: 60 }, (_, index) => ({
+    id: `card-v1:binding:${String(index).padStart(32, "0")}`, brand: "Visa",
+    last4: String(1000 + index), holder: `Holder ${index}`, number: "4242424242424242",
+  }));
+  cards.unshift({ id: "card-v1:binding:short", brand: "Visa", last4: "42", holder: "Short" });
+  cards.splice(2, 0, { id: "card-v1:binding:nobrand", last4: "0000", holder: "No Brand" });
+  cards.splice(3, 0, { id: "login-v1:x", brand: "Visa", last4: "1111", holder: "Wrong kind" });
+  cards.splice(4, 0, { id: `card-v1:${"x".repeat(200)}`, brand: "Visa", last4: "2222", holder: "Long id" });
+  replies = [{ type: "cardList", cards }];
+  const response = await suggestions();
+  assert.equal(response.type, "cardList");
+  assert.equal(response.cards.length, 50);
+  for (const row of response.cards) assert.deepEqual(Object.keys(row).sort(), ["brand", "holder", "id", "last4"]);
+  assert.ok(response.cards.every((row) => /^\d{4}$/.test(row.last4) && row.id.startsWith("card-v1:")));
+  assert.deepEqual(response.cards[1], { id: "card-v1:binding:nobrand", brand: null, last4: "0000", holder: "No Brand" });
+  assert.deepEqual(nativeCalls, [{ type: "listCards", url: sender.url, pairing: "proof" }]);
+
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await suggestions(), { type: "locked" });
+  replies = [{ type: "pairingRequired" }];
+  assert.deepEqual(await suggestions(), { type: "pairingRequired" });
+  replies = [{ type: "error", message: "card autofill requires an HTTPS URL" }];
+  assert.deepEqual(await suggestions(), unavailable);
+});
+
+test("card fill answers the asking document with sanitized values", async () => {
+  const card = {
+    id: ID, number: "4242424242424242", holder: "Alice Example", expiry: "08/29",
+    expiryMonth: 8, expiryYear: 2029, cvv: "123", pin: "9999",
+  };
+  replies = [{ type: "card", card }];
+  // The message names another page of the same host; the bridge gets the sender's own URL.
+  assert.deepEqual(await fill(ID, sender, "https://shop.example/elsewhere"), {
+    type: "card",
+    card: { number: card.number, holder: card.holder, expiry: "08/29", expiryMonth: 8, expiryYear: 2029, cvv: "123" },
+  });
+  assert.deepEqual(nativeCalls, [{ type: "fillCard", id: ID, url: sender.url, pairing: "proof" }]);
+
+  // Absent optional values: no CVV, a free-text expiry without parts.
+  replies = [{ type: "card", card: { id: ID, number: card.number, holder: "", expiry: "Aug 2029" } }];
+  assert.deepEqual((await fill()).card,
+    { number: card.number, holder: "", expiry: "Aug 2029", expiryMonth: null, expiryYear: null, cvv: "" });
+  // Out-of-range parts and a malformed CVV are left out, never passed to the page.
+  replies = [{ type: "card", card: { ...card, expiryMonth: 13, cvv: "12a" } }];
+  assert.deepEqual((await fill()).card,
+    { number: card.number, holder: card.holder, expiry: "08/29", expiryMonth: null, expiryYear: null, cvv: "" });
+
+  for (const reply of [
+    { type: "card", card: { ...card, id: `${ID}0` } },
+    { type: "card", card: { ...card, number: "4242" } },
+    { type: "card", card: { ...card, number: "4242 4242 4242 4242" } },
+    { type: "card" },
+    { type: "error", message: "card not found" },
+  ]) {
+    replies = [reply];
+    assert.deepEqual(await fill(), unavailable, JSON.stringify(reply));
+  }
+  replies = [{ type: "locked" }];
+  assert.deepEqual(await fill(), { type: "locked" });
+
+  nativeCalls = [];
+  for (const id of ["login-v1:x", `card-v1:${"x".repeat(200)}`, 7, undefined]) {
+    assert.deepEqual(await request({ type: "fillCard", id, url: sender.url }, sender), unavailable);
+  }
+  assert.deepEqual(nativeCalls, []);
+});
+
+test("chooseCardPanel routes locked, pairing, empty and rows", () => {
+  assert.deepEqual(chooseCardPanel({ type: "locked" }), { panel: "locked", entries: [] });
+  assert.deepEqual(chooseCardPanel({ type: "pairingRequired" }), { panel: "pairingRequired", entries: [] });
+  assert.equal(chooseCardPanel({ type: "error", code: "card_disabled" }).panel, "unavailable");
+  assert.equal(chooseCardPanel(undefined).panel, "unavailable");
+  assert.deepEqual(chooseCardPanel({ type: "cardList", cards: [] }), { panel: "cardEmpty", entries: [] });
+  assert.deepEqual(chooseCardPanel({ type: "cardList", cards: [
+    { id: "card-v1:a", brand: null, last4: "0000", holder: "" },
+    { id: "card-v1:b", brand: "Visa", last4: "4242", holder: "Alice Example" },
+    { id: "card-v1:c", brand: "Visa", last4: "42", holder: "Short" },
+  ] }), { panel: "entries", entries: [
+    { id: "card-v1:a", kind: "card", title: "Card \u2022\u2022\u2022\u2022 0000", username: "", hasTotp: false },
+    { id: "card-v1:b", kind: "card", title: "Visa \u2022\u2022\u2022\u2022 4242", username: "Alice Example", hasTotp: false },
+  ] });
+});
+
+test("only the latest card selection fills", () => {
+  const pending = new Map();
+  const writes = [];
+  const filler = createCardFiller({
+    send: (message, reply) => pending.set(message.id, { message, reply }),
+    fill: (selection, card, stillCurrent) => writes.push([selection, card.number, stillCurrent()]),
+  });
+  const url = "https://shop.example/checkout";
+  const live = () => true;
+  assert.equal(filler({ id: "card-v1:A" }, "form", url, live), 1);
+  assert.equal(filler({ id: "card-v1:B" }, "form", url, live), 2);
+  assert.deepEqual(pending.get("card-v1:A").message, { type: "fillCard", id: "card-v1:A", url });
+  const reply = (number) => ({ type: "card", card: { number } });
+  pending.get("card-v1:B").reply(reply("2222"));
+  pending.get("card-v1:A").reply(reply("1111"));
+  assert.deepEqual(writes, [["form", "2222", true]]);
+
+  // A page that changed since the click never fills, latest or not.
+  let current = true;
+  filler({ id: "card-v1:C" }, "form", url, () => current);
+  current = false;
+  pending.get("card-v1:C").reply(reply("3333"));
+  // A refusal fills nothing either.
+  filler({ id: "card-v1:D" }, "form", url, live);
+  pending.get("card-v1:D").reply({ type: "locked" });
+  assert.deepEqual(writes, [["form", "2222", true]]);
+});
+
+test("card icon runs in the top frame only", () => {
+  assert.equal(isFeatureEnabledInFrame("cardIcon", false), false);
+  assert.equal(isFeatureEnabledInFrame("cardIcon", true), true);
+});

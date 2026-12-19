@@ -32,6 +32,7 @@
         formDetection: require('./shared/form-detection.js'),
         addressForm: require('./shared/address-form.js'),
         registrationForm: require('./shared/registration-form.js'),
+        cardForm: require('./shared/card-form.js'),
         totpDetection: require('./shared/totp-detection.js'),
         pageIdentifier: require('./shared/page-identifier.js'),
         securityWatch: require('./shared/security-watch.js'),
@@ -47,6 +48,7 @@
         formDetection: mypassFormDetection,
         addressForm: mypassAddressForm,
         registrationForm: mypassRegistrationForm,
+        cardForm: mypassCardForm,
         totpDetection: mypassTotpDetection,
         pageIdentifier: mypassPageIdentifier,
         securityWatch: mypassSecurityWatch,
@@ -99,6 +101,9 @@
     // The registration form identity icon and its fill: page data from the vault (Address
     // entries), like the address autofill, which also runs in the top frame only.
     identityIcon: 'topOnly',
+    // The card number field icon of a checkout and its fill: vault cards go into the https top
+    // frame only (an embedded payment frame is a later stage).
+    cardIcon: 'topOnly',
     // The social sign-in click recording and the ring around the remembered button: the page's
     // own sign-in buttons (an embedded frame records nothing and is never ringed).
     socialSignIn: 'topOnly',
@@ -322,6 +327,50 @@
           : response.address;
         if (!values) return;
         fill(selection, values, stillCurrent);
+      });
+      return selectionId;
+    };
+  }
+
+  // The card menu of a checkout's number field. The background answers `cardList` with id, brand,
+  // last four and holder only; a row reads "Visa •••• 4242" (or "Card •••• 4242" without a brand)
+  // over the holder. Same panel states as chooseIdentityPanel.
+  function chooseCardPanel(response) {
+    if (response && response.type === 'locked') return { panel: 'locked', entries: [] };
+    if (response && response.type === 'pairingRequired') return { panel: 'pairingRequired', entries: [] };
+    if (!response || response.type !== 'cardList' || !Array.isArray(response.cards)) {
+      return { panel: 'unavailable', entries: [] };
+    }
+    const entries = response.cards
+      .filter((card) => card && typeof card.id === 'string' && card.id
+        && typeof card.last4 === 'string' && /^\d{4}$/.test(card.last4))
+      .map((card) => ({
+        id: card.id,
+        kind: 'card',
+        title: (typeof card.brand === 'string' && card.brand ? card.brand : i18n.t('cardGeneric'))
+          + ' \u2022\u2022\u2022\u2022 ' + card.last4,
+        username: typeof card.holder === 'string' ? card.holder : '',
+        hasTotp: false,
+      }));
+    return entries.length === 0 ? { panel: 'cardEmpty', entries: [] } : { panel: 'entries', entries };
+  }
+
+  // The card number control each MyPass fill wrote into, with the digits it wrote: the save offer
+  // after Pay leaves a card MyPass filled alone (a user's own typing is not in this map).
+  const cardFilledNumbers = new WeakMap();
+
+  // The inline card fill of one page, like createIdentityFiller: only the latest selection's reply
+  // fills, and only while `isPageCurrent()` says the page and the clicked field are unchanged.
+  // `send(message, reply)` asks the background, `fill(selection, card, stillCurrent)` writes.
+  function createCardFiller({ send, fill }) {
+    let latest = 0;
+    return function requestCardFill(entry, selection, url, isPageCurrent) {
+      latest += 1;
+      const selectionId = latest;
+      const stillCurrent = () => selectionId === latest && isPageCurrent();
+      send({ type: 'fillCard', id: entry.id, url }, (response) => {
+        if (!response || response.type !== 'card' || !response.card || !stillCurrent()) return;
+        fill(selection, response.card, stillCurrent);
       });
       return selectionId;
     };
@@ -1733,6 +1782,7 @@
     get pairingRequired() { return i18n.t('panelPairingRequired'); },
     get unavailable() { return i18n.t('panelUnavailable'); },
     get identityEmpty() { return i18n.t('panelNoAddresses'); },
+    get cardEmpty() { return i18n.t('panelNoCards'); },
   };
 
   // Countdown ring geometry for the row's TOTP indicator. Deliberately smaller than the
@@ -2151,7 +2201,7 @@
       // uncaught TypeError in a stranger's ad frame.
       if (!document.body || !document.documentElement) return;
       const { host, button } = buildIconHost(document, () => togglePanel(input, kind, isNewPassword));
-      const record = { host, button, verified: false, offset: null };
+      const record = { host, button, kind, verified: false, offset: null };
       attachedIcons.set(input, record);
       // Position synchronously before the first paint so the icon never flashes at the
       // viewport origin and then jumps into place on the next rAF. The host must be in the
@@ -2177,23 +2227,49 @@
         });
         return;
       }
-      // Registration forms first: their identity and address fields get the identity icon, which
+      // Checkouts first: the card number field of each card group gets the card icon. The login
+      // and registration classifiers already leave card fields alone; the number is skipped below
+      // too, so no other icon can take its place.
+      const cardInputs = new Set();
+      if (cardFeatureOn()) {
+        for (const group of shared.cardForm.find(document)) {
+          const number = group.fields.find((field) => field.kind === 'number');
+          if (!number) continue;
+          cardInputs.add(number.node);
+          attachIconTo(number.node, 'card', false);
+        }
+      } else {
+        attachedIcons.forEach((record, input) => {
+          if (record.kind !== 'card') return;
+          if (openPanel && openPanel.input === input) closePanel();
+          releaseIcon(input, record);
+        });
+      }
+      // Registration forms next: their identity and address fields get the identity icon, which
       // takes the place of the login icon on the same field (an email there is a person's email,
       // not the login of a saved account). Password fields keep their own icon and generator.
       const identityInputs = new Set();
       if (identityFeatureOn()) {
         for (const form of shared.registrationForm.find(document)) {
           for (const field of shared.registrationForm.fillableFields(form)) {
+            if (cardInputs.has(field.node)) continue;
             identityInputs.add(field.node);
             attachIconTo(field.node, 'identity', false);
           }
         }
       }
       for (const field of findFillableFields(document)) {
+        if (cardInputs.has(field.input)) continue;
         if (field.kind === 'username' && identityInputs.has(field.input)) continue;
         attachIconTo(field.input, field.kind, field.isNewPassword);
       }
       scheduleSync();
+    }
+
+    // Card icons and fills need the card switch, an https page and the top frame.
+    function cardFeatureOn() {
+      return runsHere('cardIcon') && pageAutofillSettings.showCards === true
+        && shared.urlMatch.isHttpsAddressPage(location.href);
     }
 
     // Identity icons and fills need the address switch, an https page and the top frame.
@@ -2443,6 +2519,60 @@
         () => location.href === pageUrl && identityFeatureOn() && input.isConnected);
     }
 
+    // The card menu of a checkout's number field: every vault card as brand, last four and holder,
+    // asked for only now that the user opened it. Choosing a row fills the number, holder, expiry
+    // and (when the entry has one) the CVC of that checkout group (card-form.js `fillSelection`).
+    function openCardPanel(input) {
+      panelRequestId += 1;
+      const requestId = panelRequestId;
+      const pageUrl = location.href;
+      sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
+        if (requestId !== panelRequestId || location.href !== pageUrl) return;
+        const routed = chooseCardPanel(response);
+        const { host, shadow } = buildPanelHost(document);
+        const content = buildPanelContent(document, routed, {
+          onSelect: (event, entryId, entry) => {
+            if (!isTrustedActivation(event)) return;
+            // The exact controls to fill are fixed now, at the user's click.
+            const selection = shared.cardForm.selectionFor(document, input);
+            closePanel();
+            if (selection) requestCardFill(input, entry || { id: entryId, kind: 'card' }, selection);
+          },
+          onUnlock: (event) => {
+            if (isTrustedActivation(event)) {
+              sendRuntimeMessage({ type: 'requestUnlock' });
+              closePanel();
+            }
+          },
+        });
+        for (const row of content.rows) row.addEventListener('pointerdown', preserveFieldFocus);
+        mountPanel(input, host, shadow, content);
+      });
+    }
+
+    // The background reads the chosen card for this exact document; its values go only into the
+    // controls of `selection` (taken at the click), each checked again right before its write.
+    let cardFiller = null;
+    function requestCardFill(input, entry, selection) {
+      const pageUrl = location.href;
+      cardFiller = cardFiller || createCardFiller({
+        send: (message, reply) => sendRuntimeMessage(message, (response) => {
+          if (typeof chrome !== 'undefined' && chrome && chrome.runtime) void chrome.runtime.lastError;
+          reply(response);
+        }),
+        fill: (chosen, card, stillCurrent) => {
+          shared.cardForm.fillSelection(document, chosen, card, shared.addressForm.setNativeAddressValue, { stillCurrent });
+          // A page may format the number as it is written ("4242 4242 ..."): compare digits.
+          const number = chosen.controls.find((control) => control.kind === 'number');
+          if (number && String(number.node.value || '').replace(/[\s-]/g, '') === card.number) {
+            cardFilledNumbers.set(number.node, card.number);
+          }
+        },
+      });
+      cardFiller(entry, selection, pageUrl,
+        () => location.href === pageUrl && cardFeatureOn() && input.isConnected);
+    }
+
     function togglePanel(input, kind, isNewPassword) {
       offerPage?.retire();
       const wasOpenForThisInput = !!(openPanel && openPanel.input === input);
@@ -2450,6 +2580,10 @@
       if (wasOpenForThisInput) return;
       if (kind === 'identity') {
         openIdentityPanel(input);
+        return;
+      }
+      if (kind === 'card') {
+        openCardPanel(input);
         return;
       }
 
@@ -3021,6 +3155,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
+      chooseCardPanel, createCardFiller,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

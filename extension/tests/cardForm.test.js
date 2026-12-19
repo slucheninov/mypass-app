@@ -16,6 +16,11 @@ const selection = (doc) => cardForm.selectionFor(doc, doc.getElementById('number
 const fill = (doc, card = CARD) => cardForm.fillSelection(doc, selection(doc), card, setValue, { stillCurrent: () => true });
 
 const EN = ['Card number', 'Name on card', 'Month', 'Year', 'CVC'];
+// miniDom has no layout: give every input the offsetParent a rendered control has.
+const withLayout = (doc) => {
+  for (const input of doc.querySelectorAll('input')) input.offsetParent = input.parentElement;
+  return doc;
+};
 const labelled = (labels) => labels.map((label) => `<label>${label}<input type="text"></label>`).join('');
 
 test('autocomplete cc tokens classify a checkout group', () => {
@@ -84,16 +89,64 @@ test('card fields never enter login or registration detection', () => {
   for (const doc of [plain, explicit]) {
     const nodes = cardForm.find(doc)[0].fields.map(({ node }) => node);
     assert.ok(registration.find(doc).every(({ fields }) => fields.every(({ node }) => !nodes.includes(node))));
-    // Supply the layout signal for these visible inputs and adapt miniDom's lowercase selectors.
-    for (const input of doc.querySelectorAll('input')) input.offsetParent = input.parentElement;
-    for (const root of [doc, doc.querySelector('form')]) {
-      const query = root.querySelectorAll.bind(root);
-      root.querySelectorAll = (selector) => query(selector.replaceAll('" i]', '"]'));
-    }
+    withLayout(doc);
     const fillable = login.findFillableFields(doc);
     if (doc === explicit) assert.ok(fillable.some(({ kind }) => kind === 'username'));
     assert.ok(fillable.every(({ input }) => !nodes.includes(input)));
   }
+});
+
+test('login and registration capture skip card fields in a mixed checkout and sign-up form', () => {
+  const card = '<label>Card number<input type="text" id="number"></label>'
+    + '<label>Name on card<input type="text" id="holder"></label>'
+    + '<label>Month<input type="text" id="month"></label><label>Year<input type="text" id="year"></label>'
+    + '<label>CVC<input type="text" id="cvc"></label>';
+  const account = '<label>Email<input type="email" id="email"></label><label>First name<input id="first"></label>'
+    + '<input type="password" autocomplete="new-password" id="password"><button type="submit">Create account</button>';
+  const ids = (nodes) => nodes.map((node) => node.id);
+
+  const signup = withLayout(parseHtml(`<form>${card}${account}</form>`));
+  const cardNodes = cardForm.find(signup)[0].fields.map(({ node }) => node);
+  assert.deepEqual(ids(cardNodes), ['number', 'holder', 'month', 'year', 'cvc']);
+  const [form] = registration.find(signup);
+  assert.deepEqual(ids(form.fields.map(({ node }) => node)), ['email', 'first']);
+  const values = { number: '4242424242424242', holder: 'Alice Card', month: '08', year: '2029', cvc: '123',
+    email: 'alice@example.test', first: 'Alice', password: 'correct horse' };
+  for (const [id, value] of Object.entries(values)) signup.getElementById(id).value = value;
+  const captured = JSON.stringify(registration.capture(registration.formFor(signup, signup.getElementById('email'))));
+  assert.ok(captured.includes('alice@example.test') && captured.includes('correct horse'));
+  for (const id of ['number', 'holder', 'month', 'year', 'cvc']) assert.ok(!captured.includes(values[id]), id);
+  assert.equal(registration.formFor(signup, signup.getElementById('month')), null);
+  assert.deepEqual(login.findFillableFields(signup).map(({ input, kind }) => `${input.id}:${kind}`),
+    ['password:password', 'email:username']);
+  // The sensitive-hint refusal is unchanged and still covers the number on its own.
+  assert.equal(login.isSensitiveFieldHint(signup.getElementById('number')), true);
+
+  // A sign-in form beside a checkout: no card control becomes the login, so there is none.
+  const signin = withLayout(parseHtml(`<form method="post">${card}<input type="password" id="password">
+    <button type="submit">Sign in</button></form>`));
+  assert.deepEqual(login.findFillableFields(signin).map(({ input }) => input.id), ['password']);
+  assert.equal(login.findLoginForm(signin).usernameInput, null);
+  const offer = login.findAutofillOfferFields(signin);
+  assert.equal(offer.passwordInput.id, 'password');
+  assert.equal(offer.usernameInput, null);
+
+  // Without a card number there is no checkout: a bare Month and Year stay registration fields.
+  const birthday = withLayout(parseHtml(`<form><label>Month<input type="text" id="month"></label>
+    <label>Year<input type="text" id="year"></label>${account}</form>`));
+  assert.deepEqual(cardForm.cardFieldNodes(birthday).size, 0);
+  assert.deepEqual(ids(registration.find(birthday)[0].fields.map(({ node }) => node)), ['month', 'year', 'email', 'first']);
+});
+
+test('a credit card type field is not the number and wallet or back buttons are not pay controls', () => {
+  const doc = parseHtml(`<form><label>Credit card type<input id="type"></label>${NUMBER}
+    <button>Pay with PayPal</button><button>Back to checkout</button><button>Return to cart</button>
+    <button>Pay now</button></form>`);
+  assert.equal(cardForm.fieldKind(doc.getElementById('type')), null);
+  const [group] = cardForm.find(doc);
+  assert.deepEqual(kinds(group), ['number']);
+  assert.deepEqual(doc.querySelectorAll('button').map((button) => cardForm.isPayControl(button, group)),
+    [false, false, false, true]);
 });
 
 test('fill writes digits, holder, expiry in the field\'s shape and cvc only when present', () => {

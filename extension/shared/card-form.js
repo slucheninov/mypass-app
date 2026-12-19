@@ -17,10 +17,13 @@ var mypassCardForm = (() => {
     ['expMonth', /^(?:month|monat|mm|місяць|месяц)$|(?:^| )exp(?:iry|iration)? month(?: |$)/],
     ['expYear', /^(?:year|jahr|yy|yyyy|рік|год)$|(?:^| )exp(?:iry|iration)? year(?: |$)/],
     ['expiry', words('exp(?:iry|iration)?(?: date)?|valid thru|mm yy(?:yy)?|mmyy|gültig bis|ablaufdatum|термін дії|строк дії|срок действия')],
-    ['number', words('card ?number|cc ?num(?:ber)?|credit ?card(?: number)?|kartennummer|номер картки|номер карты')],
+    // "Credit card type" or "Credit card brand" names the card's kind, not its number.
+    ['number', words('card ?number|cc ?num(?:ber)?|credit ?card(?: number)?(?! (?:type|brand)(?: |$))|kartennummer|номер картки|номер карты')],
   ];
   const PAY_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
   const PAY_TEXT = words('pay|place (?:an? )?order|buy|checkout|check out|bezahlen|zahlungspflichtig bestellen|jetzt kaufen|сплатити|оплатити|оформити замовлення|оплатить|оформить заказ');
+  // A wallet button ("Pay with PayPal") or a way back ("Back to checkout") does not submit the card.
+  const NOT_PAY_TEXT = words('paypal|back|return|zurück|назад|повернутися|вернуться');
 
   function fieldKind(control) {
     if (!control || !['INPUT', 'SELECT'].includes(control.tagName)) return null;
@@ -260,11 +263,35 @@ var mypassCardForm = (() => {
       || (action.form && action.form !== group.formElement)
       || formDetection.isEffectivelyDisabled(action) || !formDetection.isControlShown(action)) return false;
     const text = action.tagName === 'INPUT' ? action.value : action.textContent;
-    const hints = [text, action.getAttribute('aria-label')];
-    return hints.some((hint) => PAY_TEXT.test(String(hint || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()));
+    const hints = [text, action.getAttribute('aria-label')]
+      .map((hint) => String(hint || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
+    return !hints.some((hint) => NOT_PAY_TEXT.test(hint)) && hints.some((hint) => PAY_TEXT.test(hint));
   }
 
-  return { fieldKind, find, groupFor, selectionFor, expiryValueFor, fillSelection, capture, isPayControl };
+  // Every control of every checkout group under `root`: the fields the login and registration
+  // classifiers must leave alone.
+  function cardFieldNodes(root) {
+    const nodes = new Set();
+    for (const group of find(root)) {
+      for (const { node } of group.fields) nodes.add(node);
+    }
+    return nodes;
+  }
+
+  // The same for the controls of one native form that a caller has already collected (the
+  // autofill offer scan, which must not query the document again): the form's checkout group as
+  // `find` would accept it, from these controls only.
+  function formCardFieldNodes(controls) {
+    const fields = [];
+    for (const node of controls) {
+      const kind = fieldKind(node);
+      if (kind) fields.push({ node, kind });
+    }
+    return new Set((groupFields(fields) || []).map(({ node }) => node));
+  }
+
+  return { fieldKind, find, groupFor, selectionFor, expiryValueFor, fillSelection, capture, isPayControl,
+    cardFieldNodes, formCardFieldNodes };
 })();
 
 if (typeof module !== 'undefined') {

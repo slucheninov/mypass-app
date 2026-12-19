@@ -251,6 +251,23 @@ function isNewPasswordCandidate(input, allPasswordInputs) {
   return false;
 }
 
+// The controls of every checkout card group in the document of `root` (card-form.js
+// `cardFieldNodes`): a card number, holder, expiry or CVC is never a login or registration field,
+// even in a form that also signs the user up or in. Groups are found document-wide whatever part
+// of the page a caller scans, so a field is a card field or not wherever it is looked at.
+// card-form.js loads after this file and builds on it, so it is looked up when a page is scanned,
+// not when this file loads; a context without it has no checkout groups.
+function cardFormModule() {
+  if (typeof require === 'function') return require('./card-form.js');
+  return typeof mypassCardForm !== 'undefined' ? mypassCardForm : null;
+}
+
+function checkoutCardNodes(root) {
+  const cardForm = cardFormModule();
+  const doc = (root && root.ownerDocument) || root || document;
+  return cardForm ? cardForm.cardFieldNodes(doc) : new Set();
+}
+
 // Returns every field the inline icon may attach to. Deliberately looser than the old
 // findLoginForm: a password field no longer has to sit inside a <form>, and a username
 // field is emitted even when no password field exists, so identifier-first login screens
@@ -265,11 +282,13 @@ function findFillableFields(root) {
   }
 
   const formScope = (passwords[0] && passwords[0].closest && passwords[0].closest('form')) || scope;
+  let cardNodes = null;
+  const isCardField = (input) => (cardNodes = cardNodes || checkoutCardNodes(scope)).has(input);
   const usernameCandidates = Array.from(
     formScope.querySelectorAll(
       'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
     )
-  ).filter(isFieldVisible).filter((input) => !isAddressContactField(input, formScope));
+  ).filter(isFieldVisible).filter((input) => !isAddressContactField(input, formScope) && !isCardField(input));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
   // password field IS present, its presence is itself strong evidence that the nearby text
@@ -285,7 +304,7 @@ function findFillableFields(root) {
   // above and can win findBestUsernameInput on a 2FA-only page. Classify it as otp and
   // drop the duplicate rather than letting one element carry two icons.
   const otp = findOtpField(scope);
-  if (otp) {
+  if (otp && !isCardField(otp)) {
     const duplicate = fields.findIndex((field) => field.input === otp);
     if (duplicate >= 0) fields.splice(duplicate, 1);
     fields.push({ input: otp, kind: 'otp' });
@@ -358,9 +377,14 @@ function findAutofillOfferFields(doc) {
   if (otps.length > 1 || (otpInput && (!offerFieldWritable(otpInput)
     || (otpInput.tagName !== 'TEXTAREA' && !['text', 'tel', 'number'].includes(otpInput.type))))) return null;
 
+  // The form's card fields, from the controls already collected. These are inputs and textareas
+  // only, so a split expiry with one <select> half is not seen as a pair here and its input half
+  // can stay a candidate (a rare layout; the sweep must not query the document again for it).
+  const cardForm = cardFormModule();
+  const cardNodes = cardForm ? cardForm.formCardFieldNodes(associated) : new Set();
   const usernames = fields.filter((node) => node !== otpInput && !ambiguousCodes.has(node)
     && node.tagName === 'INPUT' && ['text', 'email', 'tel'].includes(node.type) && offerFieldWritable(node)
-    && !isAddressContactField(node, form) && !isSensitiveFieldHint(node));
+    && !isAddressContactField(node, form) && !isSensitiveFieldHint(node) && !cardNodes.has(node));
   const usernameInput = findBestUsernameInput(usernames, form);
   if (usernameInput && usernames.some((node) => node !== usernameInput
     && scoreUsernameLikeness(node, form) === scoreUsernameLikeness(usernameInput, form))) return null;
@@ -764,6 +788,7 @@ var mypassFormDetection = {
   identityFieldHint,
   isSensitiveFieldHint,
   isSensitivePasswordHint,
+  checkoutCardNodes,
   isCurrentPasswordHint,
   isConfirmPasswordHint,
   isControlShown,

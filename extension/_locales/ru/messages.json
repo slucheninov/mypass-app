@@ -1138,6 +1138,12 @@
   "panelNoAddresses": {
     "message": "В MyPass нет людей и адресов"
   },
+  "panelNoCards": {
+    "message": "В MyPass нет карт"
+  },
+  "cardGeneric": {
+    "message": "Карта"
+  },
   "promptFormFields": {
     "message": "Поля формы"
   },

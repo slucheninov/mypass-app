@@ -1590,6 +1590,78 @@ async function identityFill(message, sender) {
   return { type: "identity", address };
 }
 
+// --- Payment cards in the checkout field menu --------------------------------------------------
+//
+// The card number field's menu lists every Card entry (cards are not URL-matched) as brand, last
+// four and holder; only a row the user chose comes back whole, for the asking https top-frame
+// document (isIdentitySender). `showCards` is re-read per request, so turning it off stops both at
+// once. Never log a reply or a request of this section: a `card` reply carries the number and CVV.
+const CARD_LIST_LIMIT = 50;
+const CARD_ID_PREFIX = "card-v1:";
+const CARD_ID_MAX = 200;
+const CARD_BRAND_MAX = 40;
+const CARD_HOLDER_ROW_MAX = 200;
+const CARD_HOLDER_MAX = 256;
+const CARD_EXPIRY_MAX = 32;
+
+function cardError(code) { return { type: "error", code }; }
+
+function isCardId(value) {
+  return typeof value === "string" && value.startsWith(CARD_ID_PREFIX) && value.length <= CARD_ID_MAX;
+}
+
+function cardSummaryRow(row) {
+  if (!row || !isCardId(row.id) || typeof row.last4 !== "string" || !/^\d{4}$/.test(row.last4)) return null;
+  return {
+    id: row.id,
+    brand: typeof row.brand === "string" && row.brand && row.brand.length <= CARD_BRAND_MAX ? row.brand : null,
+    last4: row.last4,
+    holder: typeof row.holder === "string" ? row.holder.slice(0, CARD_HOLDER_ROW_MAX) : "",
+  };
+}
+
+async function cardSuggestions(sender) {
+  if (!(await readAutofillSettings()).showCards) return cardError("card_disabled");
+  const response = await sendNativeMessageWithPairing({ type: "listCards", url: sender.url });
+  if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (!response || response.type !== "cardList" || !Array.isArray(response.cards)) {
+    return cardError("card_unavailable");
+  }
+  return { type: "cardList", cards: response.cards.map(cardSummaryRow).filter(Boolean).slice(0, CARD_LIST_LIMIT) };
+}
+
+// The chosen card's values with a checked shape. Without a usable number there is nothing to
+// fill; an optional value of the wrong shape is left out rather than written into the page.
+function sanitizedCard(card) {
+  if (!card || typeof card.number !== "string" || !/^\d{12,19}$/.test(card.number)) return null;
+  const text = (value, max) => (typeof value === "string" && value.length <= max ? value : "");
+  let expiryMonth = Number.isInteger(card.expiryMonth) && card.expiryMonth >= 1 && card.expiryMonth <= 12
+    ? card.expiryMonth : null;
+  let expiryYear = Number.isInteger(card.expiryYear) && card.expiryYear >= 2000 && card.expiryYear <= 2099
+    ? card.expiryYear : null;
+  if (expiryMonth === null || expiryYear === null) expiryMonth = expiryYear = null;
+  return {
+    number: card.number,
+    holder: text(card.holder, CARD_HOLDER_MAX),
+    expiry: text(card.expiry, CARD_EXPIRY_MAX),
+    expiryMonth,
+    expiryYear,
+    cvv: typeof card.cvv === "string" && /^\d{0,8}$/.test(card.cvv) ? card.cvv : "",
+  };
+}
+
+async function cardFill(message, sender) {
+  if (!isCardId(message.id)) return cardError("card_unavailable");
+  if (!(await readAutofillSettings()).showCards) return cardError("card_disabled");
+  const response = await sendNativeMessageWithPairing({ type: "fillCard", id: message.id, url: sender.url });
+  if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (!response || response.type !== "card" || !response.card || response.card.id !== message.id) {
+    return cardError("card_unavailable");
+  }
+  const card = sanitizedCard(response.card);
+  return card ? { type: "card", card } : cardError("card_unavailable");
+}
+
 // --- Pending prompts: save a login, save a 2FA seed, open settings ---------------------------
 //
 // The background owns every prompt record. A content script only *asks* (requestPrompt /
@@ -3365,6 +3437,15 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     }
     const operation = message.type === "getIdentitySuggestions" ? identitySuggestions() : identityFill(message, sender);
     operation.then(sendResponse).catch(() => sendResponse(addressError("address_unavailable")));
+    return true;
+  }
+  if (message && (message.type === "getCardSuggestions" || message.type === "fillCard")) {
+    if (!isIdentitySender(message, sender)) {
+      sendResponse(cardError("card_unauthorized"));
+      return true;
+    }
+    const operation = message.type === "getCardSuggestions" ? cardSuggestions(sender) : cardFill(message, sender);
+    operation.then(sendResponse).catch(() => sendResponse(cardError("card_unavailable")));
     return true;
   }
   if (message && message.type === 'addressFormReport') {
