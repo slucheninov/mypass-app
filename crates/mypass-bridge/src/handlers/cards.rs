@@ -792,9 +792,12 @@ mod tests {
         assert_eq!(save(&f, "4242424242424242", &b), Response::CardSaved);
         assert_eq!(save(&f, "000000000000", &b), Response::CardSaved);
         let count = entry_count(&f);
+        f.session.flush().unwrap();
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
         assert_eq!(save(&f, "4242424242424242", &b), Response::CardAlreadySaved);
         assert_eq!(save(&f, "0000 0000 0000", &b), Response::CardAlreadySaved);
         assert_eq!(entry_count(&f), count);
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
     }
 
     #[test]
