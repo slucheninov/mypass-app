@@ -641,15 +641,16 @@ change is done.
 
   The save card (`shared/card-save-sheet.js`, "Save this card?") mounts through `mountPageSheet`
   in a closed shadow root under `<html>`. Save and Never need a trusted click after 500 ms of
-  stable visibility, an unseen panel retires after 1.5 s and the card expires after 60 s. Its
-  first visibility receipt consumes the capture, so a card shows at most once. A card pushed aside
+  stable visibility, an unseen panel retires after 1.5 s and the card's actions end 60 s after
+  the worker prepares it. Its first visibility receipt consumes the capture, so a card shows at
+  most once. A card pushed aside
   before it was seen (`preempted`) keeps the capture and is retried when the higher-priority sheet
   ends. Priority is passkey sheet, autofill offer, social save card, then the card save card. The
-  page asks the worker on load, on a route change (at once, also for a new path), on a worker
-  retry, and on a trusted focus or visibility return. The last two triggers are throttled to once
-  per 30 s per document. A show declined while hidden or behind a higher-priority sheet keeps one
-  trailing retry for the end of that interval, and same-path query or fragment rewrites keep that
-  throttle window. Save sends `saveCard` with the binding. The bridge checks it under the session
+  page asks the worker on load, on a route change to a new path and on a correlated worker
+  `cardSaveRetry`, each at once, and on a trusted focus or visibility return. The focus and
+  visibility triggers are throttled to once per 30 s per document. A show declined while hidden
+  or behind a higher-priority sheet keeps one trailing retry, which waits until 30 s after the
+  last request, and same-path query or fragment rewrites keep that throttle window. Save sends `saveCard` with the binding. The bridge checks it under the session
   lock and answers `cardAlreadySaved` without writing for a live card with the same digits,
   `cardSaveStale` for another vault and `locked` while locked (both shown as "MyPass is locked").
   Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
@@ -669,8 +670,12 @@ change is done.
       earliest deadline, a sweep when the worker starts and removal when a landing sees an expired
       capture. If the alarm or a storage write fails, the number can stay in
       `chrome.storage.session` past the cutoff until a later sweep, while it can no longer be
-      offered. After the visible receipt the number lives only in the worker's sheet record in
-      memory until the sheet retires, up to 60 s after mount, which can be past the cutoff.
+      offered. After the visible receipt the number is held in memory by the worker's sheet
+      record. The 60 s deadline, set before the mount, cuts off the card's actions; it does not
+      bound retention. The record drops the number when the sheet retires, on an action, a
+      navigation, a lock or a scheduled timer callback at the deadline, so it can briefly outlive
+      the deadline. A claimed Save also holds its own copy of the number while its native request
+      is in flight. Both can extend past the 10-minute cutoff.
     - The session storage access level stays `TRUSTED_CONTEXTS`, so the `chrome.storage.session`
       API is not exposed to content scripts. This is an extension API boundary, not protection
       against a compromised renderer or browser process.
