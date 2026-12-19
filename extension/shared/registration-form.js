@@ -694,7 +694,7 @@ var mypassRegistrationForm = (() => {
       const current = formFor(doc, selection.anchor, findOptions);
       const field = current && current.fields.find((candidate) => candidate.node === node);
       if (!field || field.kind !== control.kind || !isFillKind(field.kind)) continue;
-      if (!addressForm.fillable(node)) continue;
+      if (!addressForm.fillable(node) || formDetection.isLiveCardField(node, doc)) continue;
       let value = PERSON_KINDS.has(field.kind)
         ? personValueFor(node, field.kind, profile)
         : addressForm.valueFor({ node, token: tokenFor(field) }, profile);

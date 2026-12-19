@@ -244,7 +244,7 @@ var mypassAddressForm = (() => {
       // input/change handlers may synchronously replace other controls. Recheck
       // before each write instead of following stale references into a new form.
       if (!valid()) return { type: 'error', code: 'address_form_changed', filled };
-      if (!fillable(control.node)) continue;
+      if (!fillable(control.node) || formDetection.isLiveCardField(control.node, doc)) continue;
       // Earlier change handlers can repopulate a dependent select without
       // replacing its node. Match the current options now, never a cached value
       // that could clear the select after its option was removed.

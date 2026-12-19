@@ -34,10 +34,14 @@ var mypassCardForm = (() => {
     if (control.tagName === 'INPUT' && !INPUT_TYPES.has(control.type)) return null;
 
     let kind = null;
-    const tokens = (control.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
+    const tokens = autocompleteTokens(control);
     const token = tokens.find((part) => part.startsWith('cc-'));
     if (token) {
       kind = AUTOCOMPLETE_KINDS[token] || null;
+    } else if (tokens.some((part) => part !== 'one-time-code' && NON_CARD_TOKENS.has(part))) {
+      // The page says this is a username, email, password, phone, birthday or address field.
+      // A one-time-code token alone does not: a page that marks its CVC so stays a checkout.
+      return null;
     } else {
       const hints = formDetection.controlHints(control);
       const entry = FIELD_HINTS.find(([, pattern]) => hints.some((hint) => pattern.test(hint)));
@@ -48,20 +52,49 @@ var mypassCardForm = (() => {
     return kind;
   }
 
-  // A hint that is only a bare part name ("Month", "MM", "Year") or a short code that other
-  // forms use too ("cid" for a customer id, "exp") names a card field only inside a checkout group.
-  const AMBIGUOUS_ALONE = /^(?:month|monat|mm|місяць|месяц|year|jahr|yy|yyyy|рік|год|cid|exp)$/;
+  // An autocomplete token that says what a field is, and that it is not a card field: a page that
+  // marks a field username, email, a password, a one-time code, a phone number, a birthday or an
+  // address part is believed over any name, id or label that looks like a card's.
+  const NON_CARD_TOKENS = new Set(['username', 'email', 'current-password', 'new-password', 'one-time-code',
+    'tel', 'tel-national', 'tel-local', 'bday', 'bday-day', 'bday-month', 'bday-year', 'postal-code',
+    'street-address', 'address-line1', 'address-line2', 'address-line3']);
+  // Labels that name a card field on their own, in any form, with no checkout around them. Short
+  // codes ("cvc", "cid", "exp") and bare part names ("Month", "MM") are not among them: other forms
+  // use them too (a "customer_cid", a "login_exp"), so they count only with card context.
+  const CLEAR_CARD_HINT = words('card ?numbers?|cc ?num(?:ber)?|credit ?card|debit ?card|card ?holder(?: name)?'
+    + '|name on (?:the )?card|card (?:security |verification )?code|card cvc|card cvv|card ?exp(?:iry|iration)?(?: date)?'
+    + '|exp(?:iry|iration) date|expiry|expiration|valid thru'
+    + '|kartennummer|karteninhaber|name auf der karte|kartenprüfnummer|prüfnummer|gültig bis|ablaufdatum'
+    + '|номер картки|власник картки|ім я на картці|термін дії|строк дії|номер карты|держатель карты|имя на карте|срок действия');
+  const SHORT_CARD_HINT = /^(?:cvc2?|cvv2?|csc|cid|exp)$/;
 
-  // Whether a control names itself a card field (a cc-* autocomplete token, or a card number,
-  // holder, expiry or CVC label) whatever its state: unlike fieldKind, a hidden, disabled,
-  // read-only, password-typed or otherwise unfillable control counts too. Used where a value is
-  // read rather than written, so a card field never leaves the page as a login.
+  function autocompleteTokens(control) {
+    return (control.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
+  }
+
+  // Whether a control says it is a card field by itself: a cc-* token, or a clear card label and
+  // no explicit non-card token.
+  function namesCardRole(control) {
+    const tokens = autocompleteTokens(control);
+    if (tokens.some((token) => token.startsWith('cc-'))) return true;
+    if (tokens.some((token) => NON_CARD_TOKENS.has(token))) return false;
+    return formDetection.controlHints(control).some((hint) => CLEAR_CARD_HINT.test(hint));
+  }
+
+  // Whether a control is a card field whatever its state: unlike fieldKind, a hidden, disabled,
+  // read-only, password-typed or otherwise unfillable control counts too. Used before a login,
+  // address or code is read from or written into a control, so a card field never takes one.
+  // A short code hint ("cvc" as a whole name) counts only with card context: another control
+  // of the same form names itself a card field.
   function hasCardRole(control) {
     if (!control || typeof control.getAttribute !== 'function') return false;
-    const tokens = (control.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\s+/);
-    if (tokens.some((token) => token.startsWith('cc-'))) return true;
-    const hints = formDetection.controlHints(control).filter((hint) => !AMBIGUOUS_ALONE.test(hint));
-    return FIELD_HINTS.some(([, pattern]) => hints.some((hint) => pattern.test(hint)));
+    if (namesCardRole(control)) return true;
+    const tokens = autocompleteTokens(control);
+    if (tokens.some((token) => NON_CARD_TOKENS.has(token))) return false;
+    if (!formDetection.controlHints(control).some((hint) => SHORT_CARD_HINT.test(hint))) return false;
+    const form = control.form;
+    return !!form && formDetection.formControlList(form)
+      .some((peer) => peer !== control && typeof peer.getAttribute === 'function' && namesCardRole(peer));
   }
 
   function groupFields(fields) {
@@ -122,7 +155,7 @@ var mypassCardForm = (() => {
       }
       const accepted = fields && groupFields(fields);
       if (accepted) {
-        const container = ancestors.find((parent) => accepted.every(({ node: field }) => parent.contains(field)));
+        const container = ancestors.find((parent) => accepted.every(({ node: field }) => formDetection.nodeContains(parent, field)));
         groups.push({ container, formElement: null, fields: accepted });
       }
     }
@@ -132,7 +165,7 @@ var mypassCardForm = (() => {
   function groupFor(doc, node) {
     if (!node) return null;
     const form = node.tagName === 'FORM' ? node : node.form || node.closest?.('form');
-    return find(doc).find((group) => group.formElement ? group.formElement === form : group.container.contains(node)) || null;
+    return find(doc).find((group) => group.formElement ? group.formElement === form : formDetection.nodeContains(group.container, node)) || null;
   }
 
   // Store node references and kinds at the user's selection so later DOM changes can be checked.

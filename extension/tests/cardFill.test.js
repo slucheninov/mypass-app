@@ -299,3 +299,29 @@ test("an icon whose field changed role through attributes alone no longer fits i
   name.removeAttribute("autocomplete");
   assert.equal(iconKindFits("card", name, ...sets(true)), false);
 });
+
+test("login, password and code writes skip a target that became a card field after the menu opened", () => {
+  const { parseHtml } = require("./miniDom.js");
+  const { withoutCardFields, iconKindFits } = require("../content.js");
+  const doc = parseHtml(`<form><label>Card number<input type="text" id="number" disabled></label>
+    <label>Month<input type="text" id="month"></label><label>Year<input type="text" id="year"></label>
+    <label>Login<input type="text" id="user"></label><input type="password" id="password">
+    <label>Code<input type="text" id="otp" autocomplete="one-time-code"></label></form>`);
+  for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
+  const el = (id) => doc.getElementById(id);
+  const targets = { usernameInput: el("month"), passwordInput: el("password"), otpInput: el("otp") };
+  // The menu was opened (or the fill asked for) while nothing here was a card field.
+  assert.deepEqual(withoutCardFields(targets), targets);
+  // Then the card number mounts: Month is the card's expiry now and takes no username.
+  el("number").removeAttribute("disabled");
+  assert.deepEqual(withoutCardFields(targets), { usernameInput: null, passwordInput: el("password"), otpInput: el("otp") });
+  // A password field the page turns into a masked CVC, and a code field turned into the CVC.
+  el("password").setAttribute("autocomplete", "cc-csc");
+  el("otp").setAttribute("autocomplete", "cc-csc");
+  assert.deepEqual(withoutCardFields(targets), { usernameInput: null, passwordInput: null, otpInput: null });
+  // Other targets are untouched, and missing targets stay missing.
+  assert.deepEqual(withoutCardFields({ usernameInput: el("user"), passwordInput: null, otpInput: null }),
+    { usernameInput: el("user"), passwordInput: null, otpInput: null });
+  // A login icon on the now-masked CVC no longer fits, even though it is no checkout fill target.
+  assert.equal(iconKindFits("password", el("password"), new Set(), new Set()), false);
+});

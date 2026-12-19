@@ -397,7 +397,20 @@
   // Checked by each sweep, and again when an icon is activated and when its menu reply arrives,
   // because a page can change a field's role through its attributes alone, which schedules no sweep.
   function iconKindFits(kind, input, cardInputs, cardNodes) {
-    return kind === 'card' ? cardInputs.has(input) : !cardNodes.has(input);
+    return kind === 'card' ? cardInputs.has(input)
+      : !cardNodes.has(input) && !shared.cardForm.hasCardRole(input);
+  }
+
+  // The login, password and code targets of a fill, minus any control that is a card field right
+  // now (form-detection.js `isLiveCardField`). Taken right before the writes, so a field that
+  // became a checkout field while the menu was open or the fill reply was on its way gets nothing.
+  function withoutCardFields(targets) {
+    const keep = (input) => (input && !shared.formDetection.isLiveCardField(input) ? input : null);
+    return {
+      usernameInput: keep(targets.usernameInput),
+      passwordInput: keep(targets.passwordInput),
+      otpInput: keep(targets.otpInput),
+    };
   }
 
   // The inline icons a sweep takes down before it attaches any: a card icon whose field is no
@@ -914,7 +927,7 @@
           [usernameInput, message.username], [passwordInput, message.password], [otpInput, message.totp]
         ]) {
           if (!node || typeof value !== 'string' || !value) continue;
-          if (!stillEligible(attempt, written)) return;
+          if (!stillEligible(attempt, written) || shared.formDetection.isLiveCardField(node)) return;
           setNativeValue(node, value);
           written.set(node, value);
         }
@@ -2662,7 +2675,8 @@
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
           onSelect: (event, entryId) => {
-            if (location.href !== pageUrl) {
+            // The field may have become a checkout field since the menu opened.
+            if (location.href !== pageUrl || !iconStillFits(input, kind)) {
               closePanel();
               return;
             }
@@ -2688,6 +2702,10 @@
               if (requestId !== panelRequestId) return;
               const outcome = classifyGeneratePasswordResponse(genResponse);
               if (outcome.action === 'fill') {
+                if (shared.formDetection.isLiveCardField(input)) {
+                  closePanel();
+                  return;
+                }
                 fillGeneratedPassword(document, input, outcome.password, setNativeValue);
                 showSaveHint(input);
                 closePanel();
@@ -2904,7 +2922,10 @@
         // See resolveApplyFillTargets for the priority order and for why a
         // `fillTarget: 'newPassword'` message must never fall back to the first password
         // field on the page.
-        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, document);
+        // Each target is checked once more right before the writes: a field that became a
+        // checkout card field meanwhile gets no login, password or code (withoutCardFields).
+        const { usernameInput, passwordInput, otpInput } = withoutCardFields(
+          resolveApplyFillTargets(message, target, document));
 
         if (usernameInput && message.username) {
           setNativeValue(usernameInput, message.username);
@@ -3213,7 +3234,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
-      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits,
+      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits, withoutCardFields,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

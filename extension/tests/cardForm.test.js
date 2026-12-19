@@ -323,9 +323,74 @@ test('a control named after a form member cannot hide the checkout from the offe
 test('a card role counts for a read value whatever the control state, a bare part name only in a checkout', () => {
   const doc = parseHtml(`<form><input id="disabled" autocomplete="cc-number" disabled>
     <input id="hidden" type="hidden" name="card_number"><input id="cvc" type="password" autocomplete="cc-csc">
-    <label>Security code<input id="code" readonly></label>
+    <label>Card security code<input id="code" readonly></label>
     <label>Month<input id="month"></label><input id="cid" name="cid"><input id="email" type="email" name="email"></form>`);
   const role = (id) => cardForm.hasCardRole(doc.getElementById(id));
   assert.deepEqual(['disabled', 'hidden', 'cvc', 'code', 'month', 'cid', 'email'].map(role),
-    [true, true, true, true, false, false, false]);
+    [true, true, true, true, false, true, false]);
+});
+
+test('short card codes in login names are not card roles; an explicit non-card token wins', () => {
+  const doc = parseHtml(`<form><label>Customer ID<input id="a" name="customer_cid"></label>
+    <input id="b" name="login_exp"><input id="c" name="customer_cid" autocomplete="username">
+    <input id="d" name="login_exp" autocomplete="username"><input id="e" name="cvc">
+    <input id="f" name="card_number" autocomplete="username"><input id="g" type="password" name="password"></form>
+    <form><input id="number" autocomplete="cc-number"><input id="cvc" name="cvc"><input id="cid" name="cid">
+    <input id="user" name="cvv" autocomplete="username"><label>Name on card<input id="holder"></label></form>`);
+  const role = (id) => cardForm.hasCardRole(doc.getElementById(id));
+  // No card context and no clear card label: login names keep their values.
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(role), [false, false, false, false, false, false, false]);
+  // cc-* and clear labels count alone; whole short codes count beside a card field; username wins.
+  assert.deepEqual(['number', 'cvc', 'cid', 'user', 'holder'].map(role), [true, true, true, false, true]);
+
+  // An ordinary login named customer_cid saves its username.
+  const { submittedLoginValues } = require('../content.js');
+  const page = withLayout(parseHtml(`<form><label>Customer ID<input id="user" name="customer_cid" autocomplete="username"></label>
+    <input type="password" id="password"></form>`));
+  const found = login.findLoginForm(page);
+  assert.equal(found.usernameInput.id, 'user');
+  found.usernameInput.value = 'C-1001';
+  found.passwordInput.value = 'pw';
+  assert.deepEqual(submittedLoginValues(found, login.checkoutCardNodes(page)), { username: 'C-1001', password: 'pw' });
+});
+
+test('a password-masked CVC is never a login password, for the icons or the offer', () => {
+  const doc = withLayout(parseHtml(`<form method="post"><label>Email<input type="email" id="email"></label>
+    <input type="password" id="cvc" autocomplete="cc-csc"><button type="submit">Pay</button></form>`));
+  assert.deepEqual(login.findFillableFields(doc).map(({ input }) => input.id), ['email']);
+  assert.equal(login.findLoginForm(doc), null);
+  assert.equal(login.findAutofillOfferFields(doc), null);
+  assert.equal(login.isLiveCardField(doc.getElementById('cvc')), true);
+  assert.equal(login.isLiveCardField(doc.getElementById('email')), false);
+});
+
+test('an address fill skips a control that turned into a card field during the fill', () => {
+  const addressForm = require('../shared/address-form.js');
+  const doc = withLayout(parseHtml(`<form><input id="name" autocomplete="name"><input id="org" autocomplete="organization">
+    <input id="street" autocomplete="address-line1"></form>`));
+  const written = [];
+  const result = addressForm.apply(doc, addressForm.collect(doc), '0',
+    { fullName: 'Example Person', organization: 'Example Ltd', addressLine1: '12 Example Street' }, (node, value) => {
+      node.value = value;
+      written.push(node.id);
+      // The page relabels the organization field as the card's holder name after the first write.
+      if (node.id === 'name') doc.getElementById('org').setAttribute('aria-label', 'Name on card');
+    });
+  assert.deepEqual(written, ['name', 'street']);
+  assert.equal(result.filled, 2);
+});
+
+test('a card fill skips a target the page marks as a login field during the fill', () => {
+  const doc = checkout(`${NUMBER}${HOLDER}<input id="cvc" name="cvc" autocomplete="cc-csc">`);
+  const snapshot = selection(doc);
+  const written = [];
+  const count = cardForm.fillSelection(doc, snapshot, { ...CARD, cvv: '123' }, (node, value) => {
+    node.value = value;
+    written.push(node.id);
+    // After the number is written the page turns the CVC box into its username field.
+    if (node.id === 'number') doc.getElementById('cvc').setAttribute('autocomplete', 'username');
+  }, { stillCurrent: () => true });
+  assert.deepEqual(written, ['number', 'holder']);
+  assert.equal(count, 2);
+  assert.equal(doc.getElementById('cvc').value, '');
 });
