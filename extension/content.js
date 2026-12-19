@@ -1243,14 +1243,16 @@
     }
 
     function checkRoute() {
-      if (location.href === pageUrl) return false;
-      const previous = pageUrl;
+      if (location.href === pageUrl) return;
+      const changedPath = pathKey(pageUrl) !== pathKey(location.href);
+      const preserveThrottle = needsRetry && !changedPath;
       pageUrl = location.href;
-      clearRetryTimer();
-      needsRetry = false;
+      // The wake stays pending until a request actually starts. A query or fragment rewrite
+      // updates the URL of a pending retry while keeping its throttle window.
+      needsRetry = true;
       queued = null;
-      if (pathKey(previous) !== pathKey(pageUrl)) dismissMounted();
-      return true;
+      if (changedPath) dismissMounted();
+      return { preserveThrottle };
     }
 
     function clearRetryTimer() {
@@ -1284,13 +1286,19 @@
     }
 
     function onRoute(event) {
-      if (event.isTrusted === true && checkRoute()) void ask();
+      if (event.isTrusted !== true) return;
+      const route = checkRoute();
+      if (!route) return;
+      if (route.preserveThrottle) activate();
+      else void ask();
     }
 
-    // A refused show keeps one trailing activation pending. The worker rechecks the live
-    // capture when the interval ends. An ordinary focus or visibility event creates no timer.
+    // A refused show or a deferred route request keeps one trailing activation pending.
+    // The worker rechecks the live capture when the interval ends.
     function activate() {
-      if (disposed || !started || !pageActive || document.hidden) return;
+      if (disposed || !started) return;
+      checkRoute();
+      if (!pageActive || document.hidden) return;
       const lastAttempt = needsRetry ? lastRequestEnd : lastActivationEnd;
       const wait = lastAttempt + CARD_SAVE_ACTIVATION_INTERVAL_MS - now();
       if (wait <= 0) {
@@ -1298,17 +1306,15 @@
       } else if (needsRetry && !inFlight && retryTimer === undefined) {
         retryTimer = window.setTimeout(() => {
           retryTimer = undefined;
-          if (!checkRoute() && needsRetry) activate();
+          if (needsRetry) activate();
         }, wait);
       }
     }
 
     function onActivation(event) {
       if (event.isTrusted !== true) return;
-      const routed = checkRoute();
       if (document.hidden) clearRetryTimer();
-      else if (routed) void ask();
-      else activate();
+      activate();
     }
 
     function onPageHide(event) {
@@ -1320,7 +1326,7 @@
     function onPageShow(event) {
       if (event.isTrusted !== true) return;
       pageActive = true;
-      if (needsRetry) onActivation(event);
+      if (needsRetry || location.href !== pageUrl) activate();
     }
 
     const events = [

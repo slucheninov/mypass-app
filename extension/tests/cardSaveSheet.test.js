@@ -434,6 +434,84 @@ test("a landing that stays visible after two hidden refusals retries without ano
   assert.equal(p.requests.length, 3);
 });
 
+test("a refused show survives query and fragment rewrites while the landing is hidden", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  assert.deepEqual(await capture(), { type: "ok" });
+  const p = cardPage({ hidden: true, now: () => Date.now(), send: (msg) => request(msg, frames.get(7)) });
+  chrome.tabs.sendMessage = async (tabId, message, target) => {
+    delivered.push({ tabId, message, target });
+    return p.controller.handleMessage(message, worker);
+  };
+  p.controller.start();
+  p.setHidden(false);
+  p.setHidden(true);
+  await settle();
+  assert.equal(shows().length, 1);
+  assert.deepEqual(p.shown, []);
+  assert.ok(pending());
+
+  p.navigate(landingUrl + "?utm=x");
+  const rewritten = landingUrl + "?utm=x#receipt";
+  p.navigate(rewritten, "hashchange");
+  frames.set(7, { ...landed, url: rewritten });
+  t.mock.timers.tick(1000);
+  p.setHidden(false);
+  p.win.dispatch("focus");
+  t.mock.timers.tick(28_999);
+  await settle();
+  assert.equal(p.requests.length, 1);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 1);
+
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(p.shown.length, 1, "the rewritten landing mounts without another activation");
+  assert.deepEqual(p.requests.at(-1), { type: "cardSaveRequest", url: rewritten });
+  assert.equal(p.requests.length, 2);
+  assert.equal(calls.filter(({ type }) => type === "cardExists").length, 2);
+  assert.deepEqual(await receipt(frames.get(7)), { type: "ok" });
+  assert.equal(pending(), undefined);
+});
+
+for (const returnDelay of [1000, 30_000]) {
+  test(`a route request skipped while hidden runs when the landing returns after ${returnDelay} ms`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+    const p = cardPage({ hidden: true, now: () => Date.now() });
+    p.controller.start();
+    p.setHidden(false);
+    await p.reply();
+    p.setHidden(true);
+    const newPath = "https://shop.example/receipt";
+    p.navigate(newPath);
+    t.mock.timers.tick(returnDelay);
+    assert.equal(p.requests.length, 1);
+    p.setHidden(false);
+    if (returnDelay < 30_000) {
+      assert.equal(p.requests.length, 1);
+      t.mock.timers.tick(30_000 - returnDelay);
+    }
+    assert.deepEqual(p.requests.slice(1), [{ type: "cardSaveRequest", url: newPath }]);
+    await p.reply();
+  });
+}
+
+test("a trailing activation uses a URL changed without a navigation event", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
+  const p = cardPage({ hidden: true, now: () => Date.now() });
+  p.controller.start();
+  p.setHidden(false);
+  p.setHidden(true);
+  assert.equal(p.controller.handleMessage(show, worker), undefined);
+  await p.reply();
+  p.setHidden(false);
+  const rewritten = landingUrl + "?order=1";
+  p.location.href = rewritten;
+  t.mock.timers.tick(29_999);
+  assert.equal(p.requests.length, 1);
+  t.mock.timers.tick(1);
+  assert.deepEqual(p.requests.slice(1), [{ type: "cardSaveRequest", url: rewritten }]);
+  await p.reply();
+});
+
 test("a show declined for a higher-priority sheet retries after it closes without a focus event", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 6000 });
   const p = cardPage({ now: () => Date.now() });
