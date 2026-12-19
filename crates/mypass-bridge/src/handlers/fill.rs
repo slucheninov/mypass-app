@@ -51,7 +51,7 @@ pub(super) fn take(mut s: Zeroizing<String>) -> String {
 }
 
 /// Records the use of an entry: access time and count, never marks the vault dirty.
-pub(super) fn touch(ctx: &Ctx<'_>, id: Uuid) -> Result<(), Response> {
+fn touch(ctx: &Ctx<'_>, id: Uuid) -> Result<(), Response> {
     ctx.deps
         .session
         .touch(|db, now| db.mark_accessed(id, now))

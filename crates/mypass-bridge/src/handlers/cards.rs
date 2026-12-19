@@ -4,6 +4,8 @@ use mypass_core::card::{card_brand, card_digits, card_last4, parse_card_expiry};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::{CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER};
+use mypass_session::session::{CredentialUse, SessionError, VaultSession};
+use mypass_session::settings::SettingsStore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -12,7 +14,7 @@ use crate::service::Ctx;
 use crate::views::{error, parse_wire_id, session_error_response, wire_id};
 
 use super::browse;
-use super::fill::{is_https_website_url, take, touch};
+use super::fill::{is_https_website_url, take};
 
 const CARD_ID_PREFIX: &str = "card-v1:";
 const HTTPS_REQUIRED: &str = "card autofill requires an HTTPS URL";
@@ -62,17 +64,30 @@ pub(crate) fn fill_card(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
     let Some((wanted_incarnation, uuid)) = parse_card_reference(ctx, id) else {
         return error(NOT_FOUND);
     };
-    let found = ctx.deps.session.with_db_and_incarnation(|db, incarnation| {
-        if incarnation != wanted_incarnation {
-            return None;
-        }
-        let entry = live_cards(db).find(|entry| entry.uuid == uuid)?;
-        let number = card_digits(entry.field(CARD_NUMBER)?)?;
+    fill_card_for_incarnation(
+        &ctx.deps.session,
+        &ctx.deps.settings,
+        id,
+        wanted_incarnation,
+        uuid,
+    )
+}
+
+fn fill_card_for_incarnation(
+    session: &VaultSession,
+    settings: &SettingsStore,
+    id: &str,
+    wanted_incarnation: u64,
+    uuid: Uuid,
+) -> Response {
+    let found = session.use_credential_if_incarnation(wanted_incarnation, settings, |db| {
+        let entry = live_cards(db).find(|entry| entry.uuid == uuid).ok_or(())?;
+        let number = entry.field(CARD_NUMBER).and_then(card_digits).ok_or(())?;
         let holder = Zeroizing::new(entry.field(CARD_HOLDER).unwrap_or("").trim().to_owned());
         let expiry = Zeroizing::new(entry.field(CARD_EXPIRY).unwrap_or("").to_owned());
         let cvv = Zeroizing::new(entry.field(CARD_CVV).unwrap_or("").to_owned());
         let parsed = parse_card_expiry(&expiry);
-        Some(Box::new(ExtensionCard {
+        let card = Box::new(ExtensionCard {
             id: id.to_owned(),
             number: take(number),
             holder: take(holder),
@@ -80,38 +95,68 @@ pub(crate) fn fill_card(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
             expiry_month: parsed.map(|value| value.month),
             expiry_year: parsed.map(|value| value.year),
             cvv: take(cvv),
-        }))
+        });
+        Ok(CredentialUse {
+            result: card,
+            entry_id: uuid,
+            sign_in: None,
+        })
     });
-    let card = match found {
-        Ok(Some(card)) => card,
-        Ok(None) => return error(NOT_FOUND),
-        Err(e) => return session_error_response(&e),
-    };
-    if let Err(response) = touch(ctx, uuid) {
-        return response;
+    match found {
+        Ok(Ok(card)) => Response::Card { card },
+        Ok(Err(())) | Err(SessionError::NotFound) => error(NOT_FOUND),
+        Err(e) => session_error_response(&e),
     }
-    Response::Card { card }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
 
     use mypass_core::entry_ext::GENERATOR_HISTORY_GROUP_UUID;
-    use mypass_kdbx::{Entry, Timestamp};
+    use mypass_kdbx::{Entry, PlainFileIo, Timestamp};
     use mypass_session::fields::{CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER};
-    use mypass_session::session::LockReason;
+    use mypass_session::scheduler::{Job, ManualScheduler, Scheduler, TaskHandle};
+    use mypass_session::session::{LockReason, SessionDeps, VaultSession};
+    use mypass_session::settings::SettingsStore;
+    use secrecy::SecretString;
     use uuid::Uuid;
 
     use crate::protocol::{ExtensionCard, ExtensionCardSummary, Request, Response};
     use crate::testing::{
         error_message, fx_with_db, sample_database, sample_fx, send, Fx, RecordingPasskeys,
     };
-    use crate::views::wire_id;
+    use crate::views::{error, wire_id};
+
+    use super::fill_card_for_incarnation;
 
     const CHECKOUT: &str = "https://shop.example/checkout";
+
+    struct SwitchOnWallClock {
+        clock: Arc<ManualScheduler>,
+        switch: Mutex<Option<Job>>,
+    }
+
+    impl Scheduler for SwitchOnWallClock {
+        fn schedule(&self, after: Duration, job: Job) -> TaskHandle {
+            self.clock.schedule(after, job)
+        }
+
+        fn wall_now(&self) -> SystemTime {
+            let switch = self.switch.lock().unwrap().take();
+            if let Some(switch) = switch {
+                switch();
+            }
+            self.clock.wall_now()
+        }
+
+        fn monotonic_now(&self) -> Duration {
+            self.clock.monotonic_now()
+        }
+    }
 
     fn card_entry(number: &str, expiry: &str) -> Entry {
         let mut entry = Entry::new(Timestamp::now());
@@ -324,6 +369,46 @@ mod tests {
                     .any(|field| field.key.starts_with("MyPass.SignIn.")));
             })
             .unwrap();
+    }
+
+    #[test]
+    fn fill_card_records_access_only_in_the_vault_it_read() {
+        let (db, ids) = sample_database();
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = Arc::new(SwitchOnWallClock {
+            clock: ManualScheduler::new(SystemTime::UNIX_EPOCH),
+            switch: Mutex::new(None),
+        });
+        let settings = SettingsStore::in_memory();
+        let session = VaultSession::new(SessionDeps {
+            settings: settings.clone(),
+            scheduler: scheduler.clone(),
+            backups_root: dir.path().join("backups"),
+            file_io: Arc::new(PlainFileIo),
+        });
+        let password = SecretString::from("pw".to_owned());
+        session
+            .create_vault_with(&dir.path().join("first.kdbx"), password.clone(), db.clone())
+            .unwrap();
+        let incarnation = session.unlocked_incarnation().unwrap();
+        let before = db.find_entry(ids.d).unwrap().usage_count;
+        let replacement_path = dir.path().join("replacement.kdbx");
+        let switching_session = session.clone();
+        // The old two-step fill first asked for wall time when touching the already-read card.
+        *scheduler.switch.lock().unwrap() = Some(Box::new(move || {
+            switching_session
+                .create_vault_with(&replacement_path, password, db)
+                .unwrap();
+        }));
+
+        let response =
+            fill_card_for_incarnation(&session, &settings, "card-id", incarnation, ids.d);
+
+        assert_ne!(session.unlocked_incarnation().unwrap(), incarnation);
+        let after = session
+            .with_db(|db| db.find_entry(ids.d).unwrap().usage_count)
+            .unwrap();
+        assert_eq!((after, response), (before, error("card not found")));
     }
 
     #[test]
