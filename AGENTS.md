@@ -581,78 +581,103 @@ change is done.
     revocation or the form intent has expired. If a reply expires after 60 seconds or fails the
     page recheck, the bridge may already have recorded entry use and a password sign-in.
 
-- **Payment cards.** `mypass_core::card` holds the pure card rules that `extension/shared/payment-card.js`
-  mirrors: digit normalization, Luhn, a plausible number (12 to 19 digits), the expiry text rules
-  and the brand prefix table (the brand shown anywhere comes from Rust). The paired bridge
-  requests `listCards`, `fillCard`, `cardExists` and `saveCard` (`handlers/cards.rs`) are all
-  answered `locked` while locked; `listCards`, `fillCard` and `saveCard` reset the idle timer,
-  `cardExists` does not. `listCards` returns only brand, last four and holder for every live Card
-  entry with a number (cards are not URL-matched), under ids qualified by the bridge instance and
-  the vault incarnation. `fillCard` resolves an id only in the incarnation that issued it and
-  records entry use only in the vault it read, without a sign-in method. Card numbers decode from
-  the wire straight into a zeroizing string (`WireCardNumber`, no generic buffering) and are never
+- **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
+  mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text
+  rules. The brand prefix table lives only in Rust, so every brand the extension shows comes from
+  a bridge reply. The paired bridge requests `listCards`, `fillCard`, `cardExists` and `saveCard`
+  (`handlers/cards.rs`) are all answered `locked` while locked. Served `listCards`, `fillCard` and
+  `saveCard` requests reset the idle timer, a `cardAlreadySaved` reply included; `cardExists` does
+  not. `listCards` returns only brand, last four and holder for every live Card entry whose number
+  normalizes to digits (cards are not URL-matched), under ids qualified by the bridge instance and
+  the vault incarnation. The worker keeps rows with a four-digit tail, at most 50, for the menu.
+  `fillCard` resolves an id only in the incarnation that issued it and records entry use only in
+  the vault it read, without a sign-in method. The worker accepts a fill reply only with a 12 to
+  19 digit number and drops a CVC that is not up to eight digits. Card numbers decode from the
+  wire straight into a zeroizing string (`WireCardNumber`, no generic buffering) and are never
   logged or `Debug`-printed.
 
   One card-field role decision in `shared/card-form.js` (autocomplete tokens first, then en/uk/ru/de
   hints) serves checkout detection, login and registration discovery, the login save capture on
-  submit, the autofill offer and every fill sink, so login and registration paths skip controls it calls card
-  fields, and each fill target is rechecked right before its write. Form reads go past controls
-  that shadow form properties by name. A checkout group is one native card number field with its
-  holder, expiry (combined or a month and year pair) and CVC in the same form or, without a form,
-  in a nearby container; split or duplicated number fields form no group. The field icon sits in
-  the card number field of an HTTPS top-frame group. Its menu lists every card while unlocked and
-  offers only unlocking while locked, and nothing about cards reaches the page before the menu
-  opens. Only the latest choice fills, into the controls captured at the click, while the
-  document, URL and group still hold. The CVC is filled only when the entry stores one; a
-  free-text expiry goes only into a combined field that can hold it. `showCards` (default on)
-  gates the icon, the fill and capture, and the autofill settings must load successfully first:
-  a failed read keeps cards off.
+  submit, the autofill offer and every fill sink. Login and registration paths therefore skip
+  controls it calls card fields, and each fill target is rechecked right before its write. Form
+  reads go past controls that shadow form properties by name. A checkout group is one native card
+  number field with an optional holder, expiry (combined or a month and year pair) and CVC in the
+  same form or, without a form, in a nearby container; split or duplicated number fields form no
+  group. The field icon sits in the card number field of an HTTPS top-frame group. Its menu lists
+  the cards while unlocked and offers only unlocking while locked, and nothing about cards reaches
+  the page before the menu opens. The chosen card goes to the isolated content script, and only
+  the latest choice fills, into the controls captured at the click, while the document, URL and
+  group still hold. Fill skips empty or unrepresentable values. The CVC is filled only when the
+  entry stores one, and a free-text expiry goes only into a combined field that can hold it.
+  `showCards` (default on) gates the icon, the fill and capture, and the autofill settings must
+  load successfully first: a failed read keeps cards off.
 
   No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
-  entry that stores one. A trusted submit or a trusted click on a localized pay control in the
-  group captures a plausible number (skipped when unchanged since MyPass filled it), the holder and
-  an `MM/YY` expiry. The worker keeps the newest capture per tab (at most 20 tabs) in memory and in
-  `chrome.storage.session` (`paymentCardPending`), never in `chrome.storage.local`, and never
-  changes the session storage access level. A capture is dropped on an observed unlocked-to-locked
-  transition, a pairing change, `showCards` turning off, tab close, dismissal, the visible receipt
-  of its save card and 600000 ms after capture (the 10-minute window is exclusive at its end); a
-  capture taken while locked is kept. A landing is a same-tab HTTPS top-frame document or History
-  API change to another origin plus path (a reload, a query or a fragment change never counts),
-  prefiltered on the last two host labels in JavaScript. The worker then sends `cardExists` with
-  the normalized number over the authenticated bridge; Rust decides the same site through the
-  Public Suffix List and answers only the same-site flag, existence, the site, the brand and, for a
-  new card, a vault binding. The page gets only brand, last four, expiry and deadlines; number,
-  holder and binding stay in the worker.
+  entry that stores one. A trusted native submit with live user activation, or a trusted click on
+  a recognized localized pay control in the group, captures a plausible number, the holder and an
+  `MM/YY` expiry. A number unchanged since MyPass filled it is skipped, and the same number is
+  captured at most once per two seconds in a document. The worker keeps the newest capture per
+  tab, evicting the oldest beyond 20 tabs, in memory and in `chrome.storage.session`
+  (`paymentCardPending`), never in `chrome.storage.local`, and never changes the session storage
+  access level. A capture is dropped on any of these:
+  - an observed unlocked-to-locked transition (a capture taken while locked is kept);
+  - a pairing change or `showCards` turning off;
+  - closing or replacing the tab;
+  - a landing lookup that finds the card already saved;
+  - a landing on a site in the never list;
+  - the visible receipt of its save card;
+  - dismissal of a sheet before it was seen;
+  - the retirement of a mounted sheet at or after its deadline;
+  - 600000 ms after capture (the 10-minute eligibility window is exclusive at its end).
+
+  A landing is a same-tab HTTPS top-frame document or History API change to another origin plus
+  path, prefiltered on the last two host labels in JavaScript. A reload, a query or a fragment
+  change never counts. The worker then sends `cardExists` with the normalized number over the
+  authenticated bridge. Rust decides the same site through the Public Suffix List, falling back to
+  the exact host when the list gives no registrable domain. It answers only the same-site flag,
+  existence, the site, the brand and, for a new card, a vault binding. The `cardSaveShow` message
+  to the isolated content script carries routing and sheet ids, brand, last four, expiry and
+  deadlines; number, holder and binding stay in the worker.
 
   The save card (`shared/card-save-sheet.js`, "Save this card?") mounts through `mountPageSheet`
-  in a closed shadow root under `<html>`: Save and Never need a trusted click after 500 ms of
+  in a closed shadow root under `<html>`. Save and Never need a trusted click after 500 ms of
   stable visibility, an unseen panel retires after 1.5 s and the card expires after 60 s. Its
-  first visibility receipt consumes the capture, so a card shows at most once. A card pushed
-  aside before it was seen (`preempted`) keeps the capture and is retried when the higher-priority
-  sheet ends, and only a mounted card retired at or after its deadline drops it. Priority is
-  passkey sheet, autofill offer, social save card, then the card save card. The page asks the
-  worker on load, on a route change, on a worker retry and on a trusted focus or visibility return,
-  the last two at most once per 30 s per document; a show declined while hidden or behind a
-  higher-priority sheet keeps one trailing retry for the end of that interval, across same-document
-  URL rewrites. Save sends `saveCard` with the binding. The bridge checks it under the session
+  first visibility receipt consumes the capture, so a card shows at most once. A card pushed aside
+  before it was seen (`preempted`) keeps the capture and is retried when the higher-priority sheet
+  ends. Priority is passkey sheet, autofill offer, social save card, then the card save card. The
+  page asks the worker on load, on a route change (at once, also for a new path), on a worker
+  retry, and on a trusted focus or visibility return. The last two triggers are throttled to once
+  per 30 s per document. A show declined while hidden or behind a higher-priority sheet keeps one
+  trailing retry for the end of that interval, and same-path query or fragment rewrites keep that
+  throttle window. Save sends `saveCard` with the binding. The bridge checks it under the session
   lock and answers `cardAlreadySaved` without writing for a live card with the same digits,
-  `cardSaveStale` for another vault and `locked` while locked (both shown as "MyPass is locked");
-  otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
+  `cardSaveStale` for another vault and `locked` while locked (both shown as "MyPass is locked").
+  Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
   number, holder and expiry and no CVV. Never for this site adds the registrable site, which
   covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
-  sites), and a capture on such a site is refused; the popup's More menu clears the list together
-  with the sign-in prompt and offer exceptions.
-  Cross-origin payment iframes are not supported.
+  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
+  prompt, offer and card exceptions** clears the list together with the sign-in prompt and
+  autofill offer exceptions. Cross-origin payment iframes are not supported.
 
-  - **Residual risks (owner-accepted, 2026-12-19).** After a fill the page reads every filled
-    value, the CVC included when one is stored. The page can observe the save card host inserted
-    under `<html>` after landing, which reveals that MyPass is unlocked and that the card just
-    used is not in the vault (the merchant already knows the number; see also the social save card
-    note). A pending number sits in `chrome.storage.session` (memory) for up to 10 minutes; its
-    access level stays `TRUSTED_CONTEXTS`, so content scripts and a compromised renderer cannot
-    read it. The success heuristic can offer a save after a failed payment that still navigated
-    to another path of the site. A show declined while the page was hidden or behind a
-    higher-priority sheet can be delayed by up to about 30 s by the activation throttle.
+  - **Residual risks (owner-accepted, 2026-12-19).**
+    - After a fill the page reads every filled value, the CVC included when one is stored.
+    - The page can observe the save card host inserted under `<html>` after landing (the merchant
+      already knows the number; see also the social save card note). The insertion reveals what
+      the preceding lookup found: MyPass was unlocked and the card just used was not in the vault.
+      That result can be stale by the time the card mounts.
+    - The 10-minute window governs eligibility, not deletion. Cleanup relies on an alarm at the
+      earliest deadline, a sweep when the worker starts and removal when a landing sees an expired
+      capture. If the alarm or a storage write fails, the number can stay in
+      `chrome.storage.session` past the cutoff until a later sweep, while it can no longer be
+      offered. After the visible receipt the number lives only in the worker's sheet record in
+      memory until the sheet retires, up to 60 s after mount, which can be past the cutoff.
+    - The session storage access level stays `TRUSTED_CONTEXTS`, so the `chrome.storage.session`
+      API is not exposed to content scripts. This is an extension API boundary, not protection
+      against a compromised renderer or browser process.
+    - The success heuristic can offer a save after a failed payment that still navigated to
+      another path of the site.
+    - A show declined while the page was hidden or behind a higher-priority sheet can be delayed
+      by up to about 30 s by the activation throttle.
   - **Lock state across a worker restart (owner-accepted, 2026-12-19).** The worker keeps its
     lock-transition state in memory. After a worker restart (for example during a 3-D Secure
     detour) a later lock may not be observed as an unlocked-to-locked transition, so the pending
