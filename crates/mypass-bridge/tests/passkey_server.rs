@@ -694,3 +694,145 @@ fn invalid_token_never_reaches_passkey_service() {
     let _unused = app.ask_with_token(&json!({"type": "passkeyCancel", "requestId": 9}), "x");
     assert_eq!(app.handled(), 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Payment cards over the same real server and service. The server decodes `cardExists` and
+// `saveCard` directly into their typed payloads (like `unlockWithPassword`), so these pin that the
+// frames still reach the handlers with the generic `Request` semantics and the same gating.
+
+/// One raw frame with the endpoint token substituted for `{token}`, sent exactly as written so
+/// JSON escapes reach the server.
+fn ask_raw(app: &App, frame: &str) -> Value {
+    let mut c = app.connect();
+    let frame = frame.replace("{token}", &app.server.endpoint().token);
+    c.write_all(&encode_frame(frame.as_bytes()).unwrap())
+        .unwrap();
+    recv(&mut c).expect("a reply")
+}
+
+/// The root entry holding the card `number`, as the session holds it now.
+fn card_entry(app: &App, number: &str) -> Entry {
+    app.session
+        .with_db(|db| {
+            db.find_group(db.root_id())
+                .unwrap()
+                .entries
+                .iter()
+                .find(|e| e.field("MyPass.CardNumber") == Some(number))
+                .cloned()
+                .unwrap_or_else(|| panic!("no card {number}"))
+        })
+        .unwrap()
+}
+
+#[test]
+fn card_requests_with_escaped_digits_reach_the_handlers_over_tcp() {
+    let app = App::start();
+    let secret = app.secret.clone();
+    // Escaped digits, fields before the tag, the pairing secret first.
+    let exists = format!(
+        r#"{{"pairing":"{secret}","number":"\u0034242 4242\u002d4242 424\u0032","checkoutUrl":"https://shop.example.com/pay","url":"https://example.com/thanks","token":"{{token}}","type":"cardExists"}}"#
+    );
+    let status = ask_raw(&app, &exists);
+    assert_eq!(status["type"], "cardStatus", "{status}");
+    assert_eq!(status["sameSite"], true, "{status}");
+    assert_eq!(status["exists"], false, "{status}");
+    assert_eq!(status["site"], "example.com", "{status}");
+    assert_eq!(status["brand"], "Visa", "{status}");
+    let binding = status["vaultBinding"]
+        .as_str()
+        .expect("a binding")
+        .to_owned();
+
+    // Without holder and expiry: both default to empty and nothing optional is written.
+    let save = format!(
+        r#"{{"type":"saveCard","token":"{{token}}","number":"\u0034242424242424242","url":"https://example.com/thanks","vaultBinding":"{binding}","pairing":"{secret}"}}"#
+    );
+    assert_eq!(ask_raw(&app, &save), json!({"type": "cardSaved"}));
+    let entry = card_entry(&app, "4242424242424242");
+    for key in ["MyPass.CardholderName", "MyPass.ExpiryDate", "UserName"] {
+        assert!(entry.field(key).is_none(), "{key}");
+    }
+
+    // The same number again, escaped differently: already saved, nothing written.
+    assert_eq!(ask_raw(&app, &save), json!({"type": "cardAlreadySaved"}));
+    let again = ask_raw(&app, &exists);
+    assert_eq!(again["exists"], true, "{again}");
+    assert!(again.get("vaultBinding").is_none(), "{again}");
+
+    // With holder and expiry (escaped as well): both are written.
+    let other = format!(
+        r#"{{"type":"cardExists","token":"{{token}}","number":"5555555555554444","checkoutUrl":"https://example.com/pay","url":"https://example.com/done","pairing":"{secret}"}}"#
+    );
+    let binding = ask_raw(&app, &other)["vaultBinding"]
+        .as_str()
+        .expect("a binding")
+        .to_owned();
+    let save = format!(
+        r#"{{"holder":"Alice \u0045xample","expiry":"08\/29","type":"saveCard","token":"{{token}}","number":"5555 5555 5555 4444","url":"https://example.com/done","vaultBinding":"{binding}","pairing":"{secret}"}}"#
+    );
+    assert_eq!(ask_raw(&app, &save), json!({"type": "cardSaved"}));
+    let entry = card_entry(&app, "5555555555554444");
+    assert_eq!(entry.field("MyPass.CardholderName"), Some("Alice Example"));
+    assert_eq!(entry.field("MyPass.ExpiryDate"), Some("08/29"));
+
+    // A malformed card frame is answered like any other malformed request: closed unanswered
+    // before the connection is authenticated, an error after.
+    let missing = format!(
+        r#"{{"type":"saveCard","token":"{token}","number":"\u0034242424242424242","url":"https://example.com/thanks","pairing":"{secret}"}}"#,
+        token = app.server.endpoint().token
+    );
+    let mut c = app.connect();
+    c.write_all(&encode_frame(missing.as_bytes()).unwrap())
+        .unwrap();
+    assert!(closed(&mut c));
+    let mut c = app.connect();
+    let first = other.replace("{token}", &app.server.endpoint().token);
+    c.write_all(&encode_frame(first.as_bytes()).unwrap())
+        .unwrap();
+    assert_eq!(recv(&mut c).unwrap()["type"], "cardStatus");
+    c.write_all(&encode_frame(missing.as_bytes()).unwrap())
+        .unwrap();
+    assert_eq!(
+        recv(&mut c),
+        Some(json!({"type": "error", "message": "malformed request"}))
+    );
+}
+
+#[test]
+fn card_requests_keep_their_gating_over_tcp() {
+    let app = App::start();
+    let card_exists = r#"{"type":"cardExists","token":"{token}","number":"\u0034242424242424242","checkoutUrl":"https://example.com/pay","url":"https://example.com/done"PAIRING}"#;
+    let save_card = r#"{"type":"saveCard","token":"{token}","number":"\u0034242424242424242","url":"https://example.com/done","vaultBinding":"b"PAIRING}"#;
+    for frame in [card_exists, save_card] {
+        for pairing in ["", r#","pairing":"not-the-secret""#] {
+            assert_eq!(
+                ask_raw(&app, &frame.replace("PAIRING", pairing)),
+                json!({"type": "pairingRequired"}),
+                "{frame}"
+            );
+        }
+        // A wrong token is refused before the request is served.
+        let mut c = app.connect();
+        let wrong = frame
+            .replace("{token}", &generate_token())
+            .replace("PAIRING", &format!(r#","pairing":"{}""#, app.secret));
+        c.write_all(&encode_frame(wrong.as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(
+            recv(&mut c),
+            Some(json!({"type": "error", "message": "invalid token"}))
+        );
+        assert!(closed(&mut c));
+    }
+    app.lock();
+    let paired = format!(r#","pairing":"{}""#, app.secret);
+    for frame in [card_exists, save_card] {
+        assert_eq!(
+            ask_raw(&app, &frame.replace("PAIRING", &paired)),
+            json!({"type": "locked"}),
+            "{frame}"
+        );
+    }
+    assert_eq!(app.handled(), 0);
+}
