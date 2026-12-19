@@ -23,7 +23,9 @@ var mypassCardForm = (() => {
   const PAY_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
   const PAY_TEXT = words('pay|place (?:an? )?order|buy|checkout|check out|bezahlen|zahlungspflichtig bestellen|jetzt kaufen|сплатити|оплатити|оформити замовлення|оплатить|оформить заказ');
   // A wallet button ("Pay with PayPal") or a way back ("Back to checkout") does not submit the card.
-  const NOT_PAY_TEXT = words('paypal|back|return|zurück|назад|повернутися|вернуться');
+  // A way back is a label that leads with it: "Pay now and return to merchant" still pays.
+  const WALLET_TEXT = words('paypal');
+  const BACK_TEXT = /^(?:go )?(?:back|return|zurück|назад|повернутися|вернуться)(?: |$)/;
 
   function fieldKind(control) {
     if (!control || !['INPUT', 'SELECT'].includes(control.tagName)) return null;
@@ -265,7 +267,8 @@ var mypassCardForm = (() => {
     const text = action.tagName === 'INPUT' ? action.value : action.textContent;
     const hints = [text, action.getAttribute('aria-label')]
       .map((hint) => String(hint || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
-    return !hints.some((hint) => NOT_PAY_TEXT.test(hint)) && hints.some((hint) => PAY_TEXT.test(hint));
+    return !hints.some((hint) => WALLET_TEXT.test(hint) || BACK_TEXT.test(hint))
+      && hints.some((hint) => PAY_TEXT.test(hint));
   }
 
   // Every control of every checkout group under `root`: the fields the login and registration

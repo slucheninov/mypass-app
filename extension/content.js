@@ -376,6 +376,32 @@
     };
   }
 
+  // The login a user's submit hands to the save prompt, read from the controls found when the page
+  // loaded but checked again at the submit: a page can turn those controls into checkout fields
+  // later (a "Month" box becomes the card's expiry once a card number mounts, an input is reused
+  // as the card number or CVC). A control that left the document or the form, or that is a card
+  // field of the live checkout set `cardNodes` (form-detection.js `checkoutCardNodes`), gives
+  // nothing: no username, and no login at all for the password.
+  function submittedLoginValues(loginForm, cardNodes) {
+    const { form, passwordInput, usernameInput } = loginForm;
+    const current = (input) => !!input && input.isConnected && input.form === form && !cardNodes.has(input);
+    if (!current(passwordInput)) return null;
+    return { username: current(usernameInput) ? usernameInput.value : '', password: passwordInput.value };
+  }
+
+  // The inline icons a sweep takes down before it attaches any: a card icon whose field is no
+  // longer in `cardInputs` (the checkout number fields that get the card icon now), and any other
+  // icon on a field of the live checkout set `cardNodes` (a login or identity field the page
+  // reused as a card field). `closePanel` says one of them anchors the open or pending menu,
+  // whose reply must then be dropped. `attached` maps each input to its record's `kind`.
+  function staleIconInputs(attached, cardInputs, cardNodes, panelAnchor) {
+    const release = [];
+    attached.forEach((record, input) => {
+      if (record.kind === 'card' ? !cardInputs.has(input) : cardNodes.has(input)) release.push(input);
+    });
+    return { release, closePanel: !!panelAnchor && release.includes(panelAnchor) };
+  }
+
   // The address picker of one person: the person's linked addresses in their order, then every
   // other address. Rows carry no values, only ids, titles and names.
   function personAddressChoices(person, addresses) {
@@ -2106,6 +2132,9 @@
     let openPanel = null;
     let syncScheduled = false;
     let panelRequestId = 0;
+    // The field of the latest menu togglePanel opened or asked for: releasing its icon also drops
+    // that menu and any reply still on its way.
+    let panelAnchor = null;
     // The MutationObserver returned by observeTotpCandidates() below, captured so
     // teardownExtensionContext can disconnect it once the extension context dies.
     let mutationObserver = null;
@@ -2113,6 +2142,7 @@
     window.addEventListener('pagehide', inlineFill.clear);
 
     function releaseIcon(input, record) {
+      if (input === panelAnchor || (openPanel && openPanel.input === input)) closePanel();
       if (record.resizeObserver) record.resizeObserver.disconnect();
       record.host.remove();
       attachedIcons.delete(input);
@@ -2126,9 +2156,7 @@
     // run on exactly that DOM change.
     function pruneDetachedIcons() {
       attachedIcons.forEach((record, input) => {
-        if (input.isConnected) return;
-        if (openPanel && openPanel.input === input) closePanel();
-        releaseIcon(input, record);
+        if (!input.isConnected) releaseIcon(input, record);
       });
     }
 
@@ -2221,45 +2249,42 @@
       if (!autofillSettingsReady) return;
       pruneDetachedIcons();
       if (!pageAutofillSettings.showFieldIcon) {
-        attachedIcons.forEach((record, input) => {
-          if (openPanel && openPanel.input === input) closePanel();
-          releaseIcon(input, record);
-        });
+        attachedIcons.forEach((record, input) => releaseIcon(input, record));
         return;
       }
-      // Checkouts first: the card number field of each card group gets the card icon. The login
-      // and registration classifiers already leave card fields alone; the number is skipped below
-      // too, so no other icon can take its place.
+      // Checkouts first, scanned once for the whole sweep: the card number field of each card
+      // group gets the card icon, and no card field keeps or gets a login or identity icon (the
+      // login and registration classifiers below take the same set). Icons whose field changed
+      // role since the last sweep go first (staleIconInputs), so a reused field never keeps its
+      // old menu.
+      const cardNodes = new Set();
       const cardInputs = new Set();
-      if (cardFeatureOn()) {
-        for (const group of shared.cardForm.find(document)) {
-          const number = group.fields.find((field) => field.kind === 'number');
-          if (!number) continue;
-          cardInputs.add(number.node);
-          attachIconTo(number.node, 'card', false);
+      const cardsOn = cardFeatureOn();
+      for (const group of shared.cardForm.find(document)) {
+        for (const { node, kind } of group.fields) {
+          cardNodes.add(node);
+          if (cardsOn && kind === 'number') cardInputs.add(node);
         }
-      } else {
-        attachedIcons.forEach((record, input) => {
-          if (record.kind !== 'card') return;
-          if (openPanel && openPanel.input === input) closePanel();
-          releaseIcon(input, record);
-        });
       }
+      const stale = staleIconInputs(attachedIcons, cardInputs, cardNodes, panelAnchor);
+      if (stale.closePanel) closePanel();
+      for (const input of stale.release) releaseIcon(input, attachedIcons.get(input));
+      for (const input of cardInputs) attachIconTo(input, 'card', false);
       // Registration forms next: their identity and address fields get the identity icon, which
       // takes the place of the login icon on the same field (an email there is a person's email,
       // not the login of a saved account). Password fields keep their own icon and generator.
       const identityInputs = new Set();
       if (identityFeatureOn()) {
-        for (const form of shared.registrationForm.find(document)) {
+        for (const form of shared.registrationForm.find(document, { cardNodes })) {
           for (const field of shared.registrationForm.fillableFields(form)) {
-            if (cardInputs.has(field.node)) continue;
+            if (cardNodes.has(field.node)) continue;
             identityInputs.add(field.node);
             attachIconTo(field.node, 'identity', false);
           }
         }
       }
-      for (const field of findFillableFields(document)) {
-        if (cardInputs.has(field.input)) continue;
+      for (const field of findFillableFields(document, { cardNodes })) {
+        if (cardNodes.has(field.input)) continue;
         if (field.kind === 'username' && identityInputs.has(field.input)) continue;
         attachIconTo(field.input, field.kind, field.isNewPassword);
       }
@@ -2528,6 +2553,7 @@
       const pageUrl = location.href;
       sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
         if (requestId !== panelRequestId || location.href !== pageUrl) return;
+        if (!input.isConnected || attachedIcons.get(input)?.kind !== 'card') return;
         const routed = chooseCardPanel(response);
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
@@ -2578,6 +2604,7 @@
       const wasOpenForThisInput = !!(openPanel && openPanel.input === input);
       closePanel();
       if (wasOpenForThisInput) return;
+      panelAnchor = input;
       if (kind === 'identity') {
         openIdentityPanel(input);
         return;
@@ -2663,10 +2690,10 @@
           pageAutofillSettings.offerSaveLogin &&
           !state.vaultLocked && state.lastCredentialList.length === 0
         ) {
-          const username = loginForm.usernameInput ? loginForm.usernameInput.value : '';
-          const password = loginForm.passwordInput.value;
-          if (password) {
-            requestSavePrompt(location.href, username, password, state, sendRuntimeMessage);
+          // The controls found at page load, checked against the page as it is now.
+          const login = submittedLoginValues(loginForm, shared.formDetection.checkoutCardNodes(document));
+          if (login && login.password) {
+            requestSavePrompt(location.href, login.username, login.password, state, sendRuntimeMessage);
           }
         }
       });
@@ -3155,7 +3182,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
-      chooseCardPanel, createCardFiller,
+      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

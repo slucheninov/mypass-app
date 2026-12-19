@@ -262,3 +262,42 @@ test('pay controls match localized pay text inside the group only', () => {
   assert.equal(cardForm.isPayControl(doc.querySelector('input[type="submit"]'), group), true);
   assert.equal(cardForm.isPayControl(doc.getElementById('label'), group), true);
 });
+
+test('the autofill offer pairs a split expiry with a select half and never takes a card field', () => {
+  const month = (attrs = '') => `<label>Month<select id="month" ${attrs}><option>01</option><option>12</option></select></label>`;
+  const year = (attrs = '') => `<label>Year<select id="year" ${attrs}><option>2029</option></select></label>`;
+  const monthText = '<label>Month<input type="text" id="month"></label>';
+  const yearText = '<label>Year<input type="text" id="year"></label>';
+  const signIn = (inside, outside = '') => withLayout(parseHtml(`<form id="f" method="post">
+    <label>Card number<input type="text" id="number"></label>${inside}
+    <input type="password" id="password"><button type="submit">Sign in</button></form>${outside}`));
+  for (const doc of [
+    signIn(month() + yearText),
+    signIn(monthText + year()),
+    // A select half associated from outside the form with form="...".
+    signIn(yearText, month('form="f"')),
+  ]) {
+    assert.deepEqual(kinds(cardForm.find(doc)[0]).sort(), ['expMonth', 'expYear', 'number']);
+    const offer = login.findAutofillOfferFields(doc);
+    assert.equal(offer.passwordInput.id, 'password');
+    assert.equal(offer.usernameInput, null);
+  }
+
+  // A CVC that also claims one-time-code is the card's, never the offer's OTP target.
+  const cvcCode = withLayout(parseHtml(`<form method="post"><label>Card number<input type="text" id="number"></label>
+    <label>CVC<input type="text" id="cvc" autocomplete="one-time-code"></label>
+    <label>Email<input type="email" id="email"></label>
+    <input type="password" id="password"><button type="submit">Sign in</button></form>`));
+  assert.deepEqual(kinds(cardForm.find(cvcCode)[0]), ['number', 'cvc']);
+  const offer = login.findAutofillOfferFields(cvcCode);
+  assert.equal(offer.otpInput, null);
+  assert.equal(offer.usernameInput.id, 'email');
+});
+
+test('a pay button whose label goes on to return to the merchant still pays', () => {
+  const doc = parseHtml(`<form>${NUMBER}<button aria-label="Pay now and return to merchant">Pay now</button>
+    <button>Go back</button><button>Zurück zum Warenkorb</button><button>Pay with PayPal</button></form>`);
+  const [group] = cardForm.find(doc);
+  assert.deepEqual(doc.querySelectorAll('button').map((button) => cardForm.isPayControl(button, group)),
+    [true, false, false, false]);
+});

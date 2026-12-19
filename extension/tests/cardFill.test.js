@@ -190,3 +190,58 @@ test("card icon runs in the top frame only", () => {
   assert.equal(isFeatureEnabledInFrame("cardIcon", false), false);
   assert.equal(isFeatureEnabledInFrame("cardIcon", true), true);
 });
+
+test("a login submit drops controls that became checkout card fields since page load", () => {
+  const { parseHtml } = require("./miniDom.js");
+  const formDetection = require("../shared/form-detection.js");
+  const { submittedLoginValues } = require("../content.js");
+  const doc = parseHtml(`<form method="post"><label>Card number<input type="text" id="number" disabled></label>
+    <label>Month<input type="text" id="month"></label><label>Year<input type="text" id="year"></label>
+    <input type="password" id="password"></form>`);
+  for (const input of doc.querySelectorAll("input")) input.offsetParent = input.parentElement;
+  const el = (id) => doc.getElementById(id);
+  // At page load there is no checkout, so a Month or Year box is the login's username.
+  const loginForm = formDetection.findLoginForm(doc);
+  assert.ok(["month", "year"].includes(loginForm.usernameInput.id));
+  loginForm.usernameInput.value = "08";
+  el("password").value = "pw";
+  const live = () => submittedLoginValues(loginForm, formDetection.checkoutCardNodes(doc));
+  assert.deepEqual(live(), { username: "08", password: "pw" });
+  // The card number mounts: Month and Year are the card's expiry now, never a saved username.
+  el("number").removeAttribute("disabled");
+  assert.deepEqual(live(), { username: "", password: "pw" });
+
+  // A username input the page reuses as the card number, or moves out of the form, is dropped too.
+  const reuse = parseHtml(`<form><label>Email<input type="email" id="email"></label><input type="password" id="password"></form>
+    <form id="other"></form>`);
+  for (const input of reuse.querySelectorAll("input")) input.offsetParent = input.parentElement;
+  const reused = formDetection.findLoginForm(reuse);
+  assert.equal(reused.usernameInput.id, "email");
+  reused.usernameInput.value = "4242424242424242";
+  reused.passwordInput.value = "pw";
+  reused.usernameInput.setAttribute("type", "text");
+  reused.usernameInput.setAttribute("autocomplete", "cc-number");
+  assert.deepEqual(submittedLoginValues(reused, formDetection.checkoutCardNodes(reuse)), { username: "", password: "pw" });
+  reused.usernameInput.removeAttribute("autocomplete");
+  reused.usernameInput.setAttribute("form", "other");
+  assert.deepEqual(submittedLoginValues(reused, formDetection.checkoutCardNodes(reuse)), { username: "", password: "pw" });
+  // A password field that left the form gives no login at all.
+  reused.passwordInput.remove();
+  assert.equal(submittedLoginValues(reused, new Set()), null);
+});
+
+test("each sweep releases icons whose field changed role and drops the menu anchored on one", () => {
+  const { staleIconInputs } = require("../content.js");
+  const login = { id: "login" }, number = { id: "number" }, old = { id: "old" }, other = { id: "other" };
+  const attached = new Map([[login, { kind: "username" }], [old, { kind: "card" }], [other, { kind: "password" }]]);
+  // `login` is the card number now, `old` is not a card number any more, `other` is unchanged.
+  const cardInputs = new Set([login, number]);
+  const cardNodes = new Set([login, number]);
+  assert.deepEqual(staleIconInputs(attached, cardInputs, cardNodes, null), { release: [login, old], closePanel: false });
+  assert.equal(staleIconInputs(attached, cardInputs, cardNodes, login).closePanel, true);
+  assert.equal(staleIconInputs(attached, cardInputs, cardNodes, old).closePanel, true);
+  assert.equal(staleIconInputs(attached, cardInputs, cardNodes, other).closePanel, false);
+  // Cards off: a card field keeps no login icon and no card icon either.
+  assert.deepEqual(staleIconInputs(attached, new Set(), cardNodes, null).release, [login, old]);
+  assert.deepEqual(staleIconInputs(new Map([[number, { kind: "card" }]]), cardInputs, cardNodes, null).release, []);
+});

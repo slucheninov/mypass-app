@@ -372,13 +372,14 @@ var mypassRegistrationForm = (() => {
   // `options.isVisible` replaces the visibility check; `options.wasPassword` names fields to treat
   // as passwords although they are text now (see isPasswordLike); `options.submitter` is the control that
   // submitted (a submit event's submitter, or the clicked script control): its own text is then
-  // the only "Sign up" evidence of its form.
+  // the only "Sign up" evidence of its form. `options.cardNodes` is the checkout card set of the
+  // caller's sweep (form-detection.js `checkoutCardNodes`), so one sweep scans checkouts once.
   function find(doc, options) {
     const isVisible = (options && options.isVisible) || formDetection.isControlShown;
     const submitter = (options && options.submitter) || null;
     // The fields of a checkout card group (card number, holder, expiry, CVC) are never registration
     // fields, also in a form that signs up and pays at once: a bare "Month" is then the card's.
-    const cardNodes = formDetection.checkoutCardNodes(doc);
+    const cardNodes = (options && options.cardNodes) || formDetection.checkoutCardNodes(doc);
     const entries = [];
     for (const node of doc.querySelectorAll('input, select, textarea')) {
       if (cardNodes.has(node)) continue;

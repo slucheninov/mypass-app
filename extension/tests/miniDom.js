@@ -156,6 +156,14 @@ class Element extends Node {
     if (owner) return this.ownerDocument.getElementById(owner);
     return this.closest('form');
   }
+  // The form's controls in tree order, those inside it and those that name it with form="...".
+  get elements() {
+    if (this.tagName !== 'FORM') return undefined;
+    const out = [];
+    const root = this.ownerDocument.documentElement;
+    if (root) walk(root, (node) => { if (FORM_CONTROLS.has(node.tagName) && node.form === this) out.push(node); });
+    return out;
+  }
   get labels() {
     if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(this.tagName)) return undefined;
     const found = [];
@@ -240,7 +248,8 @@ class Document extends Node {
   get head() { return this.documentElement ? this.documentElement.querySelector('head') : null; }
   createElement(tag) { return new Element(this, tag); }
   createTextNode(text) { return new Text(this, text); }
-  getElementById(id) { return this.querySelectorAll('[id]').find((node) => node.id === id) || null; }
+  // Not through this.querySelectorAll, which a suite may wrap to record the page's own queries.
+  getElementById(id) { return Document.prototype.querySelectorAll.call(this, '[id]').find((node) => node.id === id) || null; }
   querySelectorAll(selector) { return this.documentElement ? [this.documentElement, ...this.documentElement.querySelectorAll('*')].filter((node) => node.matches(selector)) : []; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }

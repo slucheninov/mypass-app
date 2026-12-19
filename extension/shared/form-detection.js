@@ -271,8 +271,9 @@ function checkoutCardNodes(root) {
 // Returns every field the inline icon may attach to. Deliberately looser than the old
 // findLoginForm: a password field no longer has to sit inside a <form>, and a username
 // field is emitted even when no password field exists, so identifier-first login screens
-// (username on step 1, password on step 2) are covered.
-function findFillableFields(root) {
+// (username on step 1, password on step 2) are covered. `options.cardNodes` is the checkout card
+// set of this sweep (checkoutCardNodes), when the caller already has it.
+function findFillableFields(root, options) {
   const scope = root || document;
   const fields = [];
 
@@ -282,7 +283,7 @@ function findFillableFields(root) {
   }
 
   const formScope = (passwords[0] && passwords[0].closest && passwords[0].closest('form')) || scope;
-  let cardNodes = null;
+  let cardNodes = (options && options.cardNodes) || null;
   const isCardField = (input) => (cardNodes = cardNodes || checkoutCardNodes(scope)).has(input);
   const usernameCandidates = Array.from(
     formScope.querySelectorAll(
@@ -359,7 +360,13 @@ function findAutofillOfferFields(doc) {
 
   const associated = controls.filter((node) => node.form === form);
   if (associated.some((node) => hasOfferAutocomplete(node, 'new-password'))) return null;
-  const fields = associated.filter((node) => node !== passwordInput
+  // The form's checkout card fields never take a login value, OTP or username alike. They are
+  // grouped from the browser's own list of the form's controls (form.elements), so a split expiry
+  // with a <select> half, or a control associated through form="...", pairs as it does on the
+  // page; the offer sweep still runs no further document query.
+  const cardForm = cardFormModule();
+  const cardNodes = cardForm ? cardForm.formCardFieldNodes(Array.from(form.elements || [])) : new Set();
+  const fields = associated.filter((node) => node !== passwordInput && !cardNodes.has(node)
     && !offerAutocompleteTokens(node).some((token) => token.startsWith('cc-')));
   const ambiguousCodes = new Set();
   const otps = fields.filter((node) => {
@@ -377,14 +384,9 @@ function findAutofillOfferFields(doc) {
   if (otps.length > 1 || (otpInput && (!offerFieldWritable(otpInput)
     || (otpInput.tagName !== 'TEXTAREA' && !['text', 'tel', 'number'].includes(otpInput.type))))) return null;
 
-  // The form's card fields, from the controls already collected. These are inputs and textareas
-  // only, so a split expiry with one <select> half is not seen as a pair here and its input half
-  // can stay a candidate (a rare layout; the sweep must not query the document again for it).
-  const cardForm = cardFormModule();
-  const cardNodes = cardForm ? cardForm.formCardFieldNodes(associated) : new Set();
   const usernames = fields.filter((node) => node !== otpInput && !ambiguousCodes.has(node)
     && node.tagName === 'INPUT' && ['text', 'email', 'tel'].includes(node.type) && offerFieldWritable(node)
-    && !isAddressContactField(node, form) && !isSensitiveFieldHint(node) && !cardNodes.has(node));
+    && !isAddressContactField(node, form) && !isSensitiveFieldHint(node));
   const usernameInput = findBestUsernameInput(usernames, form);
   if (usernameInput && usernames.some((node) => node !== usernameInput
     && scoreUsernameLikeness(node, form) === scoreUsernameLikeness(usernameInput, form))) return null;
