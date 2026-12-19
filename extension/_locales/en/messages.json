@@ -1284,13 +1284,13 @@
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt and offer exceptions"
+    "message": "Clear sign-in prompt, offer and card exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt and offer exceptions cleared."
+    "message": "Sign-in prompt, offer and card exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt and offer exceptions."
+    "message": "Could not clear sign-in prompt, offer and card exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",
