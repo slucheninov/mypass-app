@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { beforeEach, afterEach, test } = require("node:test");
+const { beforeEach, afterEach, mock, test } = require("node:test");
 const { t } = require("../shared/i18n.js");
 const { harness: sheetHarness, click, key } = require("./pageSheetHarness.js");
 
@@ -33,7 +33,8 @@ global.chrome = {
 };
 
 const background = require("../background.js");
-const { createCardSavePage } = require("../content.js");
+const { createCardSavePage, createCardSettingsGate } = require("../content.js");
+const { normalizeAutofillSettings } = require("../shared/autofill-settings.js");
 const createCardSaveSheet = (env) => require("../shared/card-save-sheet.js").createController(env);
 
 // --- The sheet ---
@@ -155,7 +156,7 @@ test("save outcomes announce saved, already saved or locked then close", async (
   assert.equal(failed.host.isConnected, false);
 });
 
-test("close, escape and expiry send close; the unseen timeout and a preemption send unavailable", () => {
+test("close, escape and expiry send close; the unseen timeout sends unavailable and a preemption preempted", () => {
   const closed = sheet();
   closed.controller.show(model);
   click(closed.button(t("dismiss"), true));
@@ -181,7 +182,7 @@ test("close, escape and expiry send close; the unseen timeout and a preemption s
   const preempted = sheet();
   preempted.controller.show(model);
   preempted.controller.close();
-  assert.deepEqual(preempted.sent, [action("unavailable")]);
+  assert.deepEqual(preempted.sent, [action("preempted")]);
   assert.equal(preempted.host.isConnected, false);
   assert.equal(preempted.controller.isOpen(), false);
 });
@@ -223,7 +224,7 @@ function eventTarget() {
   };
 }
 
-function cardPage({ hidden = false, href = landingUrl, send } = {}) {
+function cardPage({ hidden = false, href = landingUrl, send, now = () => 6000 } = {}) {
   const win = Object.assign(eventTarget(), { navigation: eventTarget() });
   const doc = Object.assign(eventTarget(), { hidden });
   const location = { href, origin, protocol: "https:" };
@@ -236,7 +237,7 @@ function cardPage({ hidden = false, href = landingUrl, send } = {}) {
   let closes = 0;
   let disposals = 0;
   const controller = createCardSavePage({
-    window: win, document: doc, location, now: () => 6000,
+    window: win, document: doc, location, now,
     workerId: worker.id, workerUrl: worker.url, higherPriorityOpen: () => higher,
     send(msg) {
       requests.push(msg);
@@ -292,6 +293,28 @@ test("the page asks on start, on route change and on retry, one at a time", asyn
   p.win.dispatch("focus", { isTrusted: false });
   p.doc.dispatch("visibilitychange", { isTrusted: false });
   assert.equal(p.requests.length, count + 1);
+});
+
+test("focus and visibility on an unchanged route wake the worker at most once per 30 seconds", async () => {
+  let clock = 6000;
+  const p = cardPage({ now: () => clock });
+  p.controller.start();
+  await p.reply();
+  p.win.dispatch("focus");
+  await p.reply();
+  assert.equal(p.requests.length, 2);
+  clock += 29_999;
+  p.win.dispatch("focus");
+  p.setHidden(true);
+  p.setHidden(false);
+  assert.equal(p.requests.length, 2);
+  // A route change still asks at once.
+  p.navigate("https://shop.example/order/1");
+  assert.equal(p.requests.length, 3);
+  await p.reply();
+  clock += 1;
+  p.win.dispatch("focus");
+  assert.equal(p.requests.length, 4);
 });
 
 test("a hidden page asks when it becomes visible, and popstate and hashchange count as route changes", async () => {
@@ -367,7 +390,7 @@ test("a worker dismissal closes the mounted card, and preemption closes it throu
 });
 
 test("a higher-priority sheet arriving after the card is shown pushes it aside", async () => {
-  // The real sheet under the page controller: preemption reports unavailable to the worker.
+  // The real sheet under the page controller: preemption reports preempted to the worker.
   const h = sheet();
   const p = createCardSavePage({
     window: Object.assign(eventTarget(), { navigation: eventTarget() }), document: h.document,
@@ -380,20 +403,41 @@ test("a higher-priority sheet arriving after the card is shown pushes it aside",
   assert.equal(p.isOpen(), true);
   p.preempt();
   assert.equal(h.host.isConnected, false);
-  assert.deepEqual(h.sent, [{ type: "cardSaveAction", cardId: "one", action: "unavailable" }]);
+  assert.deepEqual(h.sent, [{ type: "cardSaveAction", cardId: "one", action: "preempted" }]);
   assert.equal(p.isOpen(), false);
 });
 
 test("the content script wires the card page under every higher-priority sheet", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "content.js"), "utf8");
-  // Task 5 carry-over: the number is not read before the settings have loaded.
-  assert.match(source, /enabled: \(\) => autofillSettingsReady && pageAutofillSettings\.showCards === true/);
+  // Task 5 carry-over: the number is not read before the settings have loaded, and a failed
+  // read keeps the card features off.
+  assert.match(source, /enabled: \(\) => autofillSettingsReady && cardSettings\.on\(\)/);
+  assert.match(source, /function cardFeatureOn\(\) \{\s*return runsHere\('cardIcon'\) && cardSettings\.on\(\)/);
+  assert.ok(!source.includes("pageAutofillSettings.showCards"));
+  assert.equal(source.match(/apply\(null, false\);/g)?.length, 2);
+  assert.match(source, /if \(read\) cardSettings\.read\(value\?\.\[key\]\);\s*else cardSettings\.failed\(\);/);
+  assert.match(source, /if \(!changes\[key\]\) return;\s*cardSettings\.read\(changes\[key\]\.newValue\);/);
   assert.match(source, /const preemptPageCards = \(\) => \{\s*socialSaveCardPage\?\.preempt\(\);\s*cardSavePage\?\.preempt\(\);/);
   assert.ok(source.includes("passkeySheet.show(message, preemptPageCards)"));
   assert.ok(source.includes("offerPage?.handleMessage(message, _sender, preemptPageCards)"));
   assert.match(source, /socialSaveCardMounted'\) cardSavePage\?\.preempt\(\)/);
   assert.match(source, /passkeySheet\?\.isOpen\(\) === true \|\| offerPage\?\.isOpen\(\) === true\s*\|\| socialSaveCardPage\?\.isOpen\(\) === true/);
   assert.ok(source.includes("cardSavePage?.dispose()"));
+});
+
+test("the card features stay off until a successful settings read reports cards on", () => {
+  const gate = createCardSettingsGate(normalizeAutofillSettings);
+  assert.equal(gate.on(), false);
+  gate.failed();
+  assert.equal(gate.on(), false, "a failed read must not fall back to the default showCards: true");
+  gate.read(undefined);
+  assert.equal(gate.on(), true, "a successful read without stored settings uses the default");
+  gate.read({ showCards: false });
+  assert.equal(gate.on(), false);
+  gate.read({ showCards: true });
+  assert.equal(gate.on(), true);
+  gate.failed();
+  assert.equal(gate.on(), false);
 });
 
 // --- The worker ---
@@ -544,6 +588,66 @@ test("not now, close and expiry before the receipt drop the pending card; unavai
   assert.equal(shows().length, 4);
 });
 
+test("the sheet's deadline drops an unseen capture, so it is not offered again", async () => {
+  const realNow = Date.now;
+  await shownCard({ seen: false });
+  const { deadlineMs } = shows().at(-1).message;
+  Date.now = () => deadlineMs;
+  try {
+    assert.deepEqual(await act("close"), { type: "cardSaveUnavailable" });
+    await settle();
+    assert.equal(pending(), undefined);
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(shows().length, 1);
+});
+
+test("the sheet's expiry timer drops an unseen capture, so it is not offered again", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await shownCard({ seen: false });
+    assert.ok(pending());
+    mock.timers.tick(60_000);
+    await settle();
+    await settle();
+  } finally {
+    mock.timers.reset();
+  }
+  assert.ok(delivered.some(({ message }) => message.type === "cardSaveDismiss"));
+  assert.equal(pending(), undefined);
+  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  assert.equal(shows().length, 1);
+});
+
+test("an accepted receipt consumes the capture even when an unavailable or preempted action races it", async () => {
+  for (const name of ["unavailable", "preempted"]) {
+    await shownCard({ seen: false });
+    const [seen, acted] = await Promise.all([receipt(), act(name)]);
+    assert.deepEqual(acted, { type: "ok" });
+    assert.deepEqual(seen, { type: "cardSaveUnavailable" });
+    assert.equal(pending(), undefined, `${name}: the receipt counts as the one show`);
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    assert.equal(delivered.filter(({ message }) => message.type === "cardSaveRetry").length, 0);
+    background.resetPaymentCardStateForTests();
+  }
+  assert.equal(shows().length, 2);
+});
+
+test("a preempted unseen card is retried even when the winning sheet closed before the action arrived", async () => {
+  await shownCard({ seen: false });
+  // No higher-priority sheet remains when the page's preemption report is processed.
+  assert.deepEqual(await act("preempted"), { type: "ok" });
+  assert.ok(pending());
+  await settle();
+  await settle();
+  const retry = delivered.find(({ message }) => message.type === "cardSaveRetry");
+  assert.deepEqual(retry?.message, { type: "cardSaveRetry", pageUrl: landingUrl, origin: landed.origin });
+  assert.deepEqual(await landing(), { type: "cardSaveMounted" });
+  assert.equal(shows().length, 2);
+});
+
 test("actions from another document or path are refused and the sheet stays claimable", async () => {
   await shownCard();
   for (const sender of [
@@ -591,8 +695,8 @@ test("a higher-priority sheet after the show defers an unseen card and retries w
   const offer = request({ type: "autofillOfferRequest" }, landed);
   await settle();
   assert.equal(typeof finishOffer, "function");
-  // The page closed the card under the offer and reported it unavailable.
-  assert.deepEqual(await act("unavailable"), { type: "ok" });
+  // The page closed the card under the offer and reported it preempted.
+  assert.deepEqual(await act("preempted"), { type: "ok" });
   assert.ok(pending());
   assert.equal(delivered.filter(({ message }) => message.type === "cardSaveRetry").length, 0);
   finishOffer();
@@ -604,17 +708,22 @@ test("a higher-priority sheet after the show defers an unseen card and retries w
 
   background.resetPaymentCardStateForTests();
   await shownCard({ seen: false });
+  // A receipt that meets a higher-priority sheet still counts as the one show.
   session[background.PENDING_KEY] = { requestId: "passkey", sheet: { tabId: 7 } };
   assert.deepEqual(await receipt(), { type: "cardSaveUnavailable" });
-  assert.ok(pending());
+  assert.equal(pending(), undefined);
   delete session[background.PENDING_KEY];
+  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
 });
 
 test("a seen card pushed aside is not offered again", async () => {
-  await shownCard();
-  assert.deepEqual(await act("unavailable"), { type: "ok" });
-  assert.equal(pending(), undefined);
-  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  for (const name of ["unavailable", "preempted"]) {
+    await shownCard();
+    assert.deepEqual(await act(name), { type: "ok" });
+    assert.equal(pending(), undefined);
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    background.resetPaymentCardStateForTests();
+  }
 });
 
 test("a lock while the card is shown dismisses it with the locked reason", async () => {

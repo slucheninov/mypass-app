@@ -129,12 +129,12 @@ var mypassCardSaveSheet = (function () {
       else active.shell.close();
     }
 
-    // A higher-priority sheet takes the page: report the card as unavailable so the worker can
-    // offer it again if it was never seen.
+    // A higher-priority sheet takes the page: report the card as preempted so the worker offers
+    // it again after that sheet closes if it was never seen.
     function close() {
       if (!active) return;
       if (active.terminal) active.shell.close();
-      else void active.act('unavailable');
+      else void active.act('preempted');
     }
 
     function isOpen() {

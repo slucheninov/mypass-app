@@ -3406,7 +3406,7 @@ const PAYMENT_CARD_EXPIRY_ALARM = "mypass-payment-card-expiry";
 const CARD_CAPTURE_REFUSED = { type: "cardCaptureRefused" };
 const CARD_SAVE_UNAVAILABLE = { type: "cardSaveUnavailable" };
 const CARD_SAVE_WAITING = { type: "cardSaveWaiting" };
-const CARD_SAVE_ACTIONS = ["save", "never", "notNow", "close", "unavailable"];
+const CARD_SAVE_ACTIONS = ["save", "never", "notNow", "close", "unavailable", "preempted"];
 let paymentCardPending;
 let paymentCardStored = false;
 let paymentCardStoreQueue = Promise.resolve();
@@ -3658,7 +3658,7 @@ async function requestCardSave(message, sender) {
     if (blocked) return waitForCardSave(pending);
     if (currentCardSaveSheet(source)) return CARD_SAVE_UNAVAILABLE;
     const next = {
-      ...source, cardId: crypto.randomUUID(), pendingId: pending.id, seen: false, site: response.site,
+      ...source, cardId: crypto.randomUUID(), pendingId: pending.id, seen: false, receipted: false, site: response.site,
       number: pending.number, holder: pending.holder, expiry: pending.expiry,
       brand: response.brand ?? null, last4: paymentCard.lastFour(pending.number),
       vaultBinding: response.vaultBinding, deadlineMs: Date.now() + paymentCard.SHEET_LIFETIME_MS,
@@ -3690,7 +3690,7 @@ async function mountPaymentCardSaveSheet(sheet, pendingId) {
     mounted = await withPaymentCardStore((records) =>
       records[tabId]?.id === pendingId && paymentCardSheets.get(tabId) === sheet);
     if (!mounted) return CARD_SAVE_UNAVAILABLE;
-    sheet.timer = setTimeout(() => retireCardSaveSheet(sheet), Math.max(0, deadlineMs - Date.now()));
+    sheet.timer = setTimeout(() => expireCardSaveSheet(sheet), Math.max(0, deadlineMs - Date.now()));
     return { type: "cardSaveMounted" };
   } finally {
     clearTimeout(ackTimer);
@@ -3705,37 +3705,51 @@ function boundCardSaveSheet(message, sender) {
   if (!sheet || typeof message.cardId !== "string" || message.cardId !== sheet.cardId
     || source.windowId !== sheet.windowId || !sameCardSaveRoute(sheet, source)) return null;
   if (Date.now() >= sheet.deadlineMs) {
-    retireCardSaveSheet(sheet);
+    expireCardSaveSheet(sheet);
     return null;
   }
   return sheet;
 }
 
-// The first sight of the card is its one show: the pending capture is consumed and the number
-// stays only with the sheet until an action or the sheet's lifetime ends. A card that a
-// higher-priority sheet covers before it was seen stays pending for a retry.
+// The sheet's lifetime ends its capture too: an unseen card is not offered again.
+function expireCardSaveSheet(sheet) {
+  if (paymentCardSheets.get(sheet.tabId) !== sheet) return;
+  retireCardSaveSheet(sheet);
+  void withPaymentCardStore((records) => {
+    if (records[sheet.tabId]?.id === sheet.pendingId) return removePendingPaymentCard(records, sheet.tabId);
+  }).catch(() => {});
+}
+
+// The first sight of the card is its one show: an accepted receipt consumes the pending capture
+// whatever happens to the sheet afterwards, so a higher-priority sheet or a concurrent action
+// cannot make it show again. The number stays only with the sheet until an action or the sheet's
+// lifetime ends. Save and Never wait for the receipt to finish (sheet.receipted).
 async function noteCardSaveVisible(message, sender) {
   const sheet = boundCardSaveSheet(message, sender);
-  if (!sheet || sheet.claimed) return CARD_SAVE_UNAVAILABLE;
-  if (sheet.seen) return { type: "ok" };
+  if (!sheet || (sheet.claimed && !sheet.receipt)) return CARD_SAVE_UNAVAILABLE;
+  sheet.receipt ??= consumeSeenCard(sheet);
+  return sheet.receipt;
+}
+
+async function consumeSeenCard(sheet) {
+  sheet.seen = true;
   const current = () => paymentCardSheets.get(sheet.tabId) === sheet && !sheet.claimed;
   try {
     return await withPaymentCardStore(async (records) => {
       const record = records[sheet.tabId];
-      if (!current() || record?.id !== sheet.pendingId) {
+      if (record?.id !== sheet.pendingId) {
         retireCardSaveSheet(sheet);
         return CARD_SAVE_UNAVAILABLE;
       }
-      const blocked = await paymentCardPriority(sheet);
-      if (!current()) return CARD_SAVE_UNAVAILABLE;
-      if (blocked) {
-        retireCardSaveSheet(sheet);
-        waitForCardSave(record);
-        return CARD_SAVE_UNAVAILABLE;
-      }
-      sheet.seen = true;
       await removePendingPaymentCard(records, sheet.tabId);
-      return current() ? { type: "ok" } : CARD_SAVE_UNAVAILABLE;
+      if (!current()) return CARD_SAVE_UNAVAILABLE;
+      if (await paymentCardPriority(sheet)) {
+        retireCardSaveSheet(sheet);
+        return CARD_SAVE_UNAVAILABLE;
+      }
+      if (!current()) return CARD_SAVE_UNAVAILABLE;
+      sheet.receipted = true;
+      return { type: "ok" };
     });
   } catch (_) {
     retireCardSaveSheet(sheet);
@@ -3743,14 +3757,22 @@ async function noteCardSaveVisible(message, sender) {
   }
 }
 
-// Before its first sight an unavailable card (preempted, or never visible) stays pending;
-// Not now, close, Escape and expiry drop it.
-function settleUnseenCard(sheet, keep) {
+// Before its first sight a card pushed aside by a higher-priority sheet stays pending and always
+// waits for a retry: retryCardSaves defers while the priority holds, and asks the page right away
+// when the winning sheet has already closed. A card that never became visible stays pending and
+// waits only behind a priority, so it does not remount in a loop. Not now, close and Escape drop it.
+function settleUnseenCard(sheet, action) {
   return withPaymentCardStore(async (records) => {
     const record = records[sheet.tabId];
     if (record?.id !== sheet.pendingId) return;
-    if (!keep) return removePendingPaymentCard(records, sheet.tabId);
-    if (await paymentCardPriority(sheet)) waitForCardSave(record);
+    if (action === "preempted") {
+      waitForCardSave(record);
+      retryCardSaves(sheet.tabId);
+    } else if (action === "unavailable") {
+      if (await paymentCardPriority(sheet)) waitForCardSave(record);
+    } else {
+      await removePendingPaymentCard(records, sheet.tabId);
+    }
   });
 }
 
@@ -3785,10 +3807,15 @@ async function actOnCardSave(message, sender) {
   const sheet = boundCardSaveSheet(message, sender);
   const { action } = message;
   if (!sheet || sheet.claimed || !CARD_SAVE_ACTIONS.includes(action)
-    || ((action === "save" || action === "never") && !sheet.seen)) return CARD_SAVE_UNAVAILABLE;
+    || ((action === "save" || action === "never") && !sheet.receipted)) return CARD_SAVE_UNAVAILABLE;
   sheet.claimed = action;
   try {
-    if (!sheet.seen) await settleUnseenCard(sheet, action === "unavailable");
+    if (!sheet.seen) {
+      // Retire first, so a retry the settlement starts never meets this sheet.
+      retireCardSaveSheet(sheet, undefined, false);
+      await settleUnseenCard(sheet, action);
+      return { type: "ok" };
+    }
     if (action === "save") return await saveCardFromSheet(sheet);
     if (action === "never") await addPaymentCardNeverSite(sheet.site);
     return { type: "ok" };

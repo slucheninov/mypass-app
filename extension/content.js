@@ -1205,10 +1205,24 @@
   // after a checkout (background.js requestCardSave). The page asks on load, on every URL change,
   // when it becomes visible or focused and on a worker retry, one request at a time. A route is
   // origin plus path: a query or fragment rewrite keeps a mounted card.
+  const CARD_SAVE_ACTIVATION_INTERVAL_MS = 30_000;
+
+  // The card features stay off until a storage read or change reports the card switch: a failed
+  // read must not fall back to the default, which turns cards on.
+  function createCardSettingsGate(normalize) {
+    let showCards = false;
+    return {
+      failed() { showCards = false; },
+      read(value) { showCards = normalize(value).showCards === true; },
+      on: () => showCards
+    };
+  }
+
   function createCardSavePage({
     window, document, location, send, sheet, workerId, workerUrl, higherPriorityOpen, now = Date.now
   }) {
     const { pathKey } = shared.paymentCard;
+    let lastActivation = -Infinity;
     let pageUrl = location.href;
     let started = false;
     let disposed = false;
@@ -1256,9 +1270,16 @@
       if (event.isTrusted === true && checkRoute()) void ask();
     }
 
+    // Focus and visibility wake the worker at most once per interval on a document whose
+    // route did not change; a route change, a retry and the start still ask at once.
     function onActivation(event) {
       if (event.isTrusted !== true || document.hidden) return;
-      checkRoute();
+      if (checkRoute()) {
+        void ask();
+        return;
+      }
+      if (now() - lastActivation < CARD_SAVE_ACTIVATION_INTERVAL_MS) return;
+      lastActivation = now();
       void ask();
     }
 
@@ -2271,6 +2292,7 @@
     // that answer so a saved "off" does not flash an icon first.
     let pageAutofillSettings = shared.autofillSettings.defaultAutofillSettings();
     let autofillSettingsReady = false;
+    const cardSettings = createCardSettingsGate(shared.autofillSettings.normalizeAutofillSettings);
 
     function requestCredentials() {
       sendRuntimeMessage({ type: 'getCredentials', url: location.href }, (response) => {
@@ -2461,7 +2483,7 @@
 
     // Card icons and fills need the card switch, an https page and the top frame.
     function cardFeatureOn() {
-      return runsHere('cardIcon') && pageAutofillSettings.showCards === true
+      return runsHere('cardIcon') && cardSettings.on()
         && shared.urlMatch.isHttpsAddressPage(location.href);
     }
 
@@ -2932,7 +2954,7 @@
       const cardSubmitWatcher = createCardSubmitWatcher({
         document,
         send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; }),
-        enabled: () => autofillSettingsReady && pageAutofillSettings.showCards === true
+        enabled: () => autofillSettingsReady && cardSettings.on()
           && shared.urlMatch.isHttpsAddressPage(location.href),
         isUserSubmit,
         wasFilled: (node, digits) => cardFilledNumbers.get(node) === digits,
@@ -3133,7 +3155,9 @@
       const key = shared.autofillSettings.AUTOFILL_SETTINGS_KEY;
       const offerKey = 'autofillOfferEnabled';
       let sawOfferChange = false;
-      const apply = (value) => {
+      const apply = (value, read = true) => {
+        if (read) cardSettings.read(value?.[key]);
+        else cardSettings.failed();
         if (!sawOfferChange) {
           offerPage?.setOfferPreference(value?.[offerKey]);
           offerPage?.sweep();
@@ -3145,12 +3169,12 @@
       };
       const storage = chrome.storage && chrome.storage.local;
       if (!storage || typeof storage.get !== 'function') {
-        apply(null);
+        apply(null, false);
         return;
       }
       storage.get(offerPage ? [key, offerKey] : [key], (stored) => {
         if (chrome.runtime && chrome.runtime.lastError) {
-          apply(null);
+          apply(null, false);
           return;
         }
         apply(stored);
@@ -3165,6 +3189,7 @@
             if (enabled !== false) offerPage.sweep();
           }
           if (!changes[key]) return;
+          cardSettings.read(changes[key].newValue);
           pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(changes[key].newValue);
           if (!autofillSettingsReady) return;
           attachIcons();
@@ -3425,7 +3450,7 @@
       buildPanelHost, buildPanelContent, ICON_HOST_STYLE, PANEL_HOST_STYLE,
       panelRingFraction,
       FRAME_FEATURE_POLICY, isFeatureEnabledInFrame, buildMutationSweep, observeTotpCandidates,
-      createCardSubmitWatcher, createCardSavePage,
+      createCardSubmitWatcher, createCardSavePage, createCardSettingsGate,
       isExtensionContextAlive, sendRuntimeMessage,
     };
   }
