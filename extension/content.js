@@ -373,8 +373,10 @@
   // A reply or menu that reveals a lock (`invalidate`) retires every selection still pending.
   function createCardFiller({ send, fill }) {
     let latest = 0;
+    let latestAt = 0;
     function requestCardFill(entry, selection, url, isPageCurrent) {
       latest += 1;
+      latestAt = Date.now();
       const selectionId = latest;
       const stillCurrent = () => selectionId === latest && isPageCurrent();
       send({ type: 'fillCard', id: entry.id, url }, (response) => {
@@ -386,7 +388,10 @@
       });
       return selectionId;
     }
-    requestCardFill.invalidate = () => { latest += 1; };
+    // A lock notice delayed past an unlock retires only a selection made before that lock.
+    requestCardFill.invalidate = (before = Infinity) => {
+      if (latestAt <= before) latest += 1;
+    };
     return requestCardFill;
   }
 
@@ -2391,7 +2396,7 @@
     let openPanel = null;
     let syncScheduled = false;
     let panelRequestId = 0;
-    let cardPanelLockRevision = 0;
+    let cardPanelLockedAt = -Infinity;
     // The field of the latest menu togglePanel opened or asked for: releasing its icon also drops
     // that menu and any reply still on its way.
     let panelAnchor = null;
@@ -2825,7 +2830,7 @@
     function openCardPanel(input) {
       panelRequestId += 1;
       const requestId = panelRequestId;
-      const lockRevision = cardPanelLockRevision;
+      const requestedAt = Date.now();
       const pageUrl = location.href;
       sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
         if (requestId !== panelRequestId || location.href !== pageUrl) return;
@@ -2833,7 +2838,7 @@
         if (!iconStillFits(input, 'card')) return;
         const routed = chooseCardPanel(response);
         const containsCardRows = routed.panel === 'entries';
-        if (containsCardRows && lockRevision !== cardPanelLockRevision) return;
+        if (containsCardRows && requestedAt <= cardPanelLockedAt) return;
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
           onSelect: (event, entryId, entry) => {
@@ -2852,6 +2857,7 @@
         });
         for (const row of content.rows) row.addEventListener('pointerdown', preserveFieldFocus);
         mountPanel(input, host, shadow, content, containsCardRows);
+        if (containsCardRows) openPanel.cardRequestedAt = requestedAt;
       });
     }
 
@@ -3064,9 +3070,11 @@
       if (message?.type === 'cardPickerLocked') {
         if (!IS_TOP_FRAME || _sender?.id !== chrome.runtime.id || _sender.tab
           || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
-        cardPanelLockRevision += 1;
-        cardFiller?.invalidate();
-        if (openPanel?.containsCardRows) closePanel();
+        // Without a lock time, the notice covers everything asked for until now.
+        const lockedAt = Number.isFinite(message.lockedAt) ? message.lockedAt : Date.now();
+        cardPanelLockedAt = Math.max(cardPanelLockedAt, lockedAt);
+        cardFiller?.invalidate(lockedAt);
+        if (openPanel?.containsCardRows && openPanel.cardRequestedAt <= lockedAt) closePanel();
         return;
       }
       if (message?.type === 'cardSaveShow' || message?.type === 'cardSaveDismiss' || message?.type === 'cardSaveRetry') {

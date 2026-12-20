@@ -3437,7 +3437,8 @@ let paymentCardLockState = null;
 // A lock observed before the store could read the persisted state. It survives failed reads
 // and is applied to the state the store recovers, so a later unlock cannot revive a capture.
 let paymentCardLockUnapplied = false;
-let paymentCardPickersLocked = false;
+// The lock time of the picker close notice sent or pending in this locked period, or false.
+let paymentCardPickerNotice = false;
 let paymentCardRevision = 0;
 const paymentCardSheets = new Map();
 const paymentCardWaiters = new Map();
@@ -3631,13 +3632,20 @@ async function finishPaymentCardLockCleanup() {
   paymentCardLockState = "locked";
 }
 
-async function notifyPaymentCardPickersLocked() {
+async function notifyPaymentCardPickersLocked(lockedAt) {
   // An open picker can outlive this worker. Broadcast only a close signal to top frames,
-  // including when the first reply after startup reports a locked vault.
-  const tabs = await chrome.tabs?.query?.({});
-  if (!paymentCardPickersLocked) return;
+  // including when the first reply after startup reports a locked vault. The lock time lets
+  // a notice delayed past an unlock close only the rows asked for before that lock.
+  let tabs;
+  try {
+    tabs = await chrome.tabs?.query?.({});
+  } catch (_) {
+    // Keep the notice pending: the next locked reply, such as the status refresh, retries it.
+    if (paymentCardPickerNotice === lockedAt) paymentCardPickerNotice = false;
+    return;
+  }
   await Promise.allSettled((tabs ?? []).filter(({ id }) => Number.isInteger(id)).map(async ({ id }) =>
-    chrome.tabs.sendMessage(id, { type: "cardPickerLocked" }, { frameId: 0 })));
+    chrome.tabs.sendMessage(id, { type: "cardPickerLocked", lockedAt }, { frameId: 0 })));
 }
 
 function notePaymentCardLockState(state) {
@@ -3647,12 +3655,13 @@ function notePaymentCardLockState(state) {
   if (state === "locked") {
     paymentCardRevision++;
     if (paymentCardPending === undefined) paymentCardLockUnapplied = true;
-    if (!paymentCardPickersLocked) {
-      paymentCardPickersLocked = true;
-      void notifyPaymentCardPickersLocked().catch(() => {});
+    if (!paymentCardPickerNotice) {
+      const lockedAt = Date.now();
+      paymentCardPickerNotice = lockedAt;
+      void notifyPaymentCardPickersLocked(lockedAt).catch(() => {});
     }
   } else {
-    paymentCardPickersLocked = false;
+    paymentCardPickerNotice = false;
   }
   if (!chrome.storage?.session) {
     const previous = paymentCardLockState;
@@ -3944,7 +3953,7 @@ function resetPaymentCardStateForTests() {
   paymentCardStored = false;
   paymentCardLockState = null;
   paymentCardLockUnapplied = false;
-  paymentCardPickersLocked = false;
+  paymentCardPickerNotice = false;
   paymentCardRevision++;
   paymentCardStoreQueue = Promise.resolve();
   paymentCardNeverQueue = Promise.resolve();

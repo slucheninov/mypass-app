@@ -290,9 +290,52 @@ test("a worker that wakes while locked notifies existing top-frame card pickers"
     await request({ type: "getUnlockOptions" }, popup);
     await request({ type: "getUnlockOptions" }, popup);
     await flush();
-    assert.deepEqual(delivered.filter(({ message }) => message.type === "cardPickerLocked"), [7, 9].map((tabId) => ({
-      tabId, message: { type: "cardPickerLocked" }, target: { frameId: 0 },
-    })));
+    const notices = delivered.filter(({ message }) => message.type === "cardPickerLocked");
+    assert.deepEqual(notices.map(({ tabId, target }) => ({ tabId, target })), [7, 9].map((tabId) => ({ tabId, target: { frameId: 0 } })));
+    assert.ok(notices.every(({ message }) => Number.isFinite(message.lockedAt)));
+  } finally {
+    delete chrome.tabs.query;
+  }
+});
+
+test("a failed tab enumeration keeps the picker notice pending for the next locked reply", async () => {
+  let fail = true;
+  chrome.tabs.query = async () => {
+    if (fail) throw new Error("Injected tab query failure");
+    return [{ id: 7 }];
+  };
+  const notices = () => delivered.filter(({ message }) => message.type === "cardPickerLocked");
+  try {
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    await flush();
+    assert.equal(notices().length, 0);
+    fail = false;
+    await request({ type: "getUnlockOptions" }, popup);
+    await flush();
+    assert.equal(notices().length, 1);
+    await request({ type: "getUnlockOptions" }, popup);
+    await flush();
+    assert.equal(notices().length, 1, "a delivered notice is not repeated while locked");
+  } finally {
+    delete chrome.tabs.query;
+  }
+});
+
+test("an unlock while tabs are enumerated still delivers the notice with its lock time", async () => {
+  let finish;
+  chrome.tabs.query = () => new Promise((resolve) => { finish = resolve; });
+  try {
+    const before = Date.now();
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    nativeReply = (_message, reply) => reply({ type: "unlocked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    finish([{ id: 7 }]);
+    await flush();
+    const [notice] = delivered.filter(({ message }) => message.type === "cardPickerLocked");
+    assert.ok(notice, "the notice for the observed lock is delivered");
+    assert.ok(notice.message.lockedAt >= before && notice.message.lockedAt <= Date.now());
   } finally {
     delete chrome.tabs.query;
   }

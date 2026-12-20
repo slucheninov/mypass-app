@@ -344,6 +344,34 @@ test("an observed lock dismisses an open card picker and leaves the unlock row a
   receive(lock, worker, () => {});
   deferredReply({ type: "cardList", cards: [{ id: ID, last4: "4242" }] });
   assert.equal(panel(), null);
+
+  // A notice delayed past an unlock closes only rows asked for before the lock it reports.
+  // Rows asked for in the same millisecond as a notice fail closed, so let the clock move on.
+  for (const start = Date.now(); Date.now() === start;);
+  response = { type: "cardList", cards: [{ id: ID, brand: "Visa", last4: "4242", holder: "Alice" }] };
+  open();
+  assert.ok(panel().shadowRoot.querySelector("[data-label]"));
+  receive({ ...lock, lockedAt: Date.now() - 60000 }, worker, () => {});
+  assert.ok(panel()?.shadowRoot.querySelector("[data-label]"), "a newly authorized menu stays open");
+  receive({ ...lock, lockedAt: Date.now() + 1 }, worker, () => {});
+  assert.equal(panel(), null, "rows asked for before the reported lock close");
+});
+
+test("a delayed lock notice retires only card selections made before the lock", () => {
+  const pending = new Map();
+  const writes = [];
+  const filler = createCardFiller({
+    send: (message, answer) => pending.set(message.id, answer),
+    fill: (_selection, card) => writes.push(card.number),
+  });
+  const url = "https://shop.example/checkout";
+  filler({ id: "card-v1:new" }, "form", url, () => true);
+  filler.invalidate(Date.now() - 60000);
+  pending.get("card-v1:new")({ type: "card", card: { number: "2222" } });
+  filler({ id: "card-v1:old" }, "form", url, () => true);
+  filler.invalidate(Date.now() + 1);
+  pending.get("card-v1:old")({ type: "card", card: { number: "1111" } });
+  assert.deepEqual(writes, ["2222"]);
 });
 
 test("card icon runs in the top frame only", () => {
