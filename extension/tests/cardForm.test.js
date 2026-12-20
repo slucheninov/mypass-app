@@ -457,6 +457,37 @@ test('a card-number label alone does not override an explicit login identifier',
   }
 });
 
+test('a sign-in identifier labelled as a card number stays the login beside a password', () => {
+  const { resolveApplyFillTargets, submittedLoginValues } = require('../content.js');
+  for (const tag of ['form', 'section']) {
+    for (const [label, name] of [['Card number', 'login'], ['Phone or card number', 'id'], ['Номер картки', 'cardNumber']]) {
+      const doc = withLayout(parseHtml(`<${tag} method="post"><label>${label}<input type="text" id="user" name="${name}"
+        value="4242424242424242"></label><label>Password<input type="password" id="password" value="pw"></label>
+        <button type="submit">Sign in</button></${tag}>`));
+      const what = `${tag}: ${label}`;
+      const user = doc.getElementById('user');
+      assert.equal(login.isLiveCardField(user), false, what);
+      assert.deepEqual(cardForm.find(doc), [], what);
+      const found = login.findLoginForm(doc);
+      assert.equal(found?.usernameInput?.id, 'user', what);
+      assert.equal(resolveApplyFillTargets({ type: 'applyFill' }, null, doc).usernameInput?.id, 'user', what);
+      assert.deepEqual(submittedLoginValues(found, login.checkoutCardNodes(doc)),
+        { username: '4242424242424242', password: 'pw' }, what);
+    }
+  }
+
+  // Independent checkout evidence (an expiry, a CVC or a cc-* peer) still makes it a checkout.
+  for (const peer of ['<label>Expiry date<input id="peer"></label>', '<label>CVC<input id="peer"></label>',
+    '<input id="peer" autocomplete="cc-name">']) {
+    const doc = withLayout(checkout(`<label>Card number<input type="text" id="number"></label>${peer}
+      <input type="password" id="password">`));
+    assert.equal(login.isLiveCardField(doc.getElementById('number')), true, peer);
+    assert.equal(kinds(cardForm.find(doc)[0])[0], 'number', peer);
+  }
+  // Without a password field, a card number label alone is still a checkout.
+  assert.equal(cardForm.find(checkout('<label>Card number<input type="text" id="number"></label>')).length, 1);
+});
+
 test('a card label alone does not override explicit account password metadata', () => {
   for (const token of ['current-password', 'new-password']) {
     const doc = withLayout(checkout(`<label>Card number<input id="user" type="text" autocomplete="username"></label>

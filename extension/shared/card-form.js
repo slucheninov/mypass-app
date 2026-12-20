@@ -58,7 +58,7 @@ var mypassCardForm = (() => {
     if (!node || !['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return null;
     const tokens = autocompleteTokens(node);
     const cc = tokens.find((token) => token.startsWith('cc-'));
-    if (cc) return { node, kind: AUTOCOMPLETE_KINDS[cc] || 'card' };
+    if (cc) return { node, kind: AUTOCOMPLETE_KINDS[cc] || 'card', explicit: true };
 
     const labels = formDetection.controlLabelHints(node);
     const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_WORD.test(label)) ? 'cvc' : null);
@@ -114,6 +114,25 @@ var mypassCardForm = (() => {
     return evidence.map((field) => field.loginConflictKind ? { ...field, kind: field.loginConflictKind } : field);
   }
 
+  // A card portal can sign in with the card number. A number known only from its label or name
+  // is therefore the login beside a password that is not itself a card field, unless the scope
+  // holds independent checkout evidence: a cc-* peer, an expiry (a bare Month and Year pair
+  // included) or a card code.
+  function demoteLoginNumbers(evidence, controls) {
+    if (!evidence?.some(({ kind, explicit }) => kind === 'number' && !explicit)) return;
+    const cardControls = new Set(evidence.filter(({ kind, nearbyKind, loginConflictKind }) =>
+      kind || nearbyKind || loginConflictKind).map(({ node }) => node));
+    const loginPassword = controls.some((control) => control.tagName === 'INPUT' && control.type === 'password'
+      && !cardControls.has(control));
+    const nearby = new Set(evidence.map(({ nearbyKind }) => nearbyKind));
+    if (!loginPassword || (nearby.has('expMonth') && nearby.has('expYear'))
+      || evidence.some(({ kind, explicit, nearbyKind }) => explicit
+        || ['expiry', 'expMonth', 'expYear', 'cvc'].includes(kind) || ['expiry', 'cvc'].includes(nearbyKind))) return;
+    for (const field of evidence) {
+      if (field.kind === 'number' && !field.explicit) field.kind = null;
+    }
+  }
+
   function checkoutFields(evidence, cardNodes, { isVisible, stopAtMultipleNumbers = false } = {}) {
     const candidates = resolveCardLabels(evidence);
     // A displayed but disabled number can still identify a checkout's masked CVC.
@@ -157,20 +176,33 @@ var mypassCardForm = (() => {
     const forms = new Map();
     const loose = new Map();
     const looseNumbers = [];
+    const evidence = [];
+    const looseReach = new Map();
     for (const node of doc?.querySelectorAll?.('input, select, textarea') || []) {
       const field = cardEvidence(node);
       if (!field) continue;
-      if (field.kind) cardNodes.add(node);
+      evidence.push(field);
       if (node.form) {
         addField(forms, node.form, field);
       } else {
         for (let parent = node.parentElement, level = 0; isLooseContainer(parent) && level < PROXIMITY_LEVELS;
           parent = parent.parentElement, level += 1) {
           addField(loose, parent, field);
+          looseReach.set(field, parent);
         }
-        const numberHint = field.kind === 'number' || field.loginConflictKind === 'number';
-        if (numberHint && fieldKind(node, 'number') && (!isVisible || isVisible(node))) looseNumbers.push(node);
       }
+    }
+    for (const [form, fields] of forms) demoteLoginNumbers(fields, formDetection.formControlList(form));
+    for (const [field, reach] of looseReach) {
+      if (field.kind === 'number' && !field.explicit) {
+        demoteLoginNumbers(loose.get(reach), Array.from(reach.querySelectorAll('input')));
+      }
+    }
+    for (const field of evidence) {
+      const { node } = field;
+      if (field.kind) cardNodes.add(node);
+      const numberHint = field.kind === 'number' || field.loginConflictKind === 'number';
+      if (!node.form && numberHint && fieldKind(node, 'number') && (!isVisible || isVisible(node))) looseNumbers.push(node);
     }
 
     const groups = [];
@@ -376,7 +408,9 @@ var mypassCardForm = (() => {
   // The offer already has the browser-associated controls and needs no document-wide scan.
   function formCardFieldNodes(controls) {
     const cardNodes = new Set();
-    checkoutFields(controls.map(cardEvidence).filter(Boolean), cardNodes);
+    const evidence = controls.map(cardEvidence).filter(Boolean);
+    demoteLoginNumbers(evidence, controls);
+    checkoutFields(evidence, cardNodes);
     return cardNodes;
   }
 
