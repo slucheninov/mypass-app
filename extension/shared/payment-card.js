@@ -34,7 +34,8 @@ var mypassPaymentCard = (() => {
     if (typeof text !== 'string') return null;
     const compact = text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').replace(/ /g, '');
     const yearFirst = /^(\d{4})[-/](\d{1,2})$/.exec(compact);
-    const monthFirst = /^(\d{1,2})[./-](\d{2}|\d{4})$/.exec(compact) || /^(\d{2})(\d{2})$/.exec(compact);
+    // Compact MMYY and MMYYYY, as the filler writes them.
+    const monthFirst = /^(\d{1,2})[./-](\d{2}|\d{4})$/.exec(compact) || /^(\d{2})(\d{2}|\d{4})$/.exec(compact);
     if (!yearFirst && !monthFirst) return null;
     const month = Number(yearFirst ? yearFirst[2] : monthFirst[1]);
     const yearText = yearFirst ? yearFirst[1] : monthFirst[2];

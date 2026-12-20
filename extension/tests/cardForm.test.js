@@ -242,6 +242,15 @@ test('capture returns plausible numbers with MM/YY expiry and never the cvc', ()
   assert.equal(cardForm.capture(cardForm.find(doc)[0]), null);
 });
 
+test('every combined expiry shape fill writes is read back by capture', () => {
+  for (const attrs of ['', 'maxlength="7"', 'placeholder="MM / YY"', 'placeholder="MM/YYYY"', 'placeholder="MMYYYY"',
+    'placeholder="MMYY"', 'maxlength="4"']) {
+    const doc = checkout(`${NUMBER}<input id="expiry" autocomplete="cc-exp" ${attrs}>`);
+    assert.equal(fill(doc), 2, attrs);
+    assert.deepEqual(cardForm.capture(cardForm.find(doc)[0]), { number: CARD.number, holder: '', expiry: '08/29' }, attrs);
+  }
+});
+
 test('split expiry is used only as a month and year pair', () => {
   const doc = checkout(`${NUMBER}<input id="month" autocomplete="cc-exp-month" value="8">`);
   const [group] = cardForm.find(doc);

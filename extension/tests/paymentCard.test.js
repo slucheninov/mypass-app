@@ -27,11 +27,11 @@ test('plausible numbers need 12 to 19 digits and Luhn', () => {
 });
 
 test('expiry parsing matches the bridge rules', () => {
-  for (const text of ['08/29', '8/29', '08/2029', '08-29', '08.29', '0829', '2029-08', ' 08 / 29 ', '2029/8']) {
+  for (const text of ['08/29', '8/29', '08/2029', '08-29', '08.29', '0829', '082029', '2029-08', ' 08 / 29 ', '2029/8']) {
     assert.deepEqual(card.parseExpiry(text), { month: 8, year: 2029 }, text);
   }
   assert.deepEqual(card.parseExpiry('12/2099'), { month: 12, year: 2099 });
-  for (const text of ['13/29', '00/29', '08/9', '08/2100', 'Aug 2029', 'abc', '', '2029.08', '08\t/29']) {
+  for (const text of ['13/29', '00/29', '08/9', '08/2100', 'Aug 2029', 'abc', '', '2029.08', '08\t/29', '132029', '082100', '202908', '82029']) {
     assert.equal(card.parseExpiry(text), null, text);
   }
   assert.equal(card.formatExpiry({ month: 8, year: 2029 }), '08/29');
