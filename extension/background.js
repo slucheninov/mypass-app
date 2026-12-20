@@ -3434,6 +3434,9 @@ let paymentCardStored = false;
 let paymentCardStoreQueue = Promise.resolve();
 let paymentCardNeverQueue = Promise.resolve();
 let paymentCardLockState = null;
+// A lock observed before the store could read the persisted state. It survives failed reads
+// and is applied to the state the store recovers, so a later unlock cannot revive a capture.
+let paymentCardLockUnapplied = false;
 let paymentCardPickersLocked = false;
 let paymentCardRevision = 0;
 const paymentCardSheets = new Map();
@@ -3449,6 +3452,13 @@ function withPaymentCardStore(step, { clearing = false } = {}) {
       paymentCardPending = stored?.[PAYMENT_CARD_PENDING_KEY] ?? {};
       const lockState = stored?.[PAYMENT_CARD_LOCK_KEY];
       if (["locked", "unlocked", "clearing"].includes(lockState)) paymentCardLockState = lockState;
+      // Only a persisted "locked" proves the captures postdate the observed lock. An unknown
+      // or unreadable state fails closed.
+      if (paymentCardLockUnapplied && lockState !== "locked") {
+        retirePaymentCardSheets("locked");
+        paymentCardLockState = "clearing";
+      }
+      paymentCardLockUnapplied = false;
     }
     if (paymentCardLockState === "clearing") await finishPaymentCardLockCleanup();
     return step(paymentCardPending);
@@ -3636,6 +3646,7 @@ function notePaymentCardLockState(state) {
   // transition below waits for the store.
   if (state === "locked") {
     paymentCardRevision++;
+    if (paymentCardPending === undefined) paymentCardLockUnapplied = true;
     if (!paymentCardPickersLocked) {
       paymentCardPickersLocked = true;
       void notifyPaymentCardPickersLocked().catch(() => {});
@@ -3932,6 +3943,7 @@ function resetPaymentCardStateForTests() {
   paymentCardPending = undefined;
   paymentCardStored = false;
   paymentCardLockState = null;
+  paymentCardLockUnapplied = false;
   paymentCardPickersLocked = false;
   paymentCardRevision++;
   paymentCardStoreQueue = Promise.resolve();

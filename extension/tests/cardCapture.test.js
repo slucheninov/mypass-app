@@ -400,6 +400,38 @@ for (const recovery of ["another lock", "an unlock", "a worker restart before un
   });
 }
 
+for (const restore of ["an unlock", "a landing"]) {
+  test(`a lock observed while session storage is unreadable after a restart still clears the capture before ${restore}`, async () => {
+    nativeReply = (_message, reply) => reply({ type: "unlocked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    await capture();
+    assert.equal(session.paymentCardLockState, "unlocked");
+    background.resetPaymentCardStateForTests();
+    const get = chrome.storage.session.get;
+    chrome.storage.session.get = (keys, callback) => {
+      chrome.runtime.lastError = { message: "Injected session read failure" };
+      callback(undefined);
+      delete chrome.runtime.lastError;
+    };
+    // The startup sweep and the first locked reply both fail to read the store.
+    await assert.rejects(background.sweepPaymentCards());
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    assert.deepEqual(await capture(), { type: "cardCaptureRefused" }, "an unreadable store accepts no capture");
+    assert.ok(pending(), "the unreadable store still holds the capture");
+    chrome.storage.session.get = get;
+    if (restore === "an unlock") {
+      nativeReply = (_message, reply) => reply({ type: "unlocked" });
+      await request({ type: "getUnlockOptions" }, popup);
+      assert.equal(pending(), undefined);
+    }
+    nativeReply = (_message, reply) => reply(status);
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    assert.equal(pending(), undefined);
+    assert.equal(shows().length, 0);
+  });
+}
+
 test("a recovered passkey sheet defers a landing before native lookup", async () => {
   await capture();
   session[background.PENDING_KEY] = { requestId: "passkey", sheet: { tabId: 7 } };
