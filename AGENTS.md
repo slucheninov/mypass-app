@@ -603,11 +603,25 @@ change is done.
   reads go past controls that shadow form properties by name. A checkout group is one native card
   number field with an optional holder, expiry (combined or a month and year pair) and CVC in the
   same form or, without a form, in a nearby container; split or duplicated number fields form no
-  group. The field icon sits in the card number field of an HTTPS top-frame group. Its menu lists
-  the cards while unlocked and offers only unlocking while locked, and nothing about cards reaches
-  the page before the menu opens. The chosen card goes to the isolated content script, and only
-  the latest choice fills, into the controls captured at the click, while the document, URL and
-  group still hold. Fill skips empty or unrepresentable values. The CVC is filled only when the
+  group. A number known only from its label or name (no `cc-*` token) beside a password that is
+  not itself a card field is the login of a card portal unless the scope also holds a `cc-*` peer,
+  an expiry (a bare Month and Year pair included) or a card code. A masked field labelled with a
+  card code word ("CVV (3 digits)"), or named one, is a card field even without a number field, so
+  a saved-card step never offers it as a login password; a generic "Security code" stays
+  contextual. A birthday's Day, Month and Year (its own hints, `bday*` tokens, or a fieldset legend
+  or group label such as Date of birth or Geburtsdatum, and their Ukrainian and Russian forms) never become
+  card expiry parts; an explicit expiry wins over bare Month and Year, and bare parts must sit in
+  the number's own fieldset when it has one. The field icon sits in the card number field of an
+  HTTPS top-frame group. Its menu lists the cards while unlocked and offers only unlocking while
+  locked, and nothing about cards reaches the page before the menu opens. The menu draws each
+  card's brand, last four and holder as CSS generated content in its closed shadow root, with an
+  `aria-label` on the row, so find-in-page cannot match a card the user did not pick. The worker
+  delivers a list or fill reply only under the card authorization it was asked under: an observed
+  lock, a pairing change or turning `showCards` off changes it, and a reply that predates the
+  change carries no card data (`card_stale`). A locked, unpaired, disabled or stale card reply
+  retires every selection the page still has pending. The chosen card goes to the isolated content
+  script, and only the latest choice fills, into the controls captured at the click, while the
+  document, URL and group still hold. Fill skips empty or unrepresentable values. The CVC is filled only when the
   entry stores one, and a free-text expiry goes only into a combined field that can hold it.
   `showCards` (default on) gates the icon, the fill and capture, and the autofill settings must
   load successfully first: a failed read keeps cards off.
@@ -615,13 +629,14 @@ change is done.
   No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
   entry that stores one. A trusted native submit with live user activation, or a trusted click on
   a recognized localized pay control in the group, captures a plausible number, the holder and an
-  `MM/YY` expiry. The worker collapses holder whitespace, removes control and format characters,
+  `MM/YY` expiry (read from every shape the filler writes, compact `MMYY` and `MMYYYY` included,
+  which the Rust expiry parser accepts too). The worker collapses holder whitespace, removes control and format characters,
   and omits the holder if it cannot be saved as a clean line of up to 256 Unicode characters.
   A number unchanged since MyPass filled it is skipped, and the same number is
   captured at most once per two seconds in a document. The worker keeps the newest capture per
   tab, evicting the oldest beyond 20 tabs, in memory and in `chrome.storage.session`
-  (`paymentCardPending`), never in `chrome.storage.local`, and never changes the session storage
-  access level. A capture is dropped on any of these:
+  (`paymentCardPending`, beside the last observed vault state `paymentCardLockState`), never in
+  `chrome.storage.local`, and never changes the session storage access level. A capture is dropped on any of these:
   - an observed unlocked-to-locked transition. A capture taken after the worker observed the
     lock survives a locked landing. If the worker last saw the vault unlocked and missed an
     auto-lock before capture, the landing's locked reply drops the capture;
@@ -688,13 +703,19 @@ change is done.
       another path of the site.
     - A show declined while the page was hidden or behind a higher-priority sheet can be delayed
       by up to about 30 s by the activation throttle.
-  - **Lock state across a worker restart (owner-accepted, 2026-12-19).** The worker keeps its
-    lock-transition state in memory. Successful card lookup, list, fill and save replies provide
-    evidence that the vault was unlocked. After a worker restart (for example during a 3-D Secure
-    detour) a later lock may not be observed as an unlocked-to-locked transition, so the pending
-    card can survive it until it expires, the same class as the social sign-in queue note. The
-    binding comes from the `cardExists` lookup right before the show, so a vault switch the worker
-    did not observe offers the card for, and Save writes it into, the vault unlocked at show time.
+  - **Lock state across a worker restart (owner-accepted, 2026-12-20).** The worker persists the
+    last vault state it observed as `paymentCardLockState` in `chrome.storage.session`, beside
+    `paymentCardPending` and at the same access level. Its first store access after a restart
+    restores it, and each transition runs in the capture store's order, writing the new state only
+    after the captures it invalidates are removed. A lock observed after a restart (for example
+    during a 3-D Secure detour) therefore still clears a capture taken while unlocked. Successful
+    card lookup, list, fill and save replies provide evidence that the vault was unlocked. The
+    worker sees the vault only through bridge replies, so a lock and an unlock that both happen
+    while no reply arrives are never observed, and the pending card survives them until it
+    expires, the same class as the social sign-in queue note. If writing the state fails, a
+    restart falls back to the last state written. The binding comes from the `cardExists` lookup
+    right before the show, so a vault switch the worker did not observe offers the card for, and
+    Save writes it into, the vault unlocked at show time.
 
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,
   the rpId must be a registrable suffix of the origin host through the Public Suffix List, no IP literals, no
