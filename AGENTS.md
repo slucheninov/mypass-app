@@ -611,9 +611,13 @@ change is done.
   conflicting autocomplete. A generic "Security code" stays contextual. A birthday's Day, Month
   and Year (its own hints, `bday*` tokens, or a fieldset legend or group label such as Date of birth
   or Geburtsdatum, and their Ukrainian and Russian forms) never become card expiry parts. A
-  fillable explicit expiry takes precedence over bare date fields. For competing bare fields
-  with the same role, the number's fieldset takes precedence when it supplies a fillable field
-  for that role. The field icon sits in the card number field of an
+  bare Month and Year whose fieldset or group (otherwise the smallest container holding both)
+  also holds a Day control are a date, never card expiry, because a card expiry has no day. A
+  fillable explicit combined expiry or a fillable explicit Month and Year pair takes precedence
+  over bare date fields; a lone explicit month or year never displaces a usable bare field. For
+  competing bare fields, the number's fieldset takes precedence when it supplies a fillable field
+  for that role, and a bare combined expiry and a bare Month and Year pair cover each other
+  there. The field icon sits in the card number field of an
   HTTPS top-frame group. Its menu lists the cards while unlocked and offers only unlocking while
   locked, and nothing about cards reaches the page before the menu opens. The menu draws each
   card's brand, last four and holder as CSS generated content in its closed shadow root, with an
@@ -622,7 +626,10 @@ change is done.
   lock, a pairing change, a native refusal of the current request's pairing or turning
   `showCards` off changes that authorization. A reply that predates the change carries no card
   data (`card_stale`). When the worker sees a lock, it signals top frames to dismiss open picker
-  rows and retire pending selections. Locked, unpaired and disabled card replies also retire
+  rows and retire pending selections. The signal carries the time the lock was observed, so a
+  signal delayed past an unlock closes only rows requested and selections made before that
+  lock. A failed tab enumeration leaves the signal pending, and the next locked reply (the
+  status refresh included) retries it. Locked, unpaired and disabled card replies also retire
   pending selections. An obsolete fill's `card_stale` reply leaves newer choices pending.
   The chosen card goes to the isolated content
   script, and only the latest choice fills, into the controls captured at the click, while the
@@ -632,7 +639,8 @@ change is done.
   load successfully first: a failed read keeps cards off.
 
   No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
-  entry that stores one. A trusted native submit with live user activation, or a trusted click on
+  entry that stores one. The content script's password visibility tracking skips the fields the
+  card role decision calls card fields, so it never reads or fingerprints a masked CVC. A trusted native submit with live user activation, or a trusted click on
   a recognized localized pay control in the group, captures a plausible number, the holder and an
   `MM/YY` expiry (read from every shape the filler writes, compact `MMYY` and `MMYYYY` included,
   which the Rust expiry parser accepts too). The worker collapses holder whitespace, removes control and format characters,
@@ -722,6 +730,10 @@ change is done.
     while no reply arrives are never observed, and the pending card survives them until it
     expires, the same class as the social sign-in queue note. A restart falls back to the last
     persisted state if writing the initial `clearing` marker or the `unlocked` state fails.
+    While the persisted state cannot be read, every store operation fails closed: no capture
+    is accepted, offered or kept in memory, and the next operation retries the read. A lock
+    observed meanwhile is held in memory and applied to the recovered state, which clears the
+    captures unless that state already says `locked`.
     The binding comes from the `cardExists` lookup
     right before the show, so a vault switch the worker did not observe offers the card for, and
     Save writes it into, the vault unlocked at show time.
