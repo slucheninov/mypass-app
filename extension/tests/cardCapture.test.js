@@ -283,6 +283,21 @@ test("an observed unlocked-to-locked transition clears the pending card and dism
   assert.equal(delivered.find(({ message }) => message.type === "cardSaveDismiss")?.message.reason, "locked");
 });
 
+test("a worker that wakes while locked notifies existing top-frame card pickers", async () => {
+  chrome.tabs.query = async () => [{ id: 7 }, { id: 9 }];
+  try {
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    await request({ type: "getUnlockOptions" }, popup);
+    await flush();
+    assert.deepEqual(delivered.filter(({ message }) => message.type === "cardPickerLocked"), [7, 9].map((tabId) => ({
+      tabId, message: { type: "cardPickerLocked" }, target: { frameId: 0 },
+    })));
+  } finally {
+    delete chrome.tabs.query;
+  }
+});
+
 test("closing or replacing a tab, changing pairing and turning cards off clear pending captures", async () => {
   for (const drop of [
     () => events.onRemoved.emit(7),

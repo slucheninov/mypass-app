@@ -280,6 +280,72 @@ test("the card picker draws card summaries as generated content, never as page-f
   assert.equal(login.rows[0].getAttribute("aria-label"), null);
 });
 
+test("an observed lock dismisses an open card picker and leaves the unlock row available on reopen", () => {
+  const { readFileSync } = require("node:fs");
+  const { createRequire } = require("node:module");
+  const { runInNewContext } = require("node:vm");
+  const { parseHtml } = require("./miniDom.js");
+  const document = parseHtml('<form><input autocomplete="cc-number" data-rect="40,40,200,30"></form>');
+  const window = document.defaultView;
+  window.top = window;
+  window.addEventListener = () => {};
+  window.requestAnimationFrame = () => 1;
+  document.createElementNS = (_namespace, tag) => document.createElement(tag);
+  let receive;
+  let deferredReply;
+  let response = { type: "cardList", cards: [{ id: ID, brand: "Visa", last4: "4242", holder: "Alice" }] };
+  const content = require.resolve("../content.js");
+  const load = createRequire(content);
+  runInNewContext(readFileSync(content, "utf8"), {
+    require(path) {
+      const api = load(path);
+      return path === "./shared/form-detection.js"
+        ? { ...api, findLoginForm: (root = document) => api.findLoginForm(root) } : api;
+    },
+    document, window, location: new URL("https://shop.example/checkout"),
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} },
+    chrome: {
+      runtime: {
+        id: "mypass", getURL: (file) => "chrome-extension://mypass/" + file,
+        onMessage: { addListener: (listener) => { receive = listener; } },
+        sendMessage(message, reply) {
+          if (message.type !== "getCardSuggestions") return;
+          if (response) reply(response);
+          else deferredReply = reply;
+        },
+      },
+      storage: { local: { get: (_keys, reply) => reply({}) } },
+    },
+  });
+  const icon = document.querySelector("[data-mypass-inline-icon]").shadowRoot.querySelector("button");
+  const open = () => icon.dispatchEvent({ type: "click", isTrusted: true });
+  const panel = () => document.querySelector("[data-mypass-inline-panel]");
+  const lock = { type: "cardPickerLocked" };
+  const worker = { id: "mypass", url: "chrome-extension://mypass/background-loader.js" };
+  open();
+  assert.ok(panel().shadowRoot.querySelector("[data-label]"));
+  receive(lock, { ...worker, tab: { id: 7 } }, () => {});
+  assert.ok(panel(), "a content-script sender cannot close the picker");
+  receive(lock, worker, () => {});
+  assert.equal(panel() === null, true, "the observed lock removes the mounted rows");
+  assert.equal(icon.getAttribute("aria-expanded"), "false");
+  response = { type: "locked" };
+  open();
+  assert.ok(panel().shadowRoot.querySelector(".unlock"));
+  assert.equal(panel().shadowRoot.querySelector("[data-label]"), null);
+  receive(lock, worker, () => {});
+  assert.ok(panel().shadowRoot.querySelector(".unlock"));
+
+  // A list sent shortly before the notification cannot mount data after the page sees it.
+  open();
+  response = null;
+  open();
+  receive(lock, worker, () => {});
+  deferredReply({ type: "cardList", cards: [{ id: ID, last4: "4242" }] });
+  assert.equal(panel(), null);
+});
+
 test("card icon runs in the top frame only", () => {
   assert.equal(isFeatureEnabledInFrame("cardIcon", false), false);
   assert.equal(isFeatureEnabledInFrame("cardIcon", true), true);

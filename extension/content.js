@@ -2391,6 +2391,7 @@
     let openPanel = null;
     let syncScheduled = false;
     let panelRequestId = 0;
+    let cardPanelLockRevision = 0;
     // The field of the latest menu togglePanel opened or asked for: releasing its icon also drops
     // that menu and any reply still on its way.
     let panelAnchor = null;
@@ -2706,7 +2707,7 @@
 
     // Adds the settings row, mounts the panel under the field and starts its ring ticker. Shared
     // by the credential panel and the registration identity panel.
-    function mountPanel(input, host, shadow, content) {
+    function mountPanel(input, host, shadow, content, containsCardRows = false) {
       // Last row in every state, so settings stay reachable from the page even in a window
       // with no toolbar button to click.
       content.root.appendChild(buildSettingsRow(document, (event) => {
@@ -2720,7 +2721,7 @@
       host.style.setProperty('top', '0px', 'important');
       host.style.setProperty('left', '0px', 'important');
       mountParentFor(input).appendChild(host);
-      openPanel = { host, input, dx: 0, dy: 0, verified: false };
+      openPanel = { host, input, containsCardRows, dx: 0, dy: 0, verified: false };
       setIconExpanded(input, true);
       positionOpenPanel();
       if (openPanel && openPanel.host === host) host.style.setProperty('visibility', 'visible', 'important');
@@ -2824,12 +2825,15 @@
     function openCardPanel(input) {
       panelRequestId += 1;
       const requestId = panelRequestId;
+      const lockRevision = cardPanelLockRevision;
       const pageUrl = location.href;
       sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
         if (requestId !== panelRequestId || location.href !== pageUrl) return;
         if (revokesCardSelections(response)) cardFiller?.invalidate();
         if (!iconStillFits(input, 'card')) return;
         const routed = chooseCardPanel(response);
+        const containsCardRows = routed.panel === 'entries';
+        if (containsCardRows && lockRevision !== cardPanelLockRevision) return;
         const { host, shadow } = buildPanelHost(document);
         const content = buildPanelContent(document, routed, {
           onSelect: (event, entryId, entry) => {
@@ -2847,7 +2851,7 @@
           },
         });
         for (const row of content.rows) row.addEventListener('pointerdown', preserveFieldFocus);
-        mountPanel(input, host, shadow, content);
+        mountPanel(input, host, shadow, content, containsCardRows);
       });
     }
 
@@ -3057,6 +3061,14 @@
       cardSavePage?.preempt();
     };
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'cardPickerLocked') {
+        if (!IS_TOP_FRAME || _sender?.id !== chrome.runtime.id || _sender.tab
+          || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
+        cardPanelLockRevision += 1;
+        cardFiller?.invalidate();
+        if (openPanel?.containsCardRows) closePanel();
+        return;
+      }
       if (message?.type === 'cardSaveShow' || message?.type === 'cardSaveDismiss' || message?.type === 'cardSaveRetry') {
         const response = cardSavePage?.handleMessage(message, _sender);
         if (response) sendResponse(response);

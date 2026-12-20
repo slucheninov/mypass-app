@@ -3434,6 +3434,7 @@ let paymentCardStored = false;
 let paymentCardStoreQueue = Promise.resolve();
 let paymentCardNeverQueue = Promise.resolve();
 let paymentCardLockState = null;
+let paymentCardPickersLocked = false;
 let paymentCardRevision = 0;
 const paymentCardSheets = new Map();
 const paymentCardWaiters = new Map();
@@ -3620,11 +3621,28 @@ async function finishPaymentCardLockCleanup() {
   paymentCardLockState = "locked";
 }
 
+async function notifyPaymentCardPickersLocked() {
+  // An open picker can outlive this worker. Broadcast only a close signal to top frames,
+  // including when the first reply after startup reports a locked vault.
+  const tabs = await chrome.tabs?.query?.({});
+  if (!paymentCardPickersLocked) return;
+  await Promise.allSettled((tabs ?? []).filter(({ id }) => Number.isInteger(id)).map(async ({ id }) =>
+    chrome.tabs.sendMessage(id, { type: "cardPickerLocked" }, { frameId: 0 })));
+}
+
 function notePaymentCardLockState(state) {
   if (state !== "locked" && state !== "unlocked") return;
   // Any lock rejects an earlier lookup's, list's or fill's reply at once, even while the
   // transition below waits for the store.
-  if (state === "locked") paymentCardRevision++;
+  if (state === "locked") {
+    paymentCardRevision++;
+    if (!paymentCardPickersLocked) {
+      paymentCardPickersLocked = true;
+      void notifyPaymentCardPickersLocked().catch(() => {});
+    }
+  } else {
+    paymentCardPickersLocked = false;
+  }
   if (!chrome.storage?.session) {
     const previous = paymentCardLockState;
     paymentCardLockState = state;
@@ -3914,6 +3932,7 @@ function resetPaymentCardStateForTests() {
   paymentCardPending = undefined;
   paymentCardStored = false;
   paymentCardLockState = null;
+  paymentCardPickersLocked = false;
   paymentCardRevision++;
   paymentCardStoreQueue = Promise.resolve();
   paymentCardNeverQueue = Promise.resolve();
