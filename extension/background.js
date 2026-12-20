@@ -3417,6 +3417,9 @@ async function actOnSocialSaveCard(message, sender) {
 // --- Payment cards: pending capture and save card ---
 
 const PAYMENT_CARD_PENDING_KEY = "paymentCardPending";
+// The last vault state the worker observed, beside the captures it governs, so a lock observed
+// after the worker was suspended still clears a capture taken while unlocked.
+const PAYMENT_CARD_LOCK_KEY = "paymentCardLockState";
 const PAYMENT_CARD_NEVER_KEY = "paymentCardNeverSites";
 const PAYMENT_CARD_EXPIRY_ALARM = "mypass-payment-card-expiry";
 const CARD_CAPTURE_REFUSED = { type: "cardCaptureRefused" };
@@ -3435,11 +3438,13 @@ const paymentCardWaiters = new Map();
 function withPaymentCardStore(step, { clearing = false } = {}) {
   const operation = paymentCardStoreQueue.then(async () => {
     if (!paymentCardPending) {
-      const read = readProfileStorage(chrome.storage?.session, [PAYMENT_CARD_PENDING_KEY]);
+      const read = readProfileStorage(chrome.storage?.session, [PAYMENT_CARD_PENDING_KEY, PAYMENT_CARD_LOCK_KEY]);
       const stored = await (clearing ? read.catch(() => null) : read);
       // When a clear cannot read storage, still attempt to remove the key.
       paymentCardStored = !stored || Object.hasOwn(stored, PAYMENT_CARD_PENDING_KEY);
       paymentCardPending = stored?.[PAYMENT_CARD_PENDING_KEY] ?? {};
+      const lockState = stored?.[PAYMENT_CARD_LOCK_KEY];
+      if (lockState === "locked" || lockState === "unlocked") paymentCardLockState = lockState;
     }
     return step(paymentCardPending);
   });
@@ -3581,22 +3586,50 @@ function currentCardSaveSheet(source) {
   return undefined;
 }
 
-function clearPaymentCards(reason) {
-  paymentCardRevision++;
+function retirePaymentCardSheets(reason) {
   for (const sheet of paymentCardSheets.values()) retireCardSaveSheet(sheet, reason);
   paymentCardWaiters.clear();
+}
+
+function clearPaymentCards(reason) {
+  paymentCardRevision++;
+  retirePaymentCardSheets(reason);
   if (!chrome.storage?.session) return;
   return withPaymentCardStore(() => replacePaymentCards({}), { clearing: true });
 }
 
+function persistPaymentCardLockState(state) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.session.set({ [PAYMENT_CARD_LOCK_KEY]: state }, () => {
+      if (chrome.runtime.lastError) reject(new Error("Could not write the payment card lock state"));
+      else resolve();
+    });
+  });
+}
+
 function notePaymentCardLockState(state) {
-  if (!state) return;
-  const previous = paymentCardLockState;
-  paymentCardLockState = state;
-  if (state !== "locked") return;
-  if (previous === "unlocked") return clearPaymentCards("locked");
-  // Keep the capture while already locked, but reject an earlier lookup's reply.
-  paymentCardRevision++;
+  if (state !== "locked" && state !== "unlocked") return;
+  // Any lock rejects an earlier lookup's, list's or fill's reply at once, even while the
+  // transition below waits for the store.
+  if (state === "locked") paymentCardRevision++;
+  if (!chrome.storage?.session) {
+    const previous = paymentCardLockState;
+    paymentCardLockState = state;
+    if (state === "locked" && previous === "unlocked") retirePaymentCardSheets("locked");
+    return;
+  }
+  // The transition runs in the capture store's order. Its first read restores the state a
+  // suspended worker persisted, and the new state is written only after the captures it
+  // invalidates are gone, so a failed clear is retried by the next lock observation.
+  return withPaymentCardStore(async () => {
+    const previous = paymentCardLockState;
+    paymentCardLockState = state;
+    if (state === "locked" && previous === "unlocked") {
+      retirePaymentCardSheets("locked");
+      await replacePaymentCards({});
+    }
+    if (previous !== state) await persistPaymentCardLockState(state);
+  });
 }
 
 function sweepPaymentCards() {

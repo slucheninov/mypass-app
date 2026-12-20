@@ -104,6 +104,12 @@ for (const provider of ["passkey", "password"]) {
   });
 }
 
+// The payment card store keeps the observed vault state in session storage; nothing else may be there.
+function socialSession() {
+  const { paymentCardLockState: _lockState, ...rest } = session;
+  return rest;
+}
+
 test("an exact-host confirmed provider click refreshes the vault and drops a different pending provider", async () => {
   local[unconfirmedKey] = { [shop]: observation("apple"), "accounts.shop.example": observation("google") };
   replies = [confirmed("google"), confirmed("google")];
@@ -133,7 +139,7 @@ for (const [name, reply] of [
     const { firstSeen, lastSeen } = local[unconfirmedKey][shop];
     assert.ok(Number.isFinite(firstSeen));
     assert.deepEqual(local[unconfirmedKey][shop], { provider: "google", firstSeen, lastSeen: firstSeen });
-    assert.deepEqual(session, {});
+    assert.deepEqual(socialSession(), {});
   });
 }
 
@@ -404,7 +410,7 @@ test("concurrent clicks while locked retain every host", async () => {
   assert.deepEqual(results, Array.from({ length: 6 }, () => ({ type: "locked" })));
   assert.deepEqual(Object.keys(local[unconfirmedKey]).sort(),
     [1, 2, 3, 4, 5, 6].map((tab) => `site${tab}.example`));
-  assert.deepEqual(session, {});
+  assert.deepEqual(socialSession(), {});
 });
 
 function deferNative(type) {

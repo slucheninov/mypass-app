@@ -319,6 +319,33 @@ test("the store keeps the 20 newest tabs and survives a worker restart", async (
   assert.deepEqual(await landing(), { type: "cardSaveMounted" });
 });
 
+test("a lock observed after a worker restart still clears a capture taken while unlocked", async () => {
+  nativeReply = (_message, reply) => reply({ type: "unlocked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  await capture();
+  assert.equal(session.paymentCardLockState, "unlocked");
+  assert.ok(!("paymentCardLockState" in local));
+  background.resetPaymentCardStateForTests();
+  nativeReply = (_message, reply) => reply({ type: "locked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  assert.equal(pending(), undefined);
+  assert.equal(session.paymentCardLockState, "locked");
+  nativeReply = (_message, reply) => reply({ type: "unlocked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  nativeReply = (_message, reply) => reply(status);
+  assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+  assert.equal(shows().length, 0);
+
+  // A capture taken after a locked observation survives a restart and a repeated lock reply.
+  await capture();
+  nativeReply = (_message, reply) => reply({ type: "locked" });
+  await request({ type: "getUnlockOptions" }, popup);
+  await capture();
+  background.resetPaymentCardStateForTests();
+  await request({ type: "getUnlockOptions" }, popup);
+  assert.ok(pending());
+});
+
 test("a recovered passkey sheet defers a landing before native lookup", async () => {
   await capture();
   session[background.PENDING_KEY] = { requestId: "passkey", sheet: { tabId: 7 } };
