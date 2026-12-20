@@ -207,16 +207,29 @@ var mypassRegistrationForm = (() => {
   // is dropped once the value is emptied or the field's name, id, autocomplete or label changes
   // (a wizard that reuses the input for its next step), so ordinary text is never taken for a
   // password.
-  function createPasswordMemory() {
+  // A masked card code is never read or fingerprinted: `isCardField(node)` (one field, on input)
+  // and `cardNodes(root)` (the live checkout set, once per sweep, or the set the caller passes)
+  // name the fields the shared card role decision calls card fields.
+  function createPasswordMemory({ isCardField = () => false, cardNodes = () => new Set() } = {}) {
     const records = new WeakMap();
-    function observe(node) {
-      if (tagOf(node) !== 'INPUT' || typeOf(node) !== 'password') return;
+    function record(node, excluded) {
+      if (excluded) {
+        records.delete(node);
+        return;
+      }
       const value = String(node.value || '');
       records.set(node, { identity: fieldIdentity(node), hash: value ? valueHash(value) : null });
     }
-    function observeAll(root) {
+    function observe(node) {
+      if (tagOf(node) !== 'INPUT' || typeOf(node) !== 'password') return;
+      record(node, isCardField(node));
+    }
+    function observeAll(root, excluded) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
-      for (const node of root.querySelectorAll('input[type="password"]')) observe(node);
+      const passwords = Array.from(root.querySelectorAll('input[type="password"]'));
+      if (!passwords.length) return;
+      const card = excluded || cardNodes(root);
+      for (const node of passwords) record(node, card.has(node));
     }
     function wasPassword(node) {
       const record = records.get(node);

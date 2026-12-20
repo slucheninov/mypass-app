@@ -1412,11 +1412,15 @@
   // The password fields this script has seen, so a field a show-password toggle turned into
   // type=text still counts as a password while it holds the password typed into it (for the
   // confirm fill and for the save on submit; registration-form.js `createPasswordMemory`).
-  const passwordFieldMemory = shared.registrationForm.createPasswordMemory();
+  const passwordFieldMemory = shared.registrationForm.createPasswordMemory({
+    isCardField: (node) => shared.formDetection.isLiveCardField(node, document),
+    cardNodes: (root) => shared.formDetection.checkoutCardNodes(root),
+  });
   const passwordMemory = { wasPassword: passwordFieldMemory.wasPassword };
 
-  function rememberPasswordFields(root) {
-    passwordFieldMemory.observeAll(root);
+  // `cardNodes` is the sweep's live checkout set when the caller already has one.
+  function rememberPasswordFields(root, cardNodes) {
+    passwordFieldMemory.observeAll(root, cardNodes);
   }
 
   // A generated password goes into the field it was generated for and into the confirm or repeat
@@ -2510,10 +2514,12 @@
     }
 
     function attachIcons() {
-      rememberPasswordFields(document);
+      const sweep = autofillSettingsReady && pageAutofillSettings.showFieldIcon;
+      const cardSets = sweep ? liveCardSets() : null;
+      rememberPasswordFields(document, cardSets?.cardNodes);
       if (!autofillSettingsReady) return;
       pruneDetachedIcons();
-      if (!pageAutofillSettings.showFieldIcon) {
+      if (!sweep) {
         attachedIcons.forEach((record, input) => releaseIcon(input, record));
         return;
       }
@@ -2522,7 +2528,7 @@
       // login and registration classifiers below take the same set). Icons whose field changed
       // role since the last sweep go first (staleIconInputs), so a reused field never keeps its
       // old menu.
-      const { cardNodes, cardInputs } = liveCardSets();
+      const { cardNodes, cardInputs } = cardSets;
       const stale = staleIconInputs(attachedIcons, cardInputs, cardNodes, panelAnchor);
       if (stale.closePanel) closePanel();
       for (const input of stale.release) releaseIcon(input, attachedIcons.get(input));

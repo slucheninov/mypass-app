@@ -374,6 +374,54 @@ test("a delayed lock notice retires only card selections made before the lock", 
   assert.deepEqual(writes, ["2222"]);
 });
 
+test("password visibility tracking never reads a masked card code, on a sweep or as it is typed", () => {
+  const { readFileSync } = require("node:fs");
+  const { createRequire } = require("node:module");
+  const { runInNewContext } = require("node:vm");
+  const { parseHtml } = require("./miniDom.js");
+  const document = parseHtml(`<form><label>Card number<input id="number" autocomplete="cc-number" data-rect="40,40,200,30"></label>
+    <label>CVV (3 digits)<input type="password" id="cvc" autocomplete="new-password" data-rect="40,80,60,30"></label></form>
+    <form><input type="password" id="pw" data-rect="40,140,200,30"></form>`);
+  const window = document.defaultView;
+  window.top = window;
+  window.addEventListener = () => {};
+  window.requestAnimationFrame = () => 1;
+  document.createElementNS = (_namespace, tag) => document.createElement(tag);
+  const reads = [];
+  for (const id of ["cvc", "pw"]) {
+    let value = "123";
+    Object.defineProperty(document.getElementById(id), "value", {
+      get() { reads.push(id); return value; },
+      set(next) { value = next; },
+    });
+  }
+  const content = require.resolve("../content.js");
+  const load = createRequire(content);
+  runInNewContext(readFileSync(content, "utf8"), {
+    require(path) {
+      const api = load(path);
+      return path === "./shared/form-detection.js"
+        ? { ...api, findLoginForm: (root = document) => api.findLoginForm(root) } : api;
+    },
+    document, window, location: new URL("https://shop.example/checkout"),
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} },
+    chrome: {
+      runtime: {
+        id: "mypass", getURL: (file) => "chrome-extension://mypass/" + file,
+        onMessage: { addListener: () => {} },
+        sendMessage() {},
+      },
+      storage: { local: { get: (_keys, reply) => reply({}) } },
+    },
+  });
+  assert.ok(document.querySelector("[data-mypass-inline-icon]"), "the sweep ran");
+  assert.ok(reads.includes("pw"), "an ordinary password field is still tracked");
+  for (const id of ["cvc", "pw"]) document.getElementById(id).dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(reads.filter((id) => id === "pw").length >= 2, true, "typing into a password is tracked");
+  assert.deepEqual(reads.filter((id) => id === "cvc"), []);
+});
+
 test("card icon runs in the top frame only", () => {
   assert.equal(isFeatureEnabledInFrame("cardIcon", false), false);
   assert.equal(isFeatureEnabledInFrame("cardIcon", true), true);
