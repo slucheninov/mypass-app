@@ -188,6 +188,68 @@ test('birthday parts on a mixed sign-up and checkout stay identity fields for ca
   assert.deepEqual(['day', 'month', 'year'].map((id) => doc.getElementById(id).value), ['07', '03', '1990']);
 });
 
+test('a Day beside a bare Month and Year marks a date of birth that a card fill never overwrites', () => {
+  const ids = (nodes) => nodes.map((node) => node.id);
+  const account = '<label>Email<input type="email" id="email"></label>'
+    + '<input type="password" autocomplete="new-password" id="password"><button type="submit">Create account</button>';
+  const dob = (open, close) => `${open}<label>Day<input type="text" id="day" value="14"></label>
+    <label>Month<input type="text" id="month" value="03"></label><label>Year<input type="text" id="year" value="1990"></label>${close}`;
+  const payment = (expiry) => `<fieldset><legend>Payment</legend>${NUMBER}${expiry}${CVC}</fieldset>`;
+  const cases = [
+    // A bare MM/YY is the card's only expiry; the details group has no birthday wording.
+    [dob('<fieldset><legend>Your details</legend>', '</fieldset>'), payment('<input id="pe" placeholder="MM/YY">'), ['number', 'expiry', 'cvc']],
+    // The expiry lives elsewhere (a hosted frame): an unlabelled Day, Month and Year still are no expiry.
+    [dob('<fieldset><legend>Your details</legend>', '</fieldset>'), payment(''), ['number', 'cvc']],
+    [dob('<div>', '</div>'), payment(''), ['number', 'cvc']],
+    [dob('<div role="group" aria-label="About you">', '</div>'), payment('<input id="pe" placeholder="MM/YY">'), ['number', 'expiry', 'cvc']],
+  ];
+  for (const [person, card, expected] of cases) {
+    const what = `${person.slice(0, 40)} + ${card.includes('MM/YY') ? 'MM/YY' : 'no expiry'}`;
+    const doc = withLayout(parseHtml(`<form>${account.replace('<input type="password"', person + '<input type="password"')}${card}</form>`));
+    const [group] = cardForm.find(doc);
+    assert.deepEqual(kinds(group), expected, what);
+    for (const id of ['day', 'month', 'year']) assert.equal(login.isLiveCardField(doc.getElementById(id)), false, `${what}: ${id}`);
+    const identity = ids(registration.find(doc)[0].fields.map(({ node }) => node));
+    assert.ok(['day', 'month', 'year'].every((id) => identity.includes(id)), `${what}: ${identity}`);
+    assert.equal(fill(doc), expected.length - 1, what);
+    assert.deepEqual(['day', 'month', 'year'].map((id) => doc.getElementById(id).value), ['14', '03', '1990'], what);
+    if (expected.includes('expiry')) assert.equal(doc.getElementById('pe').value, CARD.expiry, what);
+  }
+});
+
+test('a bare combined expiry and a bare Month and Year pair in the number fieldset cover each other', () => {
+  const inside = (expiry) => `<fieldset><legend>Payment</legend>${NUMBER}${expiry}</fieldset>`;
+  const combined = '<input id="ce" placeholder="MM/YY">';
+  const pair = '<label>Month<input id="cardMonth"></label><label>Year<input id="cardYear"></label>';
+  for (const [section, outside, expected, untouched] of [
+    [inside(combined), '<div><label>Month<input id="om" value="03"></label><label>Year<input id="oy" value="1990"></label></div>',
+      ['number', 'expiry'], ['om', 'oy']],
+    [inside(pair), '<div><input id="oe" placeholder="MM/YY" value="03/90"></div>', ['number', 'expMonth', 'expYear'], ['oe']],
+  ]) {
+    const doc = withLayout(checkout(`${section}${outside}`));
+    const before = untouched.map((id) => doc.getElementById(id).value);
+    assert.deepEqual(kinds(cardForm.find(doc)[0]), expected, outside);
+    assert.equal(fill(doc), expected.length, outside);
+    assert.deepEqual(untouched.map((id) => doc.getElementById(id).value), before, outside);
+    assert.equal(cardForm.capture(cardForm.find(doc)[0]).expiry, CARD.expiry, outside);
+  }
+});
+
+test('an explicit month whose year is hidden leaves a usable MM/YY field for fill and capture', () => {
+  for (const year of ['<input type="hidden" autocomplete="cc-exp-year">', '<input hidden autocomplete="cc-exp-year">',
+    '<input disabled autocomplete="cc-exp-year">']) {
+    const doc = checkout(`${NUMBER}<input id="pe" placeholder="MM/YY"><input id="month" autocomplete="cc-exp-month">${year}`);
+    assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expiry'], year);
+    assert.equal(fill(doc), 2, year);
+    assert.equal(doc.getElementById('pe').value, CARD.expiry, year);
+    assert.equal(doc.getElementById('month').value, '', year);
+    assert.equal(cardForm.capture(cardForm.find(doc)[0]).expiry, CARD.expiry, year);
+  }
+  // A complete fillable explicit pair still displaces the bare field.
+  const doc = checkout(`${NUMBER}<input id="pe" placeholder="MM/YY"><input autocomplete="cc-exp-month"><input autocomplete="cc-exp-year">`);
+  assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expMonth', 'expYear']);
+});
+
 for (const [label, mirror] of [
   ['hidden named', '<input type="hidden" name="card_expiry">'],
   ['hidden cc-exp', '<input type="hidden" autocomplete="cc-exp">'],

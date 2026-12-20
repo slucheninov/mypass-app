@@ -24,15 +24,20 @@ var mypassCardForm = (() => {
   const CVC_WORD = words('cvc2?|cvv2?|csc');
   const CVC_HINT = /(?:^| )(?:cvc2?|cvv2?|csc|security code|sicherheitscode|код безпеки|код безопасности)(?: |$)|^cid$/;
   const QUALIFIED_CVC_HINT = words('(?:payment|billing) (?:cvc2?|cvv2?|csc|cid)');
+  const MONTH_HINT = /^(?:month|monat|mm|місяць|месяц)$/;
+  const YEAR_HINT = /^(?:year|jahr|yy|yyyy|рік|год)$/;
   const CHECKOUT_HINTS = [
     ['cvc', CVC_HINT],
     ['holder', words('holder name')],
     // Whole hints so "MM / YY" is a combined expiry.
-    ['expMonth', /^(?:month|monat|mm|місяць|месяц)$/],
-    ['expYear', /^(?:year|jahr|yy|yyyy|рік|год)$/],
+    ['expMonth', MONTH_HINT],
+    ['expYear', YEAR_HINT],
     ['expiry', /^(?:exp|mm yy(?:yy)?|mmyy)$/],
   ];
   const DATE_KINDS = ['expiry', 'expMonth', 'expYear'];
+  // A card expiry has no day: a bare Month and Year beside a Day form a date, such as a birthday.
+  const DAY_HINT = /^(?:day|dd|tag|день)$/;
+  const PAIR_HINTS = { expMonth: YEAR_HINT, expYear: MONTH_HINT };
   const PAY_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
   const PAY_TEXT = words('pay|place (?:an? )?order|buy|checkout|check out|bezahlen|zahlungspflichtig bestellen|jetzt kaufen|сплатити|оплатити|оформити замовлення|оплатить|оформить заказ');
   // A wallet button ("Pay with PayPal") or a way back ("Back to checkout") does not submit the card.
@@ -76,7 +81,7 @@ var mypassCardForm = (() => {
         || (node.type === 'password' && hints.some((hint) => CVC_WORD.test(hint)) ? 'cvc' : null);
       let nearbyKind = hintedKind(hints, CHECKOUT_HINTS);
       // A birthday's Month and Year are never the card's expiry, whatever sits beside them.
-      if (DATE_KINDS.includes(nearbyKind) && formDetection.isBirthdayField(node)) nearbyKind = null;
+      if (DATE_KINDS.includes(nearbyKind) && (formDetection.isBirthdayField(node) || besideDay(node, nearbyKind))) nearbyKind = null;
       return kind || nearbyKind ? { node, kind, nearbyKind } : null;
     }
     // A security-code label or a qualified payment code name needs the checkout number to
@@ -86,6 +91,25 @@ var mypassCardForm = (() => {
       return { node, nearbyKind: 'cvc' };
     }
     return null;
+  }
+
+  // The group of a bare Month or Year is its fieldset or role=group, otherwise the smallest
+  // container that also holds its Year or Month. A Day control in that group makes it a date.
+  function besideDay(node, kind) {
+    const partner = PAIR_HINTS[kind];
+    if (!partner) return false;
+    const isDay = (control) => control !== node && control.type !== 'hidden'
+      && (autocompleteTokens(control).includes('bday-day') || formDetection.controlHints(control).some((hint) => DAY_HINT.test(hint)));
+    const controls = (scope) => Array.from(scope.querySelectorAll?.('input, select') || []);
+    const group = node.closest?.('fieldset, [role="group"]');
+    if (group) return controls(group).some(isDay);
+    for (let parent = node.parentElement; parent && !['BODY', 'HTML'].includes(parent.tagName); parent = parent.parentElement) {
+      const scoped = controls(parent);
+      if (scoped.some((control) => control !== node && control.type !== 'hidden'
+        && formDetection.controlHints(control).some((hint) => partner.test(hint)))) return scoped.some(isDay);
+      if (parent.tagName === 'FORM') break;
+    }
+    return false;
   }
 
   function fieldKind(node, kind = cardEvidence(node)?.kind) {
@@ -147,6 +171,7 @@ var mypassCardForm = (() => {
     if (stopAtMultipleNumbers && writableNumbers.length > 1) return null;
     // A fillable explicit expiry wins over bare date parts. Prefer the number's fieldset only
     // when it supplies a competing bare part, such as a Month/Year pair beside sign-up fields.
+    // A combined expiry and a Month/Year pair cover each other, a lone month or year never does.
     const explicit = new Set(candidates.filter(({ node, kind }) =>
       DATE_KINDS.includes(kind) && fillable(node, kind) && acceptsCardWrite(node, kind)).map(({ kind }) => kind));
     const section = (writableNumbers[0] || numbers[0])?.node.closest?.('fieldset');
@@ -158,9 +183,10 @@ var mypassCardForm = (() => {
         }
       }
     }
-    const ambiguousDate = (node, role) => DATE_KINDS.includes(role) && (explicit.has('expiry') || explicit.has(role)
-      || (role === 'expiry' && (explicit.has('expMonth') || explicit.has('expYear')))
-      || (inSection.has(role) && !formDetection.nodeContains(section, node)));
+    const covers = (roles, role) => roles.has(role)
+      || (role === 'expiry' ? roles.has('expMonth') && roles.has('expYear') : roles.has('expiry'));
+    const ambiguousDate = (node, role) => DATE_KINDS.includes(role) && (covers(explicit, role)
+      || (!!section && !formDetection.nodeContains(section, node) && covers(inSection, role)));
     const fields = [];
     for (const { node, kind, nearbyKind } of candidates) {
       // A masked code is still sensitive beside a disabled number. Bare date parts need a
