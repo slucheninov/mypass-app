@@ -606,20 +606,25 @@ change is done.
   group. A number known only from its label or name (no `cc-*` token) beside a password that is
   not itself a card field is the login of a card portal unless the scope also holds a `cc-*` peer,
   an expiry (a bare Month and Year pair included) or a card code. A masked field labelled with a
-  card code word ("CVV (3 digits)"), or named one, is a card field even without a number field, so
-  a saved-card step never offers it as a login password; a generic "Security code" stays
-  contextual. A birthday's Day, Month and Year (its own hints, `bday*` tokens, or a fieldset legend
-  or group label such as Date of birth or Geburtsdatum, and their Ukrainian and Russian forms) never become
-  card expiry parts; an explicit expiry wins over bare Month and Year, and bare parts must sit in
-  the number's own fieldset when it has one. The field icon sits in the card number field of an
+  card code word ("CVV (3 digits)") is a card field even without a number field and with conflicting
+  login autocomplete. A masked field named with a card code word also qualifies in the absence of
+  conflicting autocomplete. A generic "Security code" stays contextual. A birthday's Day, Month
+  and Year (its own hints, `bday*` tokens, or a fieldset legend or group label such as Date of birth
+  or Geburtsdatum, and their Ukrainian and Russian forms) never become card expiry parts. A
+  fillable explicit expiry takes precedence over bare date fields. For competing bare fields
+  with the same role, the number's fieldset takes precedence when it supplies a fillable field
+  for that role. The field icon sits in the card number field of an
   HTTPS top-frame group. Its menu lists the cards while unlocked and offers only unlocking while
   locked, and nothing about cards reaches the page before the menu opens. The menu draws each
   card's brand, last four and holder as CSS generated content in its closed shadow root, with an
   `aria-label` on the row, so find-in-page cannot match a card the user did not pick. The worker
-  delivers a list or fill reply only under the card authorization it was asked under: an observed
-  lock, a pairing change or turning `showCards` off changes it, and a reply that predates the
-  change carries no card data (`card_stale`). A locked, unpaired, disabled or stale card reply
-  retires every selection the page still has pending. The chosen card goes to the isolated content
+  delivers a list or fill reply only under the card authorization it was asked under. An observed
+  lock, a pairing change, a native refusal of the current request's pairing or turning
+  `showCards` off changes that authorization. A reply that predates the change carries no card
+  data (`card_stale`). When the worker sees a lock, it signals top frames to dismiss open picker
+  rows and retire pending selections. Locked, unpaired and disabled card replies also retire
+  pending selections. An obsolete fill's `card_stale` reply leaves newer choices pending.
+  The chosen card goes to the isolated content
   script, and only the latest choice fills, into the controls captured at the click, while the
   document, URL and group still hold. Fill skips empty or unrepresentable values. The CVC is filled only when the
   entry stores one, and a free-text expiry goes only into a combined field that can hold it.
@@ -642,7 +647,7 @@ change is done.
     auto-lock before capture, the landing's locked reply drops the capture;
   - a pairing change or `showCards` turning off;
   - closing or replacing the tab;
-  - a landing lookup that finds the card already saved;
+  - a landing lookup that finds the same capture already saved under its current authorization;
   - a landing on a site in the never list;
   - the visible receipt of its save card;
   - dismissal of a sheet before it was seen;
@@ -706,14 +711,18 @@ change is done.
   - **Lock state across a worker restart (owner-accepted, 2026-12-20).** The worker persists the
     last vault state it observed as `paymentCardLockState` in `chrome.storage.session`, beside
     `paymentCardPending` and at the same access level. Its first store access after a restart
-    restores it, and each transition runs in the capture store's order, writing the new state only
-    after the captures it invalidates are removed. A lock observed after a restart (for example
-    during a 3-D Secure detour) therefore still clears a capture taken while unlocked. Successful
+    restores it, and each transition runs in the capture store's order. An unlocked-to-locked
+    transition records `clearing` before removing pending captures and persists `locked` after
+    removal succeeds. Store operations retry unfinished cleanup before using or accepting a
+    capture, including after a worker restart or a later unlocked reply. A lock observed after a
+    restart (for example during a 3-D Secure detour) therefore still clears a capture taken while
+    unlocked. Successful
     card lookup, list, fill and save replies provide evidence that the vault was unlocked. The
     worker sees the vault only through bridge replies, so a lock and an unlock that both happen
     while no reply arrives are never observed, and the pending card survives them until it
-    expires, the same class as the social sign-in queue note. If writing the state fails, a
-    restart falls back to the last state written. The binding comes from the `cardExists` lookup
+    expires, the same class as the social sign-in queue note. A restart falls back to the last
+    persisted state if writing the initial `clearing` marker or the `unlocked` state fails.
+    The binding comes from the `cardExists` lookup
     right before the show, so a vault switch the worker did not observe offers the card for, and
     Save writes it into, the vault unlocked at show time.
 
