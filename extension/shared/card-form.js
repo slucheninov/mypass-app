@@ -53,8 +53,8 @@ var mypassCardForm = (() => {
     return patterns.find(([, pattern]) => hints.some((hint) => pattern.test(hint)))?.[0] || null;
   }
 
-  // Explicit cc-* wins. A clear label that conflicts with explicit login metadata needs
-  // independent checkout evidence. Short codes and bare Month/Year need a number control.
+  // Explicit cc-* wins. A label that conflicts with login metadata needs independent checkout
+  // evidence, except a masked field clearly labelled as a card code.
   function cardEvidence(node) {
     if (!node || !['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return null;
     const tokens = autocompleteTokens(node);
@@ -64,6 +64,7 @@ var mypassCardForm = (() => {
     const labels = formDetection.controlLabelHints(node);
     const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_WORD.test(label)) ? 'cvc' : null);
     if (labelKind) {
+      if (labelKind === 'cvc' && node.type === 'password') return { node, kind: labelKind };
       return tokens.some((token) => LOGIN_TOKENS.includes(token))
         ? { node, loginConflictKind: labelKind } : { node, kind: labelKind };
     }
@@ -138,18 +139,28 @@ var mypassCardForm = (() => {
 
   function checkoutFields(evidence, cardNodes, { isVisible, stopAtMultipleNumbers = false } = {}) {
     const candidates = resolveCardLabels(evidence);
+    const fillable = (node, kind) => fieldKind(node, kind) && (!isVisible || isVisible(node));
     // A displayed but disabled number can still identify a checkout's masked CVC.
     const numbers = candidates.filter(({ node, kind }) => kind === 'number' && isNumberControl(node)
       && formDetection.isControlShown(node));
-    const writableNumbers = numbers.filter(({ node, kind }) => fieldKind(node, kind) && (!isVisible || isVisible(node)));
+    const writableNumbers = numbers.filter(({ node, kind }) => fillable(node, kind));
     if (stopAtMultipleNumbers && writableNumbers.length > 1) return null;
-    // An explicit expiry wins over bare date parts, and bare parts must sit in the number's own
-    // fieldset when it has one: a sign-up's Day, Month and Year stay out of the payment section.
-    const explicit = new Set(candidates.map(({ kind }) => kind).filter(Boolean));
+    // A fillable explicit expiry wins over bare date parts. Prefer the number's fieldset only
+    // when it supplies a competing bare part, such as a Month/Year pair beside sign-up fields.
+    const explicit = new Set(candidates.filter(({ node, kind }) =>
+      DATE_KINDS.includes(kind) && fillable(node, kind) && acceptsCardWrite(node, kind)).map(({ kind }) => kind));
     const section = (writableNumbers[0] || numbers[0])?.node.closest?.('fieldset');
+    const inSection = new Set();
+    if (section) {
+      for (const { node, nearbyKind } of candidates) {
+        if (DATE_KINDS.includes(nearbyKind) && formDetection.nodeContains(section, node) && fillable(node, nearbyKind)) {
+          inSection.add(nearbyKind);
+        }
+      }
+    }
     const ambiguousDate = (node, role) => DATE_KINDS.includes(role) && (explicit.has('expiry') || explicit.has(role)
       || (role === 'expiry' && (explicit.has('expMonth') || explicit.has('expYear')))
-      || (section && !formDetection.nodeContains(section, node)));
+      || (inSection.has(role) && !formDetection.nodeContains(section, node)));
     const fields = [];
     for (const { node, kind, nearbyKind } of candidates) {
       // A masked code is still sensitive beside a disabled number. Bare date parts need a
@@ -158,7 +169,7 @@ var mypassCardForm = (() => {
       const role = kind || (numberSupportsHint && !ambiguousDate(node, nearbyKind) ? nearbyKind : null);
       if (!role) continue;
       cardNodes.add(node);
-      if (fieldKind(node, role) && (!isVisible || isVisible(node))) fields.push({ node, kind: role });
+      if (fillable(node, role)) fields.push({ node, kind: role });
     }
     return fields;
   }

@@ -188,6 +188,32 @@ test('birthday parts on a mixed sign-up and checkout stay identity fields for ca
   assert.deepEqual(['day', 'month', 'year'].map((id) => doc.getElementById(id).value), ['07', '03', '1990']);
 });
 
+for (const [label, mirror] of [
+  ['hidden named', '<input type="hidden" name="card_expiry">'],
+  ['hidden cc-exp', '<input type="hidden" autocomplete="cc-exp">'],
+  ['disabled', '<input disabled autocomplete="cc-exp">'],
+  ['read-only', '<input readonly autocomplete="cc-exp">'],
+]) {
+  test(`an inactive expiry mirror (${label}) leaves the visible month and year selects usable`, () => {
+    const doc = checkout(`${NUMBER}${mirror}
+      <label>Month<select id="month"><option value="">Month</option><option value="08">August</option></select></label>
+      <label>Year<select id="year"><option value="">Year</option><option value="2029">2029</option></select></label>`);
+    assert.equal(fill(doc), 3, mirror);
+    assert.equal(cardForm.capture(cardForm.find(doc)[0]).expiry, CARD.expiry, mirror);
+  });
+}
+
+for (const [label, expiry] of [
+  ['a sibling fieldset', '<fieldset><legend>Expiry date</legend><label>Month<input></label><label>Year<input></label></fieldset>'],
+  ['a standalone MM/YY field', '<input placeholder="MM/YY">'],
+]) {
+  test(`bare expiry in ${label} fills and captures outside the number fieldset`, () => {
+    const doc = checkout(`<fieldset><legend>Card details</legend>${NUMBER}${HOLDER}</fieldset>${expiry}`);
+    assert.ok(fill(doc) >= 3, expiry);
+    assert.equal(cardForm.capture(cardForm.find(doc)[0]).expiry, CARD.expiry, expiry);
+  });
+}
+
 test('a credit card type field is not the number and wallet or back buttons are not pay controls', () => {
   const doc = parseHtml(`<form><label>Credit card type<input id="type"></label>${NUMBER}
     <button>Pay with PayPal</button><button>Back to checkout</button><button>Return to cart</button>
@@ -450,6 +476,19 @@ test('a saved-card step with a labelled masked CVC and no number input never bec
     <label>Password<input type="password" id="password"></label><button type="submit">Sign in</button></form>`));
   const found = login.findLoginForm(signin);
   assert.deepEqual([found.usernameInput.id, found.passwordInput.id], ['user', 'password']);
+});
+
+test('a labelled masked CVV with new-password metadata stays out of login discovery and submit capture', () => {
+  const { submittedLoginValues } = require('../content.js');
+  const doc = withLayout(checkout(`<p>Visa ending in 4242</p><label>CVV (3 digits)
+    <input type="password" id="code" autocomplete="new-password" value="123"></label><button>Pay</button>`));
+  const code = doc.getElementById('code');
+  const retained = { form: code.form, usernameInput: null, passwordInput: code };
+  assert.deepEqual({
+    fields: login.findFillableFields(doc).map(({ input }) => input.id),
+    login: login.findLoginForm(doc)?.passwordInput?.id ?? null,
+    submitted: submittedLoginValues(retained, login.checkoutCardNodes(doc)),
+  }, { fields: [], login: null, submitted: null });
 });
 
 test('a labelled card number with conflicting autocomplete still protects its expiry and CVC', () => {
