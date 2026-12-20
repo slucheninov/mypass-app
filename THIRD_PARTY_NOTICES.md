@@ -374,7 +374,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT |
 | `piper` | 0.2.5 | MIT OR Apache-2.0 |
 | `pkcs8` | 0.11.0 | Apache-2.0 OR MIT |
-| `plist` | 1.10.4 | MIT |
+| `plist` | 1.10.5 | MIT |
 | `png` | 0.18.1 | MIT OR Apache-2.0 |
 | `polling` | 3.11.0 | Apache-2.0 OR MIT |
 | `poly1305` | 0.9.1 | Apache-2.0 OR MIT |
@@ -439,7 +439,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `servo_arc` | 0.5.0 | MIT OR Apache-2.0 |
 | `sha1` | 0.11.0 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
-| `sha2` | 0.11.1 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
 | `signature` | 3.0.0 | Apache-2.0 OR MIT |
 | `simd-adler32` | 0.3.10 | MIT |
@@ -470,7 +470,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `sys-locale` | 0.3.2 | MIT OR Apache-2.0 |
 | `tao` | 0.37.2 | Apache-2.0 |
 | `tao-macros` | 0.1.4 | MIT OR Apache-2.0 |
-| `tauri` | 2.12.6 | Apache-2.0 OR MIT |
+| `tauri` | 2.12.7 | Apache-2.0 OR MIT |
 | `tauri-codegen` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-macros` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin-dialog` | 2.8.4 | Apache-2.0 OR MIT |
@@ -495,7 +495,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
-| `toml` | 1.2.2+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 0.6.3 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.19.15 | MIT OR Apache-2.0 |
@@ -550,22 +550,35 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `winapi-util` | 0.1.11 | Unlicense OR MIT |
 | `winapi-x86_64-pc-windows-gnu` | 0.4.0 | MIT/Apache-2.0 |
 | `window-vibrancy` | 0.8.1 | Apache-2.0 OR MIT |
+| `windows` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows` | 0.62.2 | MIT OR Apache-2.0 |
+| `windows-collections` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-collections` | 0.3.2 | MIT OR Apache-2.0 |
+| `windows-core` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-core` | 0.62.2 | MIT OR Apache-2.0 |
+| `windows-future` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-future` | 0.3.2 | MIT OR Apache-2.0 |
+| `windows-implement` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-implement` | 0.60.2 | MIT OR Apache-2.0 |
+| `windows-interface` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-interface` | 0.59.3 | MIT OR Apache-2.0 |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
+| `windows-numerics` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 |
+| `windows-reference` | 0.101.0 | MIT OR Apache-2.0 |
+| `windows-result` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-result` | 0.4.1 | MIT OR Apache-2.0 |
+| `windows-strings` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.45.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.59.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.42.2 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 |
+| `windows-threading` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-threading` | 0.2.1 | MIT OR Apache-2.0 |
+| `windows-time` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-version` | 0.1.7 | MIT OR Apache-2.0 |
 | `windows_aarch64_gnullvm` | 0.42.2 | MIT OR Apache-2.0 |
 | `windows_aarch64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
