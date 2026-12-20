@@ -495,7 +495,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
-| `toml` | 1.2.2+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 0.6.3 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.19.15 | MIT OR Apache-2.0 |
