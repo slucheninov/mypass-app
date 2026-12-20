@@ -126,7 +126,8 @@ pub fn parse_card_expiry(text: &str) -> Option<CardExpiry> {
     let (month, year) = match text.split_once(['/', '-', '.']) {
         Some((year, month)) if year.len() == 4 && !text.contains('.') => (month, year),
         Some(parts) => parts,
-        None if text.len() == 4 => (text.get(..2)?, text.get(2..)?),
+        // Compact MMYY and MMYYYY.
+        None if text.len() == 4 || text.len() == 6 => (text.get(..2)?, text.get(2..)?),
         None => return None,
     };
     if !(1..=2).contains(&month.len())
@@ -217,13 +218,17 @@ mod tests {
             ("08-29", e(8, 2029)),
             ("08.29", e(8, 2029)),
             ("0829", e(8, 2029)),
+            ("082029", e(8, 2029)),
             ("2029-08", e(8, 2029)),
             (" 08 / 29 ", e(8, 2029)),
             ("12/2099", e(12, 2099)),
         ] {
             assert_eq!(parse_card_expiry(t), want, "{t:?}");
         }
-        for bad in ["13/29", "00/29", "08/9", "08/2100", "Aug 2029", "abc", ""] {
+        for bad in [
+            "13/29", "00/29", "08/9", "08/2100", "Aug 2029", "abc", "", "132029", "082100",
+            "202908", "82029",
+        ] {
             assert_eq!(parse_card_expiry(bad), None, "{bad:?}");
         }
     }
