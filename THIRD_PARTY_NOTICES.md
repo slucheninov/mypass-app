@@ -470,7 +470,7 @@ LGPL alternative is not selected. Crate archives contain the full component lice
 | `sys-locale` | 0.3.2 | MIT OR Apache-2.0 |
 | `tao` | 0.37.2 | Apache-2.0 |
 | `tao-macros` | 0.1.4 | MIT OR Apache-2.0 |
-| `tauri` | 2.12.6 | Apache-2.0 OR MIT |
+| `tauri` | 2.12.7 | Apache-2.0 OR MIT |
 | `tauri-codegen` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-macros` | 2.7.6 | Apache-2.0 OR MIT |
 | `tauri-plugin-dialog` | 2.8.4 | Apache-2.0 OR MIT |

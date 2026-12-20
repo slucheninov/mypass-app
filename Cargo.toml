@@ -66,7 +66,7 @@ toml = "1.2.2"
 serde_yaml_ng = "0.10.0"
 
 # --- Declared now, first used from stage 2a (`=`-pinned) ---
-tauri = { version = "=2.12.6", features = ["tray-icon", "macos-private-api"] }
+tauri = { version = "=2.12.7", features = ["tray-icon", "macos-private-api"] }
 window-vibrancy = "=0.8.1"
 tauri-build = "=2.7.6"
 tauri-plugin-single-instance = "=2.5.5"
