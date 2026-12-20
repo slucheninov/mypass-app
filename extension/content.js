@@ -1663,6 +1663,8 @@
     'box-shadow:0 4px 16px rgba(0,0,0,0.18);' +
     "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;" +
     'line-height:1.35;max-height:var(--mypass-panel-max-height,70vh);overflow-y:auto;}' +
+    // A card row's summary is CSS generated content (buildPanelContent).
+    '[data-label]::before{content:attr(data-label);}' +
     '.row{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;' +
     'width:100%;padding:7px 10px;border-radius:6px;cursor:pointer;text-align:left;' +
     'color:#1d1d1f;overflow:hidden;}' +
@@ -2129,12 +2131,22 @@
         row.setAttribute('type', 'button');
         row.setAttribute('class', 'row');
         row.setAttribute('data-entry-id', entry.id);
+        // A card row's brand, last four and holder are CSS generated content, as in the save
+        // and passkey sheets: Blink's find-in-page searches text nodes even in a closed shadow
+        // root, so a page could otherwise probe for cards the user never picked. The row's
+        // aria-label names it for assistive technology.
+        const generated = entry.kind === 'card';
+        const label = (node, text) => {
+          if (generated) node.setAttribute('data-label', text);
+          else node.textContent = text;
+        };
+        if (generated) row.setAttribute('aria-label', [entry.title, entry.username].filter(Boolean).join(', '));
 
         const avatar = doc.createElement('div');
         avatar.setAttribute('class', 'avatar');
         avatar.style.backgroundColor = colorForTitle(entry.title);
         const avatarLetter = doc.createElement('span');
-        avatarLetter.textContent = letterFromTitle(entry.title);
+        label(avatarLetter, letterFromTitle(entry.title));
         avatar.appendChild(avatarLetter);
         row.appendChild(avatar);
 
@@ -2142,12 +2154,12 @@
         textCol.setAttribute('class', 'entry-text');
         const titleEl = doc.createElement('div');
         titleEl.setAttribute('class', 'entry-title');
-        titleEl.textContent = entry.title;
+        label(titleEl, entry.title);
         textCol.appendChild(titleEl);
         if (entry.username) {
           const usernameEl = doc.createElement('div');
           usernameEl.setAttribute('class', 'entry-username');
-          usernameEl.textContent = entry.username;
+          label(usernameEl, entry.username);
           textCol.appendChild(usernameEl);
         }
         row.appendChild(textCol);
