@@ -20,7 +20,8 @@ var mypassCardForm = (() => {
     // "Credit card type" or "Credit card brand" names the card's kind, not its number.
     ['number', words('card ?numbers?|cc ?num(?:ber)?|(?:credit|debit) ?card(?: number)?(?! (?:type|brand)(?: |$))|kartennummer|номер картки|номер карты')],
   ];
-  const CVC_ABBREVIATION = /^(?:cvc2?|cvv2?|csc)$/;
+  // "CVV (3 digits)" names a card code as clearly as "CVV". "CID" alone can name a customer.
+  const CVC_WORD = words('cvc2?|cvv2?|csc');
   const CVC_HINT = /(?:^| )(?:cvc2?|cvv2?|csc|security code|sicherheitscode|код безпеки|код безопасности)(?: |$)|^cid$/;
   const QUALIFIED_CVC_HINT = words('(?:payment|billing) (?:cvc2?|cvv2?|csc|cid)');
   const CHECKOUT_HINTS = [
@@ -60,14 +61,17 @@ var mypassCardForm = (() => {
     if (cc) return { node, kind: AUTOCOMPLETE_KINDS[cc] || 'card' };
 
     const labels = formDetection.controlLabelHints(node);
-    const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_ABBREVIATION.test(label)) ? 'cvc' : null);
+    const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_WORD.test(label)) ? 'cvc' : null);
     if (labelKind) {
       return tokens.some((token) => LOGIN_TOKENS.includes(token))
         ? { node, loginConflictKind: labelKind } : { node, kind: labelKind };
     }
     const hints = formDetection.controlHints(node, labels);
     if (!tokens.some((token) => NON_CARD_TOKENS.has(token))) {
-      const kind = hintedKind(hints, CARD_HINTS);
+      // A masked code named as a card code is never a login password, even on a saved-card
+      // step that shows the number only as text.
+      const kind = hintedKind(hints, CARD_HINTS)
+        || (node.type === 'password' && hints.some((hint) => CVC_WORD.test(hint)) ? 'cvc' : null);
       const nearbyKind = hintedKind(hints, CHECKOUT_HINTS);
       return kind || nearbyKind ? { node, kind, nearbyKind } : null;
     }

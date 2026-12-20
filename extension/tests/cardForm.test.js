@@ -373,6 +373,35 @@ test('a password-masked CVC is never a login password, for the icons or the offe
   assert.equal(login.isLiveCardField(doc.getElementById('email')), false);
 });
 
+test('a saved-card step with a labelled masked CVC and no number input never becomes a login', () => {
+  const { submittedLoginValues } = require('../content.js');
+  for (const control of [
+    '<label>CVV (3 digits)<input type="password" id="cvc" value="123"></label>',
+    '<label>Enter your CVC<input type="password" id="cvc" name="code" value="123"></label>',
+    '<label for="cvc">Card verification</label><input type="password" id="cvc" name="cvv" value="123">',
+    '<input type="password" id="cvc" name="card_cvv" placeholder="3 digits" value="123">',
+  ]) {
+    const doc = withLayout(parseHtml(`<form method="post"><p>Visa ending in 4242</p>${control}
+      <button type="submit">Pay now</button></form>`));
+    const cvc = doc.getElementById('cvc');
+    assert.equal(login.isLiveCardField(cvc), true, control);
+    assert.deepEqual(login.findFillableFields(doc), [], control);
+    assert.equal(login.findLoginForm(doc), null, control);
+    assert.equal(login.findAutofillOfferFields(doc), null, control);
+    const retained = { form: cvc.form, usernameInput: null, passwordInput: cvc };
+    assert.equal(submittedLoginValues(retained, login.checkoutCardNodes(doc)), null, control);
+    assert.deepEqual(cardForm.find(doc), [], control);
+  }
+
+  // A generic Security code label keeps the contextual rule, and genuine logins keep their password.
+  const generic = withLayout(parseHtml(`<form><label>Security code<input type="password" id="code"></label></form>`));
+  assert.equal(login.isLiveCardField(generic.getElementById('code')), false);
+  const signin = withLayout(parseHtml(`<form><label>Email<input type="email" id="user"></label>
+    <label>Password<input type="password" id="password"></label><button type="submit">Sign in</button></form>`));
+  const found = login.findLoginForm(signin);
+  assert.deepEqual([found.usernameInput.id, found.passwordInput.id], ['user', 'password']);
+});
+
 test('a labelled card number with conflicting autocomplete still protects its expiry and CVC', () => {
   const doc = withLayout(checkout(`<label>Card number<input type="text" autocomplete="tel" id="number"></label>
     <label>Month<select id="month"><option>08</option></select></label>
