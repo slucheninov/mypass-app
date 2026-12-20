@@ -203,6 +203,42 @@ test("only the latest card selection fills", () => {
   assert.deepEqual(writes, [["form", "2222", true]]);
 });
 
+test("a lock the page learns of retires every pending card selection", () => {
+  const { revokesCardSelections } = require("../content.js");
+  for (const response of [{ type: "locked" }, { type: "pairingRequired" }, { type: "error", code: "card_stale" },
+    { type: "error", code: "card_disabled" }]) {
+    assert.equal(revokesCardSelections(response), true, JSON.stringify(response));
+  }
+  for (const response of [undefined, { type: "card" }, { type: "cardList" }, { type: "error", code: "card_unavailable" }]) {
+    assert.equal(revokesCardSelections(response), false, JSON.stringify(response));
+  }
+
+  const url = "https://shop.example/checkout";
+  const live = () => true;
+  const card = (number) => ({ type: "card", card: { number } });
+  for (const [what, earlier, learn] of [
+    // An earlier request answers locked while the latest selection still waits for its card.
+    ["a locked fill reply", true, (filler, pending) => pending.get("card-v1:L").reply({ type: "locked" })],
+    ["a locked menu", false, (filler) => filler.invalidate()],
+  ]) {
+    const pending = new Map();
+    const writes = [];
+    const filler = createCardFiller({
+      send: (message, answer) => pending.set(message.id, answer && { message, reply: answer }),
+      fill: (_selection, chosen) => writes.push(chosen.number),
+    });
+    if (earlier) filler({ id: "card-v1:L" }, "form", url, live);
+    filler({ id: "card-v1:A" }, "form", url, live);
+    learn(filler, pending);
+    pending.get("card-v1:A").reply(card("1111"));
+    assert.deepEqual(writes, [], what);
+    // A selection made after the lock is the latest again and fills.
+    filler({ id: "card-v1:B" }, "form", url, live);
+    pending.get("card-v1:B").reply(card("2222"));
+    assert.deepEqual(writes, ["2222"], what);
+  }
+});
+
 test("card icon runs in the top frame only", () => {
   assert.equal(isFeatureEnabledInFrame("cardIcon", false), false);
   assert.equal(isFeatureEnabledInFrame("cardIcon", true), true);

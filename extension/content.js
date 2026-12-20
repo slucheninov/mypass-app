@@ -360,21 +360,32 @@
   // after Pay leaves a card MyPass filled alone (a user's own typing is not in this map).
   const cardFilledNumbers = new WeakMap();
 
+  // A card reply that tells the page MyPass is locked, unpaired or no longer serving cards, or
+  // that the worker's card authorization changed since the request (`card_stale`).
+  function revokesCardSelections(response) {
+    return !!response && (response.type === 'locked' || response.type === 'pairingRequired'
+      || (response.type === 'error' && (response.code === 'card_stale' || response.code === 'card_disabled')));
+  }
+
   // The inline card fill of one page, like createIdentityFiller: only the latest selection's reply
   // fills, and only while `isPageCurrent()` says the page and the clicked field are unchanged.
   // `send(message, reply)` asks the background, `fill(selection, card, stillCurrent)` writes.
+  // A reply or menu that reveals a lock (`invalidate`) retires every selection still pending.
   function createCardFiller({ send, fill }) {
     let latest = 0;
-    return function requestCardFill(entry, selection, url, isPageCurrent) {
+    function requestCardFill(entry, selection, url, isPageCurrent) {
       latest += 1;
       const selectionId = latest;
       const stillCurrent = () => selectionId === latest && isPageCurrent();
       send({ type: 'fillCard', id: entry.id, url }, (response) => {
+        if (revokesCardSelections(response)) requestCardFill.invalidate();
         if (!response || response.type !== 'card' || !response.card || !stillCurrent()) return;
         fill(selection, response.card, stillCurrent);
       });
       return selectionId;
-    };
+    }
+    requestCardFill.invalidate = () => { latest += 1; };
+    return requestCardFill;
   }
 
   // The login a user's submit hands to the save prompt, read from the controls found when the page
@@ -2802,6 +2813,7 @@
       const pageUrl = location.href;
       sendRuntimeMessage({ type: 'getCardSuggestions', url: pageUrl }, (response) => {
         if (requestId !== panelRequestId || location.href !== pageUrl) return;
+        if (revokesCardSelections(response)) cardFiller?.invalidate();
         if (!iconStillFits(input, 'card')) return;
         const routed = chooseCardPanel(response);
         const { host, shadow } = buildPanelHost(document);
@@ -3497,7 +3509,7 @@
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,
       classifyGetCredentialsResponse, chooseInlinePanel, chooseIdentityPanel, personAddressChoices, createIdentityFiller, requestSavePrompt, requestTotpPrompt,
-      chooseCardPanel, createCardFiller, submittedLoginValues, staleIconInputs, iconKindFits,
+      chooseCardPanel, createCardFiller, revokesCardSelections, submittedLoginValues, staleIconInputs, iconKindFits,
       isTrustedActivation, hasLiveUserActivation, isUserSubmit, handleIconActivate, handleEntrySelect, trustedClickHandler,
       buildTotpCandidateQueryResponse, buildNewPasswordFieldQueryResponse, buildGeneratePasswordRow,
       classifyGeneratePasswordResponse, showGeneratePasswordMessage,

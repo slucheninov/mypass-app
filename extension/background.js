@@ -1625,10 +1625,17 @@ function cardSummaryRow(row) {
   };
 }
 
+// A list or fill reply is delivered only under the card authorization it was asked under:
+// paymentCardRevision changes on every observed lock, a pairing change and turning cards off,
+// so a reply that predates one of those carries no card data to the page.
+const CARD_STALE = cardError("card_stale");
+
 async function cardSuggestions(sender) {
+  const generation = paymentCardRevision;
   if (!(await cardAutofillEnabled())) return cardError("card_disabled");
   const response = await sendNativeMessageWithPairing({ type: "listCards", url: sender.url });
   if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (generation !== paymentCardRevision) return CARD_STALE;
   if (!response || response.type !== "cardList" || !Array.isArray(response.cards)) {
     return cardError("card_unavailable");
   }
@@ -1657,9 +1664,11 @@ function sanitizedCard(card) {
 
 async function cardFill(message, sender) {
   if (!isCardId(message.id)) return cardError("card_unavailable");
+  const generation = paymentCardRevision;
   if (!(await cardAutofillEnabled())) return cardError("card_disabled");
   const response = await sendNativeMessageWithPairing({ type: "fillCard", id: message.id, url: sender.url });
   if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (generation !== paymentCardRevision) return CARD_STALE;
   if (!response || response.type !== "card" || !response.card || response.card.id !== message.id) {
     return cardError("card_unavailable");
   }

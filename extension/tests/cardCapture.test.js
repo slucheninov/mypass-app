@@ -231,6 +231,33 @@ test("a delayed card list does not overwrite a newer locked observation", async 
   assert.ok(pending());
 });
 
+for (const [type, reply] of [
+  ["getCardSuggestions", { type: "cardList", cards: [{ id: fillId, brand: "Visa", last4: "4242", holder: "Alice" }] }],
+  ["fillCard", { type: "card", card: { id: fillId, number, holder: "Alice", cvv: "123" } }],
+]) {
+  for (const [what, invalidate] of [
+    ["a newer lock observation", async () => {
+      nativeReply = (_message, answer) => answer({ type: "locked" });
+      await request({ type: "getUnlockOptions" }, popup);
+    }],
+    ["a pairing change", async () => events.onChanged.emit({ pairingSecret: { oldValue: "proof", newValue: "new" } }, "local")],
+    ["turning cards off", async () => events.onChanged.emit({ [settingsKey]: { newValue: { showCards: false } } }, "local")],
+  ]) {
+    test(`a delayed ${type} reply delivers no card data after ${what}`, async () => {
+      let finish;
+      nativeReply = (_message, answer) => { finish = answer; };
+      const pendingReply = request({ type, id: fillId, url: checkoutUrl }, checkout);
+      await flush();
+      assert.ok(finish, "the native request is in flight");
+      await invalidate();
+      finish(structuredClone(reply));
+      const delivered = await pendingReply;
+      assert.ok(!("card" in delivered) && !("cards" in delivered), JSON.stringify(delivered));
+      assert.ok(!JSON.stringify(delivered).includes(number) && !JSON.stringify(delivered).includes("Alice"));
+    });
+  }
+}
+
 test("an observed unlocked-to-locked transition clears the pending card and dismisses mounted sheets", async () => {
   await capture();
   nativeReply = (_message, reply) => reply({ type: "unlocked" });
