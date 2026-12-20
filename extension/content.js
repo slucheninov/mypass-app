@@ -378,7 +378,9 @@
       const selectionId = latest;
       const stillCurrent = () => selectionId === latest && isPageCurrent();
       send({ type: 'fillCard', id: entry.id, url }, (response) => {
-        if (revokesCardSelections(response)) requestCardFill.invalidate();
+        if (revokesCardSelections(response) && (response.code !== 'card_stale' || selectionId === latest)) {
+          requestCardFill.invalidate();
+        }
         if (!response || response.type !== 'card' || !response.card || !stillCurrent()) return;
         fill(selection, response.card, stillCurrent);
       });

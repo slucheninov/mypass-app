@@ -203,6 +203,21 @@ test("only the latest card selection fills", () => {
   assert.deepEqual(writes, [["form", "2222", true]]);
 });
 
+test("an obsolete card_stale reply leaves a newer card selection pending", () => {
+  const pending = new Map();
+  const writes = [];
+  const filler = createCardFiller({
+    send: (message, answer) => pending.set(message.id, answer),
+    fill: (_selection, card) => writes.push(card.number),
+  });
+  const url = "https://shop.example/checkout";
+  filler({ id: "card-v1:old" }, "form", url, () => true);
+  filler({ id: "card-v1:new" }, "form", url, () => true);
+  pending.get("card-v1:old")({ type: "error", code: "card_stale" });
+  pending.get("card-v1:new")({ type: "card", card: { number: "2222" } });
+  assert.deepEqual(writes, ["2222"]);
+});
+
 test("a lock the page learns of retires every pending card selection", () => {
   const { revokesCardSelections } = require("../content.js");
   for (const response of [{ type: "locked" }, { type: "pairingRequired" }, { type: "error", code: "card_stale" },

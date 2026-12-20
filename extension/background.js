@@ -175,6 +175,9 @@ function sendNativeMessage(message, offerCurrent) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
+      // The native refusal revokes requests made under this pairing even if local key
+      // removal fails or has not yet fired a storage change.
+      if (response.type === "pairingRequired" && message.pairing) paymentCardRevision++;
       observeSocialSaveCardAvailability(message, response);
       observeAutofillOfferState(message, response, requestId, offerRevision, offerCurrent);
       const state = message.type === "lockVault" && response.type === "ok"
@@ -3444,8 +3447,9 @@ function withPaymentCardStore(step, { clearing = false } = {}) {
       paymentCardStored = !stored || Object.hasOwn(stored, PAYMENT_CARD_PENDING_KEY);
       paymentCardPending = stored?.[PAYMENT_CARD_PENDING_KEY] ?? {};
       const lockState = stored?.[PAYMENT_CARD_LOCK_KEY];
-      if (lockState === "locked" || lockState === "unlocked") paymentCardLockState = lockState;
+      if (["locked", "unlocked", "clearing"].includes(lockState)) paymentCardLockState = lockState;
     }
+    if (paymentCardLockState === "clearing") await finishPaymentCardLockCleanup();
     return step(paymentCardPending);
   });
   paymentCardStoreQueue = operation.catch(() => {});
@@ -3607,6 +3611,15 @@ function persistPaymentCardLockState(state) {
   });
 }
 
+async function finishPaymentCardLockCleanup() {
+  // Journal the invalidation before removing the capture. A restarted worker must finish
+  // this transition before it can read or accept a capture, even if the vault has unlocked.
+  await persistPaymentCardLockState("clearing");
+  await replacePaymentCards({});
+  await persistPaymentCardLockState("locked");
+  paymentCardLockState = "locked";
+}
+
 function notePaymentCardLockState(state) {
   if (state !== "locked" && state !== "unlocked") return;
   // Any lock rejects an earlier lookup's, list's or fill's reply at once, even while the
@@ -3618,17 +3631,18 @@ function notePaymentCardLockState(state) {
     if (state === "locked" && previous === "unlocked") retirePaymentCardSheets("locked");
     return;
   }
-  // The transition runs in the capture store's order. Its first read restores the state a
-  // suspended worker persisted, and the new state is written only after the captures it
-  // invalidates are gone, so a failed clear is retried by the next lock observation.
+  // The transition runs in the capture store's order. A failed clear leaves it in
+  // "clearing", so the next store operation retries before using any captures.
   return withPaymentCardStore(async () => {
     const previous = paymentCardLockState;
-    paymentCardLockState = state;
     if (state === "locked" && previous === "unlocked") {
       retirePaymentCardSheets("locked");
-      await replacePaymentCards({});
+      paymentCardLockState = "clearing";
+      await finishPaymentCardLockCleanup();
+    } else if (previous !== state) {
+      paymentCardLockState = state;
+      await persistPaymentCardLockState(state);
     }
-    if (previous !== state) await persistPaymentCardLockState(state);
   });
 }
 
@@ -3707,6 +3721,7 @@ async function requestCardSave(message, sender) {
   const sheet = await withPaymentCardStore(async (records) => {
     if (records[tabId]?.id !== pending.id) return CARD_SAVE_UNAVAILABLE;
     const { enabled, neverSites } = await readPaymentCardPreferences();
+    if (!stillCurrent()) return CARD_SAVE_UNAVAILABLE;
     if (response.exists === true || paymentCard.isNeverSite(neverSites, source.hostname)
       || (typeof response.site === "string" && paymentCard.isNeverSite(neverSites, response.site))
       || paymentCard.landingVerdict(pending, source.pageUrl, Date.now()) === "drop") {

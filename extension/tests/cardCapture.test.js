@@ -241,6 +241,17 @@ for (const [type, reply] of [
       await request({ type: "getUnlockOptions" }, popup);
     }],
     ["a pairing change", async () => events.onChanged.emit({ pairingSecret: { oldValue: "proof", newValue: "new" } }, "local")],
+    ["a native pairing refusal when local key removal fails", async () => {
+      chrome.storage.local.remove = (key, callback) => {
+        assert.equal(key, "pairingSecret");
+        chrome.runtime.lastError = { message: "Injected key removal failure" };
+        callback();
+        delete chrome.runtime.lastError;
+      };
+      nativeReply = (_message, answer) => answer({ type: "pairingRequired" });
+      await request({ type: "getUnlockOptions" }, popup);
+      assert.equal(local.pairingSecret, "proof");
+    }],
     ["turning cards off", async () => events.onChanged.emit({ [settingsKey]: { newValue: { showCards: false } } }, "local")],
   ]) {
     test(`a delayed ${type} reply delivers no card data after ${what}`, async () => {
@@ -346,6 +357,34 @@ test("a lock observed after a worker restart still clears a capture taken while 
   assert.ok(pending());
 });
 
+for (const recovery of ["another lock", "an unlock", "a worker restart before unlock"]) {
+  test(`a failed lock-time capture removal is retried on ${recovery}`, async () => {
+    nativeReply = (_message, reply) => reply({ type: "unlocked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    await capture();
+    const remove = chrome.storage.session.remove;
+    chrome.storage.session.remove = (key, callback) => {
+      assert.equal(key, pendingKey);
+      chrome.runtime.lastError = { message: "Injected capture removal failure" };
+      callback();
+      delete chrome.runtime.lastError;
+    };
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    assert.ok(pending(), "the failed removal left the capture in session storage");
+    chrome.storage.session.remove = remove;
+    if (recovery === "a worker restart before unlock") background.resetPaymentCardStateForTests();
+    if (recovery === "another lock") await request({ type: "getUnlockOptions" }, popup);
+    nativeReply = (_message, reply) => reply({ type: "unlocked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    background.resetPaymentCardStateForTests();
+    nativeReply = (_message, reply) => reply(status);
+    assert.deepEqual(await landing(), { type: "cardSaveUnavailable" });
+    assert.equal(pending(), undefined);
+    assert.equal(shows().length, 0);
+  });
+}
+
 test("a recovered passkey sheet defers a landing before native lookup", async () => {
   await capture();
   session[background.PENDING_KEY] = { requestId: "passkey", sheet: { tabId: 7 } };
@@ -401,22 +440,24 @@ test("a lock while checking the landing document prevents an in-flight show", as
   assert.equal(pending(), undefined);
 });
 
-test("a stale cardStatus cannot show after a lock that retains the pending card", async () => {
-  await capture();
-  let finish;
-  nativeReply = (_message, reply) => { finish = reply; };
-  const result = landing();
-  await flush();
-  nativeReply = (_message, reply) => reply({ type: "locked" });
-  await request({ type: "getUnlockOptions" }, popup);
-  assert.ok(pending());
-  finish(status);
-  assert.deepEqual(await result, { type: "cardSaveUnavailable" });
-  assert.equal(shows().length, 0);
-  assert.ok(pending());
-  nativeReply = (_message, reply) => reply(status);
-  assert.deepEqual(await landing(), { type: "cardSaveMounted" });
-});
+for (const exists of [false, true]) {
+  test(`a stale cardStatus (exists=${exists}) cannot show or consume a capture retained by lock`, async () => {
+    await capture();
+    let finish;
+    nativeReply = (_message, reply) => { finish = reply; };
+    const result = landing();
+    await flush();
+    nativeReply = (_message, reply) => reply({ type: "locked" });
+    await request({ type: "getUnlockOptions" }, popup);
+    assert.ok(pending());
+    finish({ ...status, exists });
+    assert.deepEqual(await result, { type: "cardSaveUnavailable" });
+    assert.equal(shows().length, 0);
+    assert.ok(pending());
+    nativeReply = (_message, reply) => reply(status);
+    assert.deepEqual(await landing(), { type: "cardSaveMounted" });
+  });
+}
 
 test("an expired capture cannot show even when the native existence check started before the deadline", async (t) => {
   let now = 1800000000000;
