@@ -138,6 +138,56 @@ test('login and registration capture skip card fields in a mixed checkout and si
   assert.deepEqual(ids(registration.find(birthday)[0].fields.map(({ node }) => node)), ['month', 'year', 'email', 'first']);
 });
 
+test('birthday parts on a mixed sign-up and checkout stay identity fields for card and person fills', () => {
+  const ids = (nodes) => nodes.map((node) => node.id);
+  const birthday = (legend, labels = ['Day', 'Month', 'Year']) => `<fieldset><legend>${legend}</legend>
+    <label>${labels[0]}<input type="text" id="day"></label><label>${labels[1]}<input type="text" id="month"></label>
+    <label>${labels[2]}<input type="text" id="year"></label></fieldset>`;
+  const account = '<label>Email<input type="email" id="email"></label><label>First name<input id="first"></label>'
+    + '<input type="password" autocomplete="new-password" id="password"><button type="submit">Create account</button>';
+  const combined = `<fieldset><legend>Payment</legend>${NUMBER}<input id="expiry" autocomplete="cc-exp">${CVC}</fieldset>`;
+  const split = `<fieldset><legend>Payment</legend><label>Card number<input type="text" id="number"></label>
+    <label>Month<input type="text" id="cardMonth"></label><label>Year<input type="text" id="cardYear"></label>
+    <label>CVC<input type="text" id="cvc"></label></fieldset>`;
+  const cases = [
+    // Explicit birthday context, in every language, before a combined cc-exp.
+    [birthday('Date of birth'), combined, ['number', 'expiry', 'cvc']],
+    [birthday('Geburtsdatum', ['Tag', 'Monat', 'Jahr']), combined, ['number', 'expiry', 'cvc']],
+    [birthday('Дата народження', ['День', 'Місяць', 'Рік']), combined, ['number', 'expiry', 'cvc']],
+    [birthday('Дата рождения', ['День', 'Месяц', 'Год']), combined, ['number', 'expiry', 'cvc']],
+    // An explicit expiry wins over bare parts outside a birthday group.
+    [birthday('Your details'), combined, ['number', 'expiry', 'cvc']],
+    // A split card expiry in the payment section; the birthday parts stay outside the checkout.
+    [birthday('Date of birth'), split, ['number', 'expMonth', 'expYear', 'cvc']],
+    [birthday('Your details'), split, ['number', 'expMonth', 'expYear', 'cvc']],
+  ];
+  for (const [person, payment, expected] of cases) {
+    const what = `${person.match(/<legend>(.*?)</)[1]} + ${payment.includes('cc-exp') ? 'cc-exp' : 'split'}`;
+    const doc = withLayout(parseHtml(`<form>${account.replace('<input type="password"', person + '<input type="password"')}${payment}</form>`));
+    const [group] = cardForm.find(doc);
+    assert.deepEqual(kinds(group), expected, what);
+    for (const id of ['day', 'month', 'year']) assert.equal(login.isLiveCardField(doc.getElementById(id)), false, `${what}: ${id}`);
+    const identity = ids(registration.find(doc)[0].fields.map(({ node }) => node));
+    assert.ok(['day', 'month', 'year'].every((id) => identity.includes(id)), `${what}: ${identity}`);
+
+    assert.ok(fill(doc) >= 2, what);
+    for (const id of ['day', 'month', 'year']) assert.equal(doc.getElementById(id).value, '', `${what}: card fill wrote ${id}`);
+    assert.equal(doc.getElementById('number').value, CARD.number, what);
+  }
+
+  // The person fill writes the birthday parts and leaves the card's expiry to the card.
+  const doc = withLayout(parseHtml(`<form>${account.replace('<input type="password"', birthday('Date of birth') + '<input type="password"')}${split}</form>`));
+  const [person] = registration.personSelections(doc);
+  assert.ok(person, 'the form takes a person');
+  registration.fillSelection(doc, person, registration.personProfile({ givenName: 'Ada', familyName: 'Lovelace',
+    email: 'ada@example.test', birthDate: '1990-03-07' }, null), setValue);
+  assert.deepEqual(['day', 'month', 'year'].map((id) => doc.getElementById(id).value), ['07', '03', '1990']);
+  assert.deepEqual(['cardMonth', 'cardYear'].map((id) => doc.getElementById(id).value), ['', '']);
+  assert.equal(fill(doc), 3);
+  assert.deepEqual(['cardMonth', 'cardYear'].map((id) => doc.getElementById(id).value), ['08', '2029']);
+  assert.deepEqual(['day', 'month', 'year'].map((id) => doc.getElementById(id).value), ['07', '03', '1990']);
+});
+
 test('a credit card type field is not the number and wallet or back buttons are not pay controls', () => {
   const doc = parseHtml(`<form><label>Credit card type<input id="type"></label>${NUMBER}
     <button>Pay with PayPal</button><button>Back to checkout</button><button>Return to cart</button>
@@ -509,9 +559,10 @@ test('independent card fields support the role of a card label with conflicting 
       <label>Card security code<input type="password" id="masked" autocomplete="current-password"></label>
       <input type="password" id="password"></${tag}>`));
     const role = (id) => login.isLiveCardField(doc.getElementById(id));
+    // The explicit expiry wins, so the bare Month and Year beside it are no card parts.
     assert.deepEqual(['number', 'expiry', 'month', 'year', 'code', 'masked', 'password'].map(role),
-      [true, true, true, true, true, true, false], tag);
-    assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expiry', 'expMonth', 'expYear', 'cvc'], tag);
+      [true, true, false, false, true, true, false], tag);
+    assert.deepEqual(kinds(cardForm.find(doc)[0]), ['number', 'expiry', 'cvc'], tag);
     assert.equal(selection(doc), null, tag);
   }
 });

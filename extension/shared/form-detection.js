@@ -805,6 +805,15 @@ function identityFieldHint(control) {
   return null;
 }
 
+const BIRTHDAY_KINDS = new Set(['birthday', 'bdayDay', 'bdayMonth', 'bdayYear']);
+
+// A control that names a birthday or a part of one, itself or through its fieldset legend or
+// group label. Checkout detection never reads its bare Month or Year as a card expiry.
+function isBirthdayField(control) {
+  return BIRTHDAY_KINDS.has(identityFieldHint(control))
+    || groupHints(control).some((hint) => BIRTHDAY_CONTEXT.test(hint));
+}
+
 function isRegistrationActionText(text) {
   return REGISTRATION_ACTION_TEXT.test(normalizedHint(text));
 }
@@ -826,6 +835,7 @@ var mypassFormDetection = {
   labelTexts,
   controlHints,
   identityFieldHint,
+  isBirthdayField,
   isSensitiveFieldHint,
   isSensitivePasswordHint,
   checkoutCardNodes, formControlList, nodeContains, isLiveCardField, controlLabelHints,

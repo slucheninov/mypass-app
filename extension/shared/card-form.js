@@ -32,6 +32,7 @@ var mypassCardForm = (() => {
     ['expYear', /^(?:year|jahr|yy|yyyy|рік|год)$/],
     ['expiry', /^(?:exp|mm yy(?:yy)?|mmyy)$/],
   ];
+  const DATE_KINDS = ['expiry', 'expMonth', 'expYear'];
   const PAY_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
   const PAY_TEXT = words('pay|place (?:an? )?order|buy|checkout|check out|bezahlen|zahlungspflichtig bestellen|jetzt kaufen|сплатити|оплатити|оформити замовлення|оплатить|оформить заказ');
   // A wallet button ("Pay with PayPal") or a way back ("Back to checkout") does not submit the card.
@@ -72,7 +73,9 @@ var mypassCardForm = (() => {
       // step that shows the number only as text.
       const kind = hintedKind(hints, CARD_HINTS)
         || (node.type === 'password' && hints.some((hint) => CVC_WORD.test(hint)) ? 'cvc' : null);
-      const nearbyKind = hintedKind(hints, CHECKOUT_HINTS);
+      let nearbyKind = hintedKind(hints, CHECKOUT_HINTS);
+      // A birthday's Month and Year are never the card's expiry, whatever sits beside them.
+      if (DATE_KINDS.includes(nearbyKind) && formDetection.isBirthdayField(node)) nearbyKind = null;
       return kind || nearbyKind ? { node, kind, nearbyKind } : null;
     }
     // A security-code label or a qualified payment code name needs the checkout number to
@@ -140,12 +143,19 @@ var mypassCardForm = (() => {
       && formDetection.isControlShown(node));
     const writableNumbers = numbers.filter(({ node, kind }) => fieldKind(node, kind) && (!isVisible || isVisible(node)));
     if (stopAtMultipleNumbers && writableNumbers.length > 1) return null;
+    // An explicit expiry wins over bare date parts, and bare parts must sit in the number's own
+    // fieldset when it has one: a sign-up's Day, Month and Year stay out of the payment section.
+    const explicit = new Set(candidates.map(({ kind }) => kind).filter(Boolean));
+    const section = (writableNumbers[0] || numbers[0])?.node.closest?.('fieldset');
+    const ambiguousDate = (node, role) => DATE_KINDS.includes(role) && (explicit.has('expiry') || explicit.has(role)
+      || (role === 'expiry' && (explicit.has('expMonth') || explicit.has('expYear')))
+      || (section && !formDetection.nodeContains(section, node)));
     const fields = [];
     for (const { node, kind, nearbyKind } of candidates) {
       // A masked code is still sensitive beside a disabled number. Bare date parts need a
       // visible checkout anchor so they stay available to ordinary sign-up forms.
       const numberSupportsHint = writableNumbers.length > 0 || (numbers.length > 0 && ['cvc', 'expiry'].includes(nearbyKind));
-      const role = kind || (numberSupportsHint ? nearbyKind : null);
+      const role = kind || (numberSupportsHint && !ambiguousDate(node, nearbyKind) ? nearbyKind : null);
       if (!role) continue;
       cardNodes.add(node);
       if (fieldKind(node, role) && (!isVisible || isVisible(node))) fields.push({ node, kind: role });
