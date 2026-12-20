@@ -25,7 +25,7 @@ use mypass_session::session::{SessionError, SessionEvent, SessionState, VaultSes
 use mypass_session::settings::SettingsStore;
 
 use crate::diagnostics::DiagnosticsStore;
-use crate::handlers::{browse, create, fill, generator, identifier, session_ops, social};
+use crate::handlers::{browse, cards, create, fill, generator, identifier, session_ops, social};
 use crate::pairing::PairingManager;
 use crate::passkeys::{PasskeyContext, PasskeyHandler};
 use crate::protocol::{Request, Response};
@@ -352,6 +352,31 @@ impl BridgeService {
             Request::GetSocialSignIn {
                 url, for_save_card, ..
             } => social::get_social_sign_in(ctx, url, *for_save_card),
+            Request::ListCards { url, .. } => cards::list_cards(ctx, url),
+            Request::FillCard { id, url, .. } => cards::fill_card(ctx, id, url),
+            Request::CardExists {
+                number,
+                checkout_url,
+                url,
+                ..
+            } => cards::card_exists(ctx, number, checkout_url, url),
+            Request::SaveCard {
+                number,
+                holder,
+                expiry,
+                url,
+                vault_binding,
+                ..
+            } => cards::save_card(
+                ctx,
+                &cards::SaveCardArgs {
+                    number,
+                    holder,
+                    expiry,
+                    url,
+                    vault_binding,
+                },
+            ),
         }
     }
 }
@@ -476,7 +501,7 @@ mod tests {
     #[test]
     fn request_table_matches_wire_types() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 36);
+        assert_eq!(all.len(), 40);
         for (r, name) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), name);
         }
@@ -833,7 +858,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 68);
+        assert_eq!(n, 76);
     }
 
     #[test]

@@ -292,7 +292,11 @@ impl PasskeyHandler for PasskeyService {
             | Request::DeleteGeneratedPassword { .. }
             | Request::UnlockWithPassword { .. }
             | Request::UnlockWithDevice { .. }
-            | Request::GetUnlockOptions { .. } => error("unsupported request"),
+            | Request::GetUnlockOptions { .. }
+            | Request::ListCards { .. }
+            | Request::FillCard { .. }
+            | Request::CardExists { .. }
+            | Request::SaveCard { .. } => error("unsupported request"),
         }
     }
 

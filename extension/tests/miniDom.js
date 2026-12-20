@@ -156,6 +156,14 @@ class Element extends Node {
     if (owner) return this.ownerDocument.getElementById(owner);
     return this.closest('form');
   }
+  // The form's controls in tree order, those inside it and those that name it with form="...".
+  get elements() {
+    if (this.tagName !== 'FORM') return undefined;
+    const out = [];
+    const root = this.ownerDocument.documentElement;
+    if (root) walk(root, (node) => { if (FORM_CONTROLS.has(node.tagName) && node.form === this) out.push(node); });
+    return out;
+  }
   get labels() {
     if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(this.tagName)) return undefined;
     const found = [];
@@ -240,7 +248,8 @@ class Document extends Node {
   get head() { return this.documentElement ? this.documentElement.querySelector('head') : null; }
   createElement(tag) { return new Element(this, tag); }
   createTextNode(text) { return new Text(this, text); }
-  getElementById(id) { return this.querySelectorAll('[id]').find((node) => node.id === id) || null; }
+  // Not through this.querySelectorAll, which a suite may wrap to record the page's own queries.
+  getElementById(id) { return Document.prototype.querySelectorAll.call(this, '[id]').find((node) => node.id === id) || null; }
   querySelectorAll(selector) { return this.documentElement ? [this.documentElement, ...this.documentElement.querySelectorAll('*')].filter((node) => node.matches(selector)) : []; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
@@ -278,11 +287,12 @@ function computedStyle(node) {
   };
 }
 
-// `a b, c[x="y"]` -> [[{tag, attrs, ...}, ...], ...]: comma lists of descendant chains.
+// `a b, c[x="y"], d[x="y" i]` -> [[{tag, attrs, ...}, ...], ...]: comma lists of descendant chains.
 function parseSelector(selector) {
-  return selector.split(',').map((group) => group.trim().split(/\s+/).map((part) => {
+  // Split chains on whitespace outside brackets, so `[x="y" i]` stays one part.
+  return selector.split(',').map((group) => group.trim().split(/\s+(?![^[]*\])/).map((part) => {
     const simple = { tag: null, id: null, classes: [], attrs: [], disabled: false };
-    const re = /^([a-zA-Z*][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^*$]?=)"([^"]*)")?\]|:(disabled)/g;
+    const re = /^([a-zA-Z*][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^*$]?=)"([^"]*)"(\s+i)?)?\]|:(disabled)/g;
     let match;
     let consumed = 0;
     while ((match = re.exec(part)) && match.index === consumed) {
@@ -290,8 +300,8 @@ function parseSelector(selector) {
       if (match[1]) simple.tag = match[1] === '*' ? null : match[1].toUpperCase();
       else if (match[2]) simple.id = match[2];
       else if (match[3]) simple.classes.push(match[3]);
-      else if (match[4]) simple.attrs.push({ name: match[4], op: match[5] || null, value: match[6] });
-      else if (match[7]) simple.disabled = true;
+      else if (match[4]) simple.attrs.push({ name: match[4], op: match[5] || null, value: match[6], fold: !!match[7] });
+      else if (match[8]) simple.disabled = true;
     }
     if (consumed !== part.length) throw new Error('miniDom: unsupported selector ' + selector);
     return simple;
@@ -304,9 +314,10 @@ function matchSimple(node, simple) {
   if (simple.id && node.id !== simple.id) return false;
   const classes = node.className.split(/\s+/);
   if (simple.classes.some((name) => !classes.includes(name))) return false;
-  for (const { name, op, value } of simple.attrs) {
+  for (const { name, op, value: wanted, fold } of simple.attrs) {
     if (!node.hasAttribute(name)) return false;
-    const actual = node.getAttribute(name);
+    const actual = fold ? node.getAttribute(name).toLowerCase() : node.getAttribute(name);
+    const value = fold ? wanted.toLowerCase() : wanted;
     if (op === '=' && actual !== value) return false;
     if (op === '^=' && !actual.startsWith(value)) return false;
     if (op === '*=' && !actual.includes(value)) return false;

@@ -1143,6 +1143,27 @@
   "panelNoAddresses": {
     "message": "No people or addresses in MyPass"
   },
+  "panelNoCards": {
+    "message": "No cards in MyPass"
+  },
+  "cardGeneric": {
+    "message": "Card"
+  },
+  "cardSaveTitle": {
+    "message": "Save this card?"
+  },
+  "cardSaveNotNow": {
+    "message": "Not now"
+  },
+  "cardSaveNever": {
+    "message": "Never for this site"
+  },
+  "cardSaveSaved": {
+    "message": "Card saved to MyPass"
+  },
+  "cardSaveAlreadySaved": {
+    "message": "This card is already in MyPass"
+  },
   "promptFormFields": {
     "message": "Form fields"
   },
@@ -1263,13 +1284,13 @@
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt and offer exceptions"
+    "message": "Clear sign-in prompt, offer and card exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt and offer exceptions cleared."
+    "message": "Sign-in prompt, offer and card exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt and offer exceptions."
+    "message": "Could not clear sign-in prompt, offer and card exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",

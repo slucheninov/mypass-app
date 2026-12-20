@@ -21,7 +21,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | Crate | Status | Role |
 |---|---|---|
 | `mypass-kdbx` | implemented | KDBX4 engine: format pipeline, model, database API, vault file, `FileIo` seam |
-| `mypass-core` | implemented | Everything that consumes the model: TOTP, generator and password rules, Public Suffix List, entry matcher, merge engine, WebAuthn passkey ceremonies and the KeePassXC passkey record (`passkey`) |
+| `mypass-core` | implemented | Everything that consumes the model: TOTP, generator and password rules, Public Suffix List, entry matcher, merge engine, WebAuthn passkey ceremonies and the KeePassXC passkey record (`passkey`), payment card numbers, brands and expiry (`card`) |
 | `repo-guards` | implemented | Test-only (`publish = false`, never shipped): guard tests for the workspace, CI, docs and scripts |
 | `mypass-platform` | macOS and Windows implemented; device unlock and coordinated iCloud access are macOS-only | OS glue behind traits (system events, secure clipboard, secret stores, device unlock, native host registrar, launch at login, keyboard layout, app icon) and `AppPaths`; fakes behind the `test-util` feature, `Unsupported` fallbacks where a platform body has not landed |
 | `mypass-sync` | implemented | Secondary-folder sync, hash checkpoints, watcher and coordinated iCloud storage with offline cache and conflict merging |
@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 64 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 69 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -58,7 +58,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), and the autofill offer checks (AF1 to AF8) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF8), and the payment card checks (PC1 to PC8) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -478,7 +478,7 @@ change is done.
   unexpired queued confirmation into the vault that is unlocked next.
   The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
-  also adds the exact host to the never-ask list. More actions clears both sign-in prompt and offer exceptions.
+  also adds the exact host to the never-ask list. More actions clears the sign-in prompt, autofill offer and payment card exceptions.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
   summaries carry the mark only when the login's recorded host matches the page host.
 
@@ -580,6 +580,163 @@ change is done.
     recall data already resolved. The worker and content script drop replies when they observe a
     revocation or the form intent has expired. If a reply expires after 60 seconds or fails the
     page recheck, the bridge may already have recorded entry use and a password sign-in.
+
+- **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
+  mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text
+  rules. The brand prefix table lives only in Rust, so every brand the extension shows comes from
+  a bridge reply. The paired bridge requests `listCards`, `fillCard`, `cardExists` and `saveCard`
+  (`handlers/cards.rs`) are all answered `locked` while locked. Served `listCards`, `fillCard` and
+  `saveCard` requests reset the idle timer, a `cardAlreadySaved` reply included; `cardExists` does
+  not. `listCards` returns only brand, last four and holder for every live Card entry whose number
+  normalizes to digits (cards are not URL-matched), under ids qualified by the bridge instance and
+  the vault incarnation. The worker keeps rows with a four-digit tail, at most 50, for the menu.
+  `fillCard` resolves an id only in the incarnation that issued it and records entry use only in
+  the vault it read, without a sign-in method. The worker accepts a fill reply only with a 12 to
+  19 digit number and drops a CVC that is not up to eight digits. Card numbers decode from the
+  wire straight into a zeroizing string (`WireCardNumber`, no generic buffering) and are never
+  logged or `Debug`-printed.
+
+  One card-field role decision in `shared/card-form.js` (autocomplete tokens first, then en/uk/ru/de
+  hints) serves checkout detection, login and registration discovery, the login save capture on
+  submit, the autofill offer and every fill sink. Login and registration paths therefore skip
+  controls it calls card fields, and each fill target is rechecked right before its write. Form
+  reads go past controls that shadow form properties by name. A checkout group is one native card
+  number field with an optional holder, expiry (combined or a month and year pair) and CVC in the
+  same form or, without a form, in a nearby container; split or duplicated number fields form no
+  group. A number known only from its label or name (no `cc-*` token) beside a password that is
+  not itself a card field is the login of a card portal unless the scope also holds a `cc-*` peer,
+  an expiry (a bare Month and Year pair included) or a card code. A masked field labelled with a
+  card code word ("CVV (3 digits)") is a card field even without a number field and with conflicting
+  login autocomplete. A masked field named with a card code word also qualifies in the absence of
+  conflicting autocomplete. A generic "Security code" stays contextual. A birthday's Day, Month
+  and Year (its own hints, `bday*` tokens, or a fieldset legend or group label such as Date of birth
+  or Geburtsdatum, and their Ukrainian and Russian forms) never become card expiry parts. A
+  bare Month and Year whose fieldset or group (otherwise the smallest container holding both)
+  also holds a Day control are a date, never card expiry, because a card expiry has no day. A
+  fillable explicit combined expiry or a fillable explicit Month and Year pair takes precedence
+  over bare date fields; a lone explicit month or year never displaces a usable bare field. For
+  competing bare fields, the number's fieldset takes precedence when it supplies a fillable field
+  for that role, and a bare combined expiry and a bare Month and Year pair cover each other
+  there. The field icon sits in the card number field of an
+  HTTPS top-frame group. Its menu lists the cards while unlocked and offers only unlocking while
+  locked, and nothing about cards reaches the page before the menu opens. The menu draws each
+  card's brand, last four and holder as CSS generated content in its closed shadow root, with an
+  `aria-label` on the row, so find-in-page cannot match a card the user did not pick. The worker
+  delivers a list or fill reply only under the card authorization it was asked under. An observed
+  lock, a pairing change, a native refusal of the current request's pairing or turning
+  `showCards` off changes that authorization. A reply that predates the change carries no card
+  data (`card_stale`). When the worker sees a lock, it signals top frames to dismiss open picker
+  rows and retire pending selections. The signal carries the time the lock was observed, so a
+  signal delayed past an unlock closes only rows requested and selections made before that
+  lock. A failed tab enumeration leaves the signal pending, and the next locked reply (the
+  status refresh included) retries it. Locked, unpaired and disabled card replies also retire
+  pending selections. An obsolete fill's `card_stale` reply leaves newer choices pending.
+  The chosen card goes to the isolated content
+  script, and only the latest choice fills, into the controls captured at the click, while the
+  document, URL and group still hold. Fill skips empty or unrepresentable values. The CVC is filled only when the
+  entry stores one, and a free-text expiry goes only into a combined field that can hold it.
+  `showCards` (default on) gates the icon, the fill and capture, and the autofill settings must
+  load successfully first: a failed read keeps cards off.
+
+  No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
+  entry that stores one. The content script's password visibility tracking skips the fields the
+  card role decision calls card fields, so it never reads or fingerprints a masked CVC. A trusted native submit with live user activation, or a trusted click on
+  a recognized localized pay control in the group, captures a plausible number, the holder and an
+  `MM/YY` expiry (read from every shape the filler writes, compact `MMYY` and `MMYYYY` included,
+  which the Rust expiry parser accepts too). The worker collapses holder whitespace, removes control and format characters,
+  and omits the holder if it cannot be saved as a clean line of up to 256 Unicode characters.
+  A number unchanged since MyPass filled it is skipped, and the same number is
+  captured at most once per two seconds in a document. The worker keeps the newest capture per
+  tab, evicting the oldest beyond 20 tabs, in memory and in `chrome.storage.session`
+  (`paymentCardPending`, beside the last observed vault state `paymentCardLockState`), never in
+  `chrome.storage.local`, and never changes the session storage access level. A capture is dropped on any of these:
+  - an observed unlocked-to-locked transition. A capture taken after the worker observed the
+    lock survives a locked landing. If the worker last saw the vault unlocked and missed an
+    auto-lock before capture, the landing's locked reply drops the capture;
+  - a pairing change or `showCards` turning off;
+  - closing or replacing the tab;
+  - a landing lookup that finds the same capture already saved under its current authorization;
+  - a landing on a site in the never list;
+  - the visible receipt of its save card;
+  - dismissal of a sheet before it was seen;
+  - the retirement of a mounted sheet at or after its deadline;
+  - 600000 ms after capture (the 10-minute eligibility window is exclusive at its end).
+
+  A landing is a same-tab HTTPS top-frame document or History API change to another origin plus
+  path, prefiltered on the last two host labels in JavaScript. A reload, a query or a fragment
+  change never counts. The worker then sends `cardExists` with the normalized number over the
+  authenticated bridge. Rust decides the same site through the Public Suffix List, falling back to
+  the exact host when the list gives no registrable domain. It answers only the same-site flag,
+  existence, the site, the brand and, for a new card, a vault binding. The `cardSaveShow` message
+  to the isolated content script carries routing and sheet ids, brand, last four, expiry and
+  deadlines; number, holder and binding stay in the worker.
+
+  The save card (`shared/card-save-sheet.js`, "Save this card?") mounts through `mountPageSheet`
+  in a closed shadow root under `<html>`. Save and Never need a trusted click after 500 ms of
+  stable visibility, an unseen panel retires after 1.5 s and the card's actions end 60 s after
+  the worker prepares it. Its first visibility receipt consumes the capture, so a card shows at
+  most once. A card pushed aside
+  before it was seen (`preempted`) keeps the capture and is retried when the higher-priority sheet
+  ends. Priority is passkey sheet, autofill offer, social save card, then the card save card. The
+  page asks the worker on load, on a route change and on a correlated worker `cardSaveRetry`,
+  each at once, and on a trusted focus or visibility return. A route change includes a query or
+  fragment rewrite of the same path. The focus and visibility triggers are throttled to once per
+  30 s per document. A show declined while hidden or behind a higher-priority sheet keeps one
+  trailing retry, which waits until 30 s after the last request. A same-path query or fragment
+  rewrite while that retry is pending keeps its throttle window instead of asking at once. Save sends `saveCard` with the binding. The bridge checks it under the session
+  lock and answers `cardAlreadySaved` without writing for a live card with the same digits,
+  `cardSaveStale` for another vault and `locked` while locked (both shown as "MyPass is locked").
+  Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
+  number, holder and expiry and no CVV. Never for this site adds the registrable site, which
+  covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
+  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
+  prompt, offer and card exceptions** clears the list together with the sign-in prompt and
+  autofill offer exceptions. Cross-origin payment iframes are not supported.
+
+  - **Residual risks (owner-accepted, 2026-12-19).**
+    - After a fill the page reads every filled value, the CVC included when one is stored.
+    - The page can observe the save card host inserted under `<html>` after landing (the merchant
+      already knows the number; see also the social save card note). The insertion reveals what
+      the preceding lookup found: MyPass was unlocked and the card just used was not in the vault.
+      That result can be stale by the time the card mounts.
+    - The 10-minute window governs eligibility, not deletion. Cleanup relies on an alarm at the
+      earliest deadline, a sweep when the worker starts and removal when a landing sees an expired
+      capture. If the alarm or a storage write fails, the number can stay in
+      `chrome.storage.session` past the cutoff until a later sweep, while it can no longer be
+      offered. After the visible receipt the number is held in memory by the worker's sheet
+      record. The 60 s deadline, set before the mount, cuts off the card's actions; it does not
+      bound retention. The record drops the number when the sheet retires, on an action, a
+      navigation, a lock or a scheduled timer callback at the deadline, so it can briefly outlive
+      the deadline. A claimed Save also holds its own copy of the number while its native request
+      is in flight. Both can extend past the 10-minute cutoff.
+    - The session storage access level stays `TRUSTED_CONTEXTS`, so the `chrome.storage.session`
+      API is not exposed to content scripts. This is an extension API boundary, not protection
+      against a compromised renderer or browser process.
+    - The success heuristic can offer a save after a failed payment that still navigated to
+      another path of the site.
+    - A show declined while the page was hidden or behind a higher-priority sheet can be delayed
+      by up to about 30 s by the activation throttle.
+  - **Lock state across a worker restart (owner-accepted, 2026-12-20).** The worker persists the
+    last vault state it observed as `paymentCardLockState` in `chrome.storage.session`, beside
+    `paymentCardPending` and at the same access level. Its first store access after a restart
+    restores it, and each transition runs in the capture store's order. An unlocked-to-locked
+    transition records `clearing` before removing pending captures and persists `locked` after
+    removal succeeds. Store operations retry unfinished cleanup before using or accepting a
+    capture, including after a worker restart or a later unlocked reply. A lock observed after a
+    restart (for example during a 3-D Secure detour) therefore still clears a capture taken while
+    unlocked. Successful
+    card lookup, list, fill and save replies provide evidence that the vault was unlocked. The
+    worker sees the vault only through bridge replies, so a lock and an unlock that both happen
+    while no reply arrives are never observed, and the pending card survives them until it
+    expires, the same class as the social sign-in queue note. A restart falls back to the last
+    persisted state if writing the initial `clearing` marker or the `unlocked` state fails.
+    While the persisted state cannot be read, every store operation fails closed: no capture
+    is accepted, offered or kept in memory, and the next operation retries the read. A lock
+    observed meanwhile is held in memory and applied to the recovered state, which clears the
+    captures unless that state already says `locked`.
+    The binding comes from the `cardExists` lookup
+    right before the show, so a vault switch the worker did not observe offers the card for, and
+    Save writes it into, the vault unlocked at show time.
 
 - **Passkeys.** `mypass_core::passkey` holds the pure parts: request parsing and origin validation (`https` only,
   the rpId must be a registrable suffix of the origin host through the Public Suffix List, no IP literals, no
@@ -802,7 +959,7 @@ skipped. Pause, re-read this file, dispatch the next chunk.
 
 English for code, comments, commit messages, docs, plans and specs. Cyrillic appears only inside tests
 as `\u{..}` escapes, in `*.xcstrings` and in the root `RUN.md` (the Ukrainian manual checklist,
-never translated). Literal Cyrillic is also allowed in the extension files `extension/shared/{form-detection,page-identifier,social-sign-in}.js` and `extension/tests/{formDetection,inlineIcon,pageIdentifier,socialSignIn}.test.js` (localized keyword lists and their tests; the extension is vendored as copied), and in the translation files
+never translated). Literal Cyrillic is also allowed in the extension files `extension/shared/{card-form,form-detection,page-identifier,social-sign-in}.js` and `extension/tests/{cardForm,formDetection,inlineIcon,pageIdentifier,socialSignIn}.test.js` (localized keyword lists and their tests; the extension is vendored as copied), and in the translation files
 `src/lib/i18n/locales/{uk,ru}.json` and `src-tauri/resources/macos/{uk,ru}.lproj/InfoPlist.strings`
 (exactly these four of the translation files; the English and German files stay Cyrillic-free, and the Node tests read their expectations
 from the catalogs), in the extension's `chrome.i18n` catalogs `extension/_locales/{uk,ru}/messages.json` (the `en` and `de`

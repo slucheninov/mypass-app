@@ -15,4 +15,5 @@ importScripts('shared/notification-settings.js');
 importScripts('shared/autofill-settings.js');
 importScripts('shared/prompt-record.js');
 importScripts('shared/social-sign-in.js');
+importScripts('shared/payment-card.js');
 importScripts('background.js');

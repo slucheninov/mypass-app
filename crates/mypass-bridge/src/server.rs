@@ -25,7 +25,7 @@ use crate::codec::{encode_frame, FrameReader, HEADER_LEN, MAX_FRAME_BYTES};
 use crate::endpoint::{
     generate_token, hello_proof, tokens_equal, Endpoint, EndpointStore, Handshake,
 };
-use crate::protocol::{message_type, Request, Response, WirePassword};
+use crate::protocol::{message_type, Request, Response, WireCardNumber, WirePassword};
 
 /// A peer nonce is 16 random bytes: 24 base64 characters with padding.
 const NONCE_CHARS: usize = 24;
@@ -396,6 +396,7 @@ fn serve(mut stream: TcpStream, shared: &Shared, accepted_at: Instant) {
 // The derived, internally tagged Request materialises escaped strings in an intermediate
 // enum buffer. Decode the password request directly so the string goes into WirePassword
 // immediately. serde_json still uses its own scratch space to unescape JSON strings.
+// The card requests below follow the same rule for the card number.
 #[derive(Deserialize)]
 struct PasswordRequest {
     token: String,
@@ -408,6 +409,75 @@ fn decode_password_request(frame: &[u8]) -> Option<Request> {
     Some(Request::UnlockWithPassword {
         token: request.token,
         password: request.password,
+        pairing: request.pairing,
+    })
+}
+
+// A card number is a secret like the master password: `cardExists` and `saveCard` are decoded
+// directly into their typed payloads, so the number goes into `WireCardNumber` without passing
+// through the generic enum buffer (an escaped digit would otherwise leave a decoded copy there
+// that nothing wipes). serde_json's own unescape scratch remains, as for passwords. The fields
+// and their defaults mirror `Request::CardExists` and `Request::SaveCard`, which stay the typed
+// and golden form; `card_decode_tests` pins that both decode every frame alike.
+//
+// A derived struct also accepts a JSON array in field order, which the tagged enum refuses, so
+// only an object is decoded.
+fn is_json_object(frame: &[u8]) -> bool {
+    frame.trim_ascii_start().first() == Some(&b'{')
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardExistsRequest {
+    token: String,
+    number: WireCardNumber,
+    checkout_url: String,
+    url: String,
+    #[serde(default)]
+    pairing: Option<String>,
+}
+
+fn decode_card_exists_request(frame: &[u8]) -> Option<Request> {
+    if !is_json_object(frame) {
+        return None;
+    }
+    let request: CardExistsRequest = serde_json::from_slice(frame).ok()?;
+    Some(Request::CardExists {
+        token: request.token,
+        number: request.number,
+        checkout_url: request.checkout_url,
+        url: request.url,
+        pairing: request.pairing,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveCardRequest {
+    token: String,
+    number: WireCardNumber,
+    #[serde(default)]
+    holder: String,
+    #[serde(default)]
+    expiry: String,
+    url: String,
+    vault_binding: String,
+    #[serde(default)]
+    pairing: Option<String>,
+}
+
+fn decode_save_card_request(frame: &[u8]) -> Option<Request> {
+    if !is_json_object(frame) {
+        return None;
+    }
+    let request: SaveCardRequest = serde_json::from_slice(frame).ok()?;
+    Some(Request::SaveCard {
+        token: request.token,
+        number: request.number,
+        holder: request.holder,
+        expiry: request.expiry,
+        url: request.url,
+        vault_binding: request.vault_binding,
         pairing: request.pairing,
     })
 }
@@ -444,6 +514,8 @@ fn handle_frame(stream: &mut TcpStream, shared: &Shared, frame: &[u8], state: &m
     }
     let request = match kind.as_deref() {
         Some("unlockWithPassword") => decode_password_request(frame),
+        Some("cardExists") => decode_card_exists_request(frame),
+        Some("saveCard") => decode_save_card_request(frame),
         Some(_) => serde_json::from_slice(frame).ok(),
         None => None,
     };
@@ -536,5 +608,113 @@ mod spawn_tests {
         );
         assert!(matches!(error, ServerError::Worker(_)), "{error:?}");
         assert!(endpoints.load().unwrap().is_none(), "the record is gone");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod card_decode_tests {
+    use super::*;
+
+    /// What the generic, internally tagged `Request` makes of the frame: the direct decoders
+    /// must agree with it on every frame, accepted or refused.
+    fn generic(frame: &str) -> Option<Request> {
+        serde_json::from_str(frame).ok()
+    }
+
+    const CARD_EXISTS_FRAMES: &[&str] = &[
+        r#"{"type":"cardExists","token":"t","number":"4111 1111 1111 1111","checkoutUrl":"https://shop.example.com/pay","url":"https://shop.example.com/done"}"#,
+        // Escaped digits and every field before the tag.
+        r#"{"number":"\u0034111\u00201111-1111 111\u0031","checkoutUrl":"https://a.example/p","url":"https://a.example/d","pairing":"proof","token":"t","type":"cardExists"}"#,
+        r#"{"type":"cardExists","token":"t","number":"4111111111111111","checkoutUrl":"https://a.example/p","url":"https://a.example/d","pairing":null,"extra":1}"#,
+        // Refused alike: a missing number, a missing URL, a number that is not a string.
+        r#"{"type":"cardExists","token":"t","checkoutUrl":"https://a.example/p","url":"https://a.example/d"}"#,
+        r#"{"type":"cardExists","token":"t","number":"4111111111111111","url":"https://a.example/d"}"#,
+        r#"{"type":"cardExists","token":"t","number":4111111111111111,"checkoutUrl":"https://a.example/p","url":"https://a.example/d"}"#,
+        r#"{"type":"cardExists","token":"t","number":"4111111111111111","number":"5555555555554444","checkoutUrl":"https://a.example/p","url":"https://a.example/d"}"#,
+        // An array in field order: a derived struct would take it, the tagged enum does not.
+        r#" ["t","4111111111111111","https://a.example/p","https://a.example/d"]"#,
+    ];
+
+    const SAVE_CARD_FRAMES: &[&str] = &[
+        // Without holder and expiry: both default to empty.
+        r#"{"type":"saveCard","token":"t","number":"4111111111111111","url":"https://a.example/d","vaultBinding":"b"}"#,
+        r#"{"type":"saveCard","token":"t","number":"\u0034111111111111111","holder":"Jane \u0044oe","expiry":"12/30","url":"https://a.example/d","vaultBinding":"b","pairing":"proof"}"#,
+        r#"{"holder":"Jane","url":"https://a.example/d","vaultBinding":"b","number":"4111 1111 1111 1111","token":"t","type":"saveCard"}"#,
+        r#"{"type":"saveCard","token":"t","number":"4111111111111111","expiry":"","holder":"","url":"https://a.example/d","vaultBinding":"b","unknown":[1]}"#,
+        // Refused alike: a missing binding, a missing number, a null holder.
+        r#"{"type":"saveCard","token":"t","number":"4111111111111111","url":"https://a.example/d"}"#,
+        r#"{"type":"saveCard","token":"t","url":"https://a.example/d","vaultBinding":"b"}"#,
+        r#"{"type":"saveCard","token":"t","number":"4111111111111111","holder":null,"url":"https://a.example/d","vaultBinding":"b"}"#,
+        r#"["t","4111111111111111","","","https://a.example/d","b"]"#,
+    ];
+
+    #[test]
+    fn card_exists_decodes_like_the_generic_request() {
+        for frame in CARD_EXISTS_FRAMES {
+            assert_eq!(
+                decode_card_exists_request(frame.as_bytes()),
+                generic(frame),
+                "{frame}"
+            );
+        }
+        let Some(Request::CardExists {
+            number, pairing, ..
+        }) = decode_card_exists_request(CARD_EXISTS_FRAMES[1].as_bytes())
+        else {
+            panic!("expected cardExists");
+        };
+        assert_eq!(number.as_str(), "4111 1111-1111 1111");
+        assert_eq!(pairing.as_deref(), Some("proof"));
+        assert_eq!(
+            CARD_EXISTS_FRAMES
+                .iter()
+                .filter(|f| decode_card_exists_request(f.as_bytes()).is_none())
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn save_card_decodes_like_the_generic_request() {
+        for frame in SAVE_CARD_FRAMES {
+            assert_eq!(
+                decode_save_card_request(frame.as_bytes()),
+                generic(frame),
+                "{frame}"
+            );
+        }
+        let Some(Request::SaveCard {
+            number,
+            holder,
+            expiry,
+            vault_binding,
+            pairing,
+            ..
+        }) = decode_save_card_request(SAVE_CARD_FRAMES[0].as_bytes())
+        else {
+            panic!("expected saveCard");
+        };
+        assert_eq!(number.as_str(), "4111111111111111");
+        assert_eq!((holder.as_str(), expiry.as_str()), ("", ""));
+        assert_eq!((vault_binding.as_str(), pairing), ("b", None));
+        let Some(Request::SaveCard {
+            number,
+            holder,
+            expiry,
+            ..
+        }) = decode_save_card_request(SAVE_CARD_FRAMES[1].as_bytes())
+        else {
+            panic!("expected saveCard");
+        };
+        assert_eq!(number.as_str(), "4111111111111111");
+        assert_eq!((holder.as_str(), expiry.as_str()), ("Jane Doe", "12/30"));
+        assert_eq!(
+            SAVE_CARD_FRAMES
+                .iter()
+                .filter(|f| decode_save_card_request(f.as_bytes()).is_none())
+                .count(),
+            4
+        );
     }
 }

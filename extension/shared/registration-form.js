@@ -24,7 +24,8 @@
 // autocomplete attribute; then the localized hints in form-detection.js. Hidden, invisible,
 // disabled (also through a disabled fieldset) and read-only controls, password fields other than
 // the one new password, card, one-time-code and other sensitive fields are never classified,
-// captured or filled.
+// captured or filled. Neither is a control of a checkout card group (card-form.js), whatever its
+// hints: in a form that signs up and pays at once, a bare "Month" and "Year" are the card's expiry.
 //
 // Grouping: controls of a <form> belong to that form. Controls outside any form are grouped by
 // proximity, never document-wide: two such controls share a group when they sit under the same
@@ -206,16 +207,29 @@ var mypassRegistrationForm = (() => {
   // is dropped once the value is emptied or the field's name, id, autocomplete or label changes
   // (a wizard that reuses the input for its next step), so ordinary text is never taken for a
   // password.
-  function createPasswordMemory() {
+  // A masked card code is never read or fingerprinted: `isCardField(node)` (one field, on input)
+  // and `cardNodes(root)` (the live checkout set, once per sweep, or the set the caller passes)
+  // name the fields the shared card role decision calls card fields.
+  function createPasswordMemory({ isCardField = () => false, cardNodes = () => new Set() } = {}) {
     const records = new WeakMap();
-    function observe(node) {
-      if (tagOf(node) !== 'INPUT' || typeOf(node) !== 'password') return;
+    function record(node, excluded) {
+      if (excluded) {
+        records.delete(node);
+        return;
+      }
       const value = String(node.value || '');
       records.set(node, { identity: fieldIdentity(node), hash: value ? valueHash(value) : null });
     }
-    function observeAll(root) {
+    function observe(node) {
+      if (tagOf(node) !== 'INPUT' || typeOf(node) !== 'password') return;
+      record(node, isCardField(node));
+    }
+    function observeAll(root, excluded) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
-      for (const node of root.querySelectorAll('input[type="password"]')) observe(node);
+      const passwords = Array.from(root.querySelectorAll('input[type="password"]'));
+      if (!passwords.length) return;
+      const card = excluded || cardNodes(root);
+      for (const node of passwords) record(node, card.has(node));
     }
     function wasPassword(node) {
       const record = records.get(node);
@@ -371,12 +385,17 @@ var mypassRegistrationForm = (() => {
   // `options.isVisible` replaces the visibility check; `options.wasPassword` names fields to treat
   // as passwords although they are text now (see isPasswordLike); `options.submitter` is the control that
   // submitted (a submit event's submitter, or the clicked script control): its own text is then
-  // the only "Sign up" evidence of its form.
+  // the only "Sign up" evidence of its form. `options.cardNodes` is the checkout card set of the
+  // caller's sweep (form-detection.js `checkoutCardNodes`), so one sweep scans checkouts once.
   function find(doc, options) {
     const isVisible = (options && options.isVisible) || formDetection.isControlShown;
     const submitter = (options && options.submitter) || null;
+    // The fields of a checkout card group (card number, holder, expiry, CVC) are never registration
+    // fields, also in a form that signs up and pays at once: a bare "Month" is then the card's.
+    const cardNodes = (options && options.cardNodes) || formDetection.checkoutCardNodes(doc);
     const entries = [];
     for (const node of doc.querySelectorAll('input, select, textarea')) {
+      if (cardNodes.has(node)) continue;
       if (usablePassword(node, isVisible, options)) {
         entries.push({ node, role: 'password' });
         continue;
@@ -451,9 +470,12 @@ var mypassRegistrationForm = (() => {
   // `options` takes `isVisible` and `wasPassword` as in `find`. Node references only.
   function newPasswordTargets(doc, input, options) {
     if (!input) return [];
+    const cardNodes = formDetection.checkoutCardNodes(doc);
+    if (cardNodes.has(input)) return [];
     const isVisible = (options && options.isVisible) || formDetection.isControlShown;
     const entries = [];
     for (const node of doc.querySelectorAll('input')) {
+      if (cardNodes.has(node)) continue;
       if (node === input || usablePassword(node, isVisible, options)) entries.push({ node, role: 'password' });
     }
     if (!entries.some((entry) => entry.node === input)) return [input];
@@ -688,7 +710,7 @@ var mypassRegistrationForm = (() => {
       const current = formFor(doc, selection.anchor, findOptions);
       const field = current && current.fields.find((candidate) => candidate.node === node);
       if (!field || field.kind !== control.kind || !isFillKind(field.kind)) continue;
-      if (!addressForm.fillable(node)) continue;
+      if (!addressForm.fillable(node) || formDetection.isLiveCardField(node, doc)) continue;
       let value = PERSON_KINDS.has(field.kind)
         ? personValueFor(node, field.kind, profile)
         : addressForm.valueFor({ node, token: tokenFor(field) }, profile);

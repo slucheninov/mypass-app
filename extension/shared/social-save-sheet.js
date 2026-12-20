@@ -134,7 +134,7 @@ var mypassSocialSaveSheet = (function () {
       active?.shell.close();
     }
 
-    return { show, dismiss, dispose };
+    return { show, dismiss, dispose, isOpen: () => active !== null };
   }
 
   return { createController };

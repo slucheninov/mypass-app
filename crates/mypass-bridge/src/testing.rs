@@ -528,6 +528,33 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             for_save_card: false,
             pairing: p(),
         },
+        Request::ListCards {
+            token: t(),
+            url: "https://shop.example/checkout".into(),
+            pairing: p(),
+        },
+        Request::FillCard {
+            token: t(),
+            id: "card-v1:x".into(),
+            url: "https://shop.example/checkout".into(),
+            pairing: p(),
+        },
+        Request::CardExists {
+            token: t(),
+            number: crate::protocol::WireCardNumber::new("4242424242424242".into()),
+            checkout_url: "https://shop.example/checkout".into(),
+            url: "https://shop.example/thanks".into(),
+            pairing: p(),
+        },
+        Request::SaveCard {
+            token: t(),
+            number: crate::protocol::WireCardNumber::new("4242424242424242".into()),
+            holder: String::new(),
+            expiry: String::new(),
+            url: "https://shop.example/thanks".into(),
+            vault_binding: "b".into(),
+            pairing: p(),
+        },
     ]
 }
 

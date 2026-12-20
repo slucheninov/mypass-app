@@ -23,6 +23,7 @@ const ACTION_ICON_PATHS = Object.fromEntries(
 );
 const UNREACHABLE_ICON_ERRORS = ["app_not_running", "connection_unavailable", "native_host_not_found"];
 const POPUP_UNLOCK_TYPES = ["unlockWithPassword", "unlockWithDevice", "getUnlockOptions"];
+const CARD_UNLOCKED_RESPONSES = ["cardStatus", "cardList", "card", "cardSaved", "cardAlreadySaved"];
 let lastActionIcon = null;
 
 function iconStateForResponse(response) {
@@ -174,11 +175,17 @@ function sendNativeMessage(message, offerCurrent) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
+      // The native refusal revokes requests made under this pairing even if local key
+      // removal fails or has not yet fired a storage change.
+      if (response.type === "pairingRequired" && message.pairing) paymentCardRevision++;
       observeSocialSaveCardAvailability(message, response);
       observeAutofillOfferState(message, response, requestId, offerRevision, offerCurrent);
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
       const vaultState = socialSignInVaultState(message, response);
+      const cardVaultState = vaultState ?? (CARD_UNLOCKED_RESPONSES.includes(response.type) ? "unlocked" : null);
+      const cardLock = cardVaultState === "unlocked" && lockRevision !== socialSignInLockRevision
+        ? undefined : notePaymentCardLockState(cardVaultState);
       // An unlocked reply can predate a lock or transport pause observed while it was in flight.
       if (vaultState === "unlocked" && lockRevision !== socialSignInLockRevision) {
         resolve(response);
@@ -188,7 +195,7 @@ function sendNativeMessage(message, offerCurrent) {
       const setting = noteSocialSignInSetting(response, requestId);
       void applyActionIcon(state);
       const lock = noteSocialSignInLockState(vaultState);
-      Promise.allSettled([setting, lock]).then(() => resolve(response));
+      Promise.allSettled([setting, lock, cardLock]).then(() => resolve(response));
     });
   });
 }
@@ -277,6 +284,7 @@ const socialSignIn = typeof require === 'function'
 // i18n.js is importScripts'd first too; user-visible text is looked up when it is shown, so the
 // browser UI language applies.
 const i18n = typeof require === 'function' ? require('./shared/i18n.js') : mypassI18n;
+const paymentCard = typeof require === 'function' ? require('./shared/payment-card.js') : mypassPaymentCard;
 
 // Pure decision function so the branch selection is unit-testable without a chrome.tabs
 // mock. `manifest.json` grants only `activeTab` (no `host_permissions`), and Chrome only
@@ -1590,6 +1598,93 @@ async function identityFill(message, sender) {
   return { type: "identity", address };
 }
 
+// --- Payment cards in the checkout field menu --------------------------------------------------
+//
+// The card number field's menu lists every Card entry (cards are not URL-matched) as brand, last
+// four and holder; only a row the user chose comes back whole, for the asking https top-frame
+// document (isIdentitySender). `showCards` is re-read per request, so turning it off stops both at
+// once. Never log a reply or a request of this section: a `card` reply carries the number and CVV.
+const CARD_LIST_LIMIT = 50;
+const CARD_ID_PREFIX = "card-v1:";
+const CARD_ID_MAX = 200;
+const CARD_BRAND_MAX = 40;
+const CARD_HOLDER_ROW_MAX = 200;
+const CARD_HOLDER_MAX = 256;
+const CARD_EXPIRY_MAX = 32;
+
+function cardError(code) { return { type: "error", code }; }
+
+function isCardId(value) {
+  return typeof value === "string" && value.startsWith(CARD_ID_PREFIX) && value.length <= CARD_ID_MAX;
+}
+
+function cardSummaryRow(row) {
+  if (!row || !isCardId(row.id) || typeof row.last4 !== "string" || !/^\d{4}$/.test(row.last4)) return null;
+  return {
+    id: row.id,
+    brand: typeof row.brand === "string" && row.brand && row.brand.length <= CARD_BRAND_MAX ? row.brand : null,
+    last4: row.last4,
+    holder: typeof row.holder === "string" ? row.holder.slice(0, CARD_HOLDER_ROW_MAX) : "",
+  };
+}
+
+// A list or fill reply is delivered only under the card authorization it was asked under:
+// paymentCardRevision changes on every observed lock, a pairing change and turning cards off,
+// so a reply that predates one of those carries no card data to the page.
+const CARD_STALE = cardError("card_stale");
+
+async function cardSuggestions(sender) {
+  const generation = paymentCardRevision;
+  if (!(await cardAutofillEnabled())) return cardError("card_disabled");
+  const response = await sendNativeMessageWithPairing({ type: "listCards", url: sender.url });
+  if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (generation !== paymentCardRevision) return CARD_STALE;
+  if (!response || response.type !== "cardList" || !Array.isArray(response.cards)) {
+    return cardError("card_unavailable");
+  }
+  return { type: "cardList", cards: response.cards.map(cardSummaryRow).filter(Boolean).slice(0, CARD_LIST_LIMIT) };
+}
+
+// The chosen card's values with a checked shape. Without a usable number there is nothing to
+// fill; an optional value of the wrong shape is left out rather than written into the page.
+function sanitizedCard(card) {
+  if (!card || typeof card.number !== "string" || !/^\d{12,19}$/.test(card.number)) return null;
+  const text = (value, max) => (typeof value === "string" && value.length <= max ? value : "");
+  let expiryMonth = Number.isInteger(card.expiryMonth) && card.expiryMonth >= 1 && card.expiryMonth <= 12
+    ? card.expiryMonth : null;
+  let expiryYear = Number.isInteger(card.expiryYear) && card.expiryYear >= 2000 && card.expiryYear <= 2099
+    ? card.expiryYear : null;
+  if (expiryMonth === null || expiryYear === null) expiryMonth = expiryYear = null;
+  return {
+    number: card.number,
+    holder: text(card.holder, CARD_HOLDER_MAX),
+    expiry: text(card.expiry, CARD_EXPIRY_MAX),
+    expiryMonth,
+    expiryYear,
+    cvv: typeof card.cvv === "string" && /^\d{0,8}$/.test(card.cvv) ? card.cvv : "",
+  };
+}
+
+async function cardFill(message, sender) {
+  if (!isCardId(message.id)) return cardError("card_unavailable");
+  const generation = paymentCardRevision;
+  if (!(await cardAutofillEnabled())) return cardError("card_disabled");
+  const response = await sendNativeMessageWithPairing({ type: "fillCard", id: message.id, url: sender.url });
+  if (response && ["locked", "pairingRequired"].includes(response.type)) return { type: response.type };
+  if (generation !== paymentCardRevision) return CARD_STALE;
+  if (!response || response.type !== "card" || !response.card || response.card.id !== message.id) {
+    return cardError("card_unavailable");
+  }
+  const card = sanitizedCard(response.card);
+  return card ? { type: "card", card } : cardError("card_unavailable");
+}
+
+async function cardAutofillEnabled() {
+  const key = autofillSettings.AUTOFILL_SETTINGS_KEY;
+  const stored = await readProfileStorage(chrome.storage?.local, [key]).catch(() => null);
+  return stored !== null && autofillSettings.normalizeAutofillSettings(stored[key]).showCards;
+}
+
 // --- Pending prompts: save a login, save a 2FA seed, open settings ---------------------------
 //
 // The background owns every prompt record. A content script only *asks* (requestPrompt /
@@ -2187,9 +2282,9 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
 
 async function handleSocialSignInMessage(message, sender, fromPopup) {
   if (message.type === "clearSocialSignInNeverAsk") {
-    await withSocialSignInProfile(() => withAutofillOfferProfile(() => writeLocalProfile({
-      [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: []
-    })));
+    await withSocialSignInProfile(() => withAutofillOfferProfile(() => withPaymentCardNeverList(() => writeLocalProfile({
+      [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: [], [PAYMENT_CARD_NEVER_KEY]: []
+    }))));
     return { type: "ok" };
   }
   if (message.type === "getSocialSignIn") {
@@ -2677,6 +2772,7 @@ function wirePromptCleanup() {
   if (chrome.alarms && chrome.alarms.onAlarm && typeof chrome.alarms.onAlarm.addListener === "function") {
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm && alarm.name === PROMPT_EXPIRY_ALARM) sweepExpiredPrompts().catch(() => {});
+      if (alarm?.name === PAYMENT_CARD_EXPIRY_ALARM && chrome.storage?.session) void sweepPaymentCards().catch(() => {});
     });
   }
   // Sweep on worker start: expired records are dropped even if no prompt is ever opened again, and
@@ -2756,6 +2852,7 @@ function revokeAutofillOffer(record, dismiss = true) {
   if (autofillOffers.get(record.tabId) !== record) return;
   autofillOffers.delete(record.tabId);
   retrySocialSaveCards({ tabId: record.tabId });
+  retryCardSaves(record.tabId);
   clearTimeout(record.timer);
   if (dismiss && record.showSent) {
     try {
@@ -2980,7 +3077,7 @@ function sameSocialSaveDocument(a, b) {
   return a?.tabId === b.tabId && a?.documentId === b.documentId;
 }
 
-async function liveSocialSaveDocument(record) {
+async function liveTopDocument(record) {
   const frame = await chrome.webNavigation?.getFrame?.({ tabId: record.tabId, frameId: 0 });
   return frame?.url === record.pageUrl && frame.documentId === record.documentId
     && (!frame.documentLifecycle || frame.documentLifecycle === "active");
@@ -2997,7 +3094,7 @@ function socialSaveCardPriority(record) {
 
 async function socialSaveCardPageStatus(record) {
   const [live, pending] = await Promise.all([
-    liveSocialSaveDocument(record),
+    liveTopDocument(record),
     chrome.webAuthenticationProxy && readProfileStorage(chrome.storage?.session, [PENDING_KEY])
       .then((stored) => stored[PENDING_KEY]),
   ]);
@@ -3038,7 +3135,7 @@ function readSocialSaveReceipt(host) {
   });
 }
 
-function sendSocialSaveCardMessage(record, message) {
+function sendSaveCardMessage(record, message) {
   // A retired or replaced document may no longer be reachable.
   try {
     return Promise.resolve(sendPasskeySheetMessage(record, message)).catch(() => undefined);
@@ -3061,12 +3158,13 @@ function retireSocialSaveCard(card, reason, dismiss = true) {
   clearTimeout(card.ackTimer);
   card.endRequest(card.parked ? SOCIAL_SAVE_CARD_WAITING : SOCIAL_SAVE_CARD_UNAVAILABLE);
   if (dismiss && card.cardId && !(card.locked && card.claimed === "save")) {
-    void sendSocialSaveCardMessage(card, {
+    void sendSaveCardMessage(card, {
       type: "socialSaveCardDismiss", cardId: card.cardId, ...(reason && { reason }),
     });
   }
   if (card.observation) retrySocialSaveCards({ host: card.host });
   else if (socialSaveWaiters.has(card.tabId)) retrySocialSaveCards({ tabId: card.tabId });
+  retryCardSaves(card.tabId);
 }
 
 function revokeSocialSaveCards(reason, dismiss = true) {
@@ -3110,6 +3208,7 @@ function releaseSocialSavePasskeyTarget(requestId) {
   socialSavePasskeyTargets.delete(requestId);
   // A recovered sheet may be in session storage without an in-memory target.
   retrySocialSaveCards({});
+  retryCardSaves();
 }
 
 function retrySocialSaveCards({ tabId, host }) {
@@ -3134,7 +3233,7 @@ function retrySocialSaveCards({ tabId, host }) {
       // The page can queue this retry while hidden or while a request is in flight.
       // Keep the waiter until its observation is claimed.
       waiter.notified = true;
-      void sendSocialSaveCardMessage(waiter, {
+      void sendSaveCardMessage(waiter, {
         type: "socialSaveCardRetry", pageUrl: waiter.pageUrl, origin: waiter.origin,
       });
     }).catch(() => dropSocialSaveWaiter(waiter));
@@ -3216,7 +3315,7 @@ async function prepareSocialSaveCard(card, trigger, expectedObservation) {
     card.timer = setTimeout(() => retireSocialSaveCard(card), SOCIAL_SAVE_CARD_LIFETIME_MS);
     const ackBy = Date.now() + PASSKEY_SHEET_ACK_MS;
     const timeout = new Promise((resolve) => { card.ackTimer = setTimeout(resolve, PASSKEY_SHEET_ACK_MS); });
-    const ack = await Promise.race([timeout, card.requestEnded, sendSocialSaveCardMessage(card, {
+    const ack = await Promise.race([timeout, card.requestEnded, sendSaveCardMessage(card, {
       type: "socialSaveCardShow", cardId: card.cardId, pageUrl: card.pageUrl, origin: card.origin,
       host: card.host, provider: observation.provider, deadlineMs: card.deadlineMs, observation,
     })]);
@@ -3296,7 +3395,7 @@ async function actOnSocialSaveCard(message, sender) {
   const refused = () => card.locked && action === "save" ? { type: "locked" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
   try {
     if (action === "close" || action === "unavailable") {
-      return await liveSocialSaveDocument(card) && liveSocialSaveCard(card)
+      return await liveTopDocument(card) && liveSocialSaveCard(card)
         ? { type: "ok" } : SOCIAL_SAVE_CARD_UNAVAILABLE;
     }
     const status = await socialSaveCardPageStatus(card);
@@ -3318,27 +3417,596 @@ async function actOnSocialSaveCard(message, sender) {
   }
 }
 
+// --- Payment cards: pending capture and save card ---
+
+const PAYMENT_CARD_PENDING_KEY = "paymentCardPending";
+// The last vault state the worker observed, beside the captures it governs, so a lock observed
+// after the worker was suspended still clears a capture taken while unlocked.
+const PAYMENT_CARD_LOCK_KEY = "paymentCardLockState";
+const PAYMENT_CARD_NEVER_KEY = "paymentCardNeverSites";
+const PAYMENT_CARD_EXPIRY_ALARM = "mypass-payment-card-expiry";
+const CARD_CAPTURE_REFUSED = { type: "cardCaptureRefused" };
+const CARD_SAVE_UNAVAILABLE = { type: "cardSaveUnavailable" };
+const CARD_SAVE_WAITING = { type: "cardSaveWaiting" };
+const CARD_SAVE_ACTIONS = ["save", "never", "notNow", "close", "unavailable", "preempted"];
+let paymentCardPending;
+let paymentCardStored = false;
+let paymentCardStoreQueue = Promise.resolve();
+let paymentCardNeverQueue = Promise.resolve();
+let paymentCardLockState = null;
+// A lock observed before the store could read the persisted state. It survives failed reads
+// and is applied to the state the store recovers, so a later unlock cannot revive a capture.
+let paymentCardLockUnapplied = false;
+// The lock time of the picker close notice sent or pending in this locked period, or false.
+let paymentCardPickerNotice = false;
+let paymentCardRevision = 0;
+const paymentCardSheets = new Map();
+const paymentCardWaiters = new Map();
+
+function withPaymentCardStore(step, { clearing = false } = {}) {
+  const operation = paymentCardStoreQueue.then(async () => {
+    if (!paymentCardPending) {
+      const read = readProfileStorage(chrome.storage?.session, [PAYMENT_CARD_PENDING_KEY, PAYMENT_CARD_LOCK_KEY]);
+      const stored = await (clearing ? read.catch(() => null) : read);
+      // When a clear cannot read storage, still attempt to remove the key.
+      paymentCardStored = !stored || Object.hasOwn(stored, PAYMENT_CARD_PENDING_KEY);
+      paymentCardPending = stored?.[PAYMENT_CARD_PENDING_KEY] ?? {};
+      const lockState = stored?.[PAYMENT_CARD_LOCK_KEY];
+      if (["locked", "unlocked", "clearing"].includes(lockState)) paymentCardLockState = lockState;
+      // Only a persisted "locked" proves the captures postdate the observed lock. An unknown
+      // or unreadable state fails closed.
+      if (paymentCardLockUnapplied && lockState !== "locked") {
+        retirePaymentCardSheets("locked");
+        paymentCardLockState = "clearing";
+      }
+      paymentCardLockUnapplied = false;
+    }
+    if (paymentCardLockState === "clearing") await finishPaymentCardLockCleanup();
+    return step(paymentCardPending);
+  });
+  paymentCardStoreQueue = operation.catch(() => {});
+  return operation;
+}
+
+async function persistPaymentCards(records) {
+  const deadlines = Object.values(records).map((record) => record.capturedAt + paymentCard.PENDING_TTL_MS);
+  if (deadlines.length || paymentCardStored) {
+    await new Promise((resolve, reject) => {
+      const written = () => {
+        if (chrome.runtime.lastError) reject(new Error("Could not write pending payment cards"));
+        else resolve();
+      };
+      if (deadlines.length) chrome.storage.session.set({ [PAYMENT_CARD_PENDING_KEY]: records }, written);
+      else chrome.storage.session.remove(PAYMENT_CARD_PENDING_KEY, written);
+    });
+    paymentCardStored = deadlines.length > 0;
+  }
+  try {
+    if (deadlines.length) {
+      await chrome.alarms?.create?.(PAYMENT_CARD_EXPIRY_ALARM, {
+        when: Math.max(Math.min(...deadlines), Date.now() + 1000),
+      });
+    } else {
+      await chrome.alarms?.clear?.(PAYMENT_CARD_EXPIRY_ALARM);
+    }
+  } catch (_) {
+    // Landing and startup still reject an expired record if the alarm cannot be armed.
+  }
+}
+
+function setPaymentCardPending(records) {
+  paymentCardPending = records;
+  for (const [tabId, id] of paymentCardWaiters) {
+    if (records[tabId]?.id !== id) paymentCardWaiters.delete(tabId);
+  }
+}
+
+// Invalidate the in-memory copy before writing a removal. A failing storage write
+// cannot make the same worker show a discarded capture. The next sweep retries it.
+function replacePaymentCards(records) {
+  setPaymentCardPending(records);
+  return persistPaymentCards(records);
+}
+
+async function removePendingPaymentCard(records, tabId) {
+  const remaining = { ...records };
+  delete remaining[tabId];
+  await replacePaymentCards(remaining);
+}
+
+async function readPaymentCardPreferences() {
+  const settingsKey = autofillSettings.AUTOFILL_SETTINGS_KEY;
+  const stored = await readProfileStorage(chrome.storage?.local, [settingsKey, PAYMENT_CARD_NEVER_KEY]);
+  const sites = stored[PAYMENT_CARD_NEVER_KEY];
+  return {
+    enabled: autofillSettings.normalizeAutofillSettings(stored[settingsKey]).showCards,
+    neverSites: Array.isArray(sites) ? sites.filter((site) => typeof site === "string" && site) : [],
+  };
+}
+
+function normalizedCapturedHolder(value) {
+  if (typeof value !== "string") return "";
+  // Keep word boundaries from whitespace controls such as tabs. Rust's is_clean_line
+  // rejects control and format characters and counts Unicode scalar values.
+  const holder = value.replace(/\p{White_Space}/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/ +/g, " ").trim();
+  return /\p{Cs}/u.test(holder) || [...holder].length > CARD_HOLDER_MAX ? "" : holder;
+}
+
+async function capturePaymentCard(message, sender) {
+  const source = autofillOfferSender(sender);
+  if (!source || message.url !== source.pageUrl || !paymentCard.pathKey(source.pageUrl)) return CARD_CAPTURE_REFUSED;
+  return withPaymentCardStore(async (records) => {
+    const { enabled, neverSites } = await readPaymentCardPreferences();
+    if (!enabled) return CARD_CAPTURE_REFUSED;
+    const { expiry } = message;
+    if (!paymentCard.isPlausibleCardNumber(message.number)
+      || typeof expiry !== "string"
+      || (expiry !== "" && (expiry.length !== 5 || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)))) {
+      return CARD_CAPTURE_REFUSED;
+    }
+    if (paymentCard.isNeverSite(neverSites, source.hostname)) return CARD_CAPTURE_REFUSED;
+    const { tabId, documentId, pageUrl: checkoutUrl, hostname: checkoutHost } = source;
+    const capturedAt = Date.now();
+    const record = {
+      id: crypto.randomUUID(), tabId, documentId, checkoutUrl, checkoutHost,
+      number: paymentCard.cardDigits(message.number), holder: normalizedCapturedHolder(message.holder), expiry, capturedAt,
+    };
+    const recent = Object.values(records).filter((previous) =>
+      previous.tabId !== tabId && capturedAt - previous.capturedAt < paymentCard.PENDING_TTL_MS);
+    recent.sort((a, b) => a.capturedAt - b.capturedAt);
+    const kept = [...recent.slice(1 - paymentCard.PENDING_TAB_LIMIT), record];
+    const updated = Object.fromEntries(kept.map((card) => [card.tabId, card]));
+    await persistPaymentCards(updated);
+    setPaymentCardPending(updated);
+    return { type: "ok" };
+  });
+}
+
+function retireCardSaveSheet(sheet, reason, dismiss = true, expired = false) {
+  if (!sheet || paymentCardSheets.get(sheet.tabId) !== sheet) return;
+  paymentCardSheets.delete(sheet.tabId);
+  sheet.retired = reason ?? true;
+  clearTimeout(sheet.timer);
+  sheet.cancelMount?.();
+  // A mounted sheet's lifetime ends its capture too, whichever retirement (timer, action,
+  // navigation, tab removal or a replacing request) sees the deadline first: the card is not
+  // offered again. A sheet that never mounted leaves the capture to its own 10-minute lifetime.
+  if (expired || (sheet.mounted && Date.now() >= sheet.deadlineMs)) {
+    void withPaymentCardStore((records) => {
+      if (records[sheet.tabId]?.id === sheet.pendingId) return removePendingPaymentCard(records, sheet.tabId);
+    }).catch(() => {});
+  }
+  // The number leaves with the sheet. A claimed action already holds what it sends.
+  sheet.number = undefined;
+  sheet.holder = undefined;
+  // A claimed sheet closes on its action's reply.
+  if (dismiss && !sheet.claimed) void sendSaveCardMessage(sheet, {
+    type: "cardSaveDismiss", cardId: sheet.cardId, ...(reason && { reason }),
+  });
+}
+
+// A sheet stays bound to its document while the page rewrites only the query or fragment,
+// as a thank-you page often does right after it loads.
+function sameCardSaveRoute(sheet, source) {
+  return sheet.tabId === source.tabId && sheet.documentId === source.documentId && sheet.origin === source.origin
+    && paymentCard.pathKey(sheet.pageUrl) === paymentCard.pathKey(source.pageUrl);
+}
+
+// A request from another document or path replaces a sheet that the navigation event has
+// not retired yet.
+function currentCardSaveSheet(source) {
+  const sheet = paymentCardSheets.get(source.tabId);
+  if (!sheet || sameCardSaveRoute(sheet, source)) return sheet;
+  retireCardSaveSheet(sheet);
+  return undefined;
+}
+
+function retirePaymentCardSheets(reason) {
+  for (const sheet of paymentCardSheets.values()) retireCardSaveSheet(sheet, reason);
+  paymentCardWaiters.clear();
+}
+
+function clearPaymentCards(reason) {
+  paymentCardRevision++;
+  retirePaymentCardSheets(reason);
+  if (!chrome.storage?.session) return;
+  return withPaymentCardStore(() => replacePaymentCards({}), { clearing: true });
+}
+
+function persistPaymentCardLockState(state) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.session.set({ [PAYMENT_CARD_LOCK_KEY]: state }, () => {
+      if (chrome.runtime.lastError) reject(new Error("Could not write the payment card lock state"));
+      else resolve();
+    });
+  });
+}
+
+async function finishPaymentCardLockCleanup() {
+  // Journal the invalidation before removing the capture. A restarted worker must finish
+  // this transition before it can read or accept a capture, even if the vault has unlocked.
+  await persistPaymentCardLockState("clearing");
+  await replacePaymentCards({});
+  await persistPaymentCardLockState("locked");
+  paymentCardLockState = "locked";
+}
+
+async function notifyPaymentCardPickersLocked(lockedAt) {
+  // An open picker can outlive this worker. Broadcast only a close signal to top frames,
+  // including when the first reply after startup reports a locked vault. The lock time lets
+  // a notice delayed past an unlock close only the rows asked for before that lock.
+  let tabs;
+  try {
+    tabs = await chrome.tabs?.query?.({});
+  } catch (_) {
+    // Keep the notice pending: the next locked reply, such as the status refresh, retries it.
+    if (paymentCardPickerNotice === lockedAt) paymentCardPickerNotice = false;
+    return;
+  }
+  await Promise.allSettled((tabs ?? []).filter(({ id }) => Number.isInteger(id)).map(async ({ id }) =>
+    chrome.tabs.sendMessage(id, { type: "cardPickerLocked", lockedAt }, { frameId: 0 })));
+}
+
+function notePaymentCardLockState(state) {
+  if (state !== "locked" && state !== "unlocked") return;
+  // Any lock rejects an earlier lookup's, list's or fill's reply at once, even while the
+  // transition below waits for the store.
+  if (state === "locked") {
+    paymentCardRevision++;
+    if (paymentCardPending === undefined) paymentCardLockUnapplied = true;
+    if (!paymentCardPickerNotice) {
+      const lockedAt = Date.now();
+      paymentCardPickerNotice = lockedAt;
+      void notifyPaymentCardPickersLocked(lockedAt).catch(() => {});
+    }
+  } else {
+    paymentCardPickerNotice = false;
+  }
+  if (!chrome.storage?.session) {
+    const previous = paymentCardLockState;
+    paymentCardLockState = state;
+    if (state === "locked" && previous === "unlocked") retirePaymentCardSheets("locked");
+    return;
+  }
+  // The transition runs in the capture store's order. A failed clear leaves it in
+  // "clearing", so the next store operation retries before using any captures.
+  return withPaymentCardStore(async () => {
+    const previous = paymentCardLockState;
+    if (state === "locked" && previous === "unlocked") {
+      retirePaymentCardSheets("locked");
+      paymentCardLockState = "clearing";
+      await finishPaymentCardLockCleanup();
+    } else if (previous !== state) {
+      paymentCardLockState = state;
+      await persistPaymentCardLockState(state);
+    }
+  });
+}
+
+function sweepPaymentCards() {
+  return withPaymentCardStore((records) => {
+    const now = Date.now();
+    const active = Object.entries(records).filter(([, card]) => now - card.capturedAt < paymentCard.PENDING_TTL_MS);
+    return replacePaymentCards(Object.fromEntries(active));
+  });
+}
+
+async function paymentCardPriority(source) {
+  const { [PENDING_KEY]: pending } = await readProfileStorage(chrome.storage.session, [PENDING_KEY]);
+  const socialCard = socialSaveCards.get(source.tabId);
+  return pending?.sheet?.tabId === source.tabId || socialSaveCardPriority(source)
+    || (socialCard && liveSocialSaveCard(socialCard));
+}
+
+function waitForCardSave(record) {
+  paymentCardWaiters.set(record.tabId, record.id);
+  return CARD_SAVE_WAITING;
+}
+
+function retryCardSaves(tabId) {
+  for (const [waitingTabId, id] of paymentCardWaiters) {
+    if (tabId !== undefined && tabId !== waitingTabId) continue;
+    void withPaymentCardStore(async (records) => {
+      const pending = records[waitingTabId];
+      if (paymentCardWaiters.get(waitingTabId) !== id || pending?.id !== id) return;
+      if (await paymentCardPriority(pending)) return;
+      const frame = await chrome.webNavigation?.getFrame?.({ tabId: waitingTabId, frameId: 0 });
+      if (paymentCardWaiters.get(waitingTabId) !== id) return;
+      paymentCardWaiters.delete(waitingTabId);
+      if (!frame?.documentId || (frame.documentLifecycle && frame.documentLifecycle !== "active")
+        || paymentCard.landingVerdict(pending, frame.url, Date.now()) !== "candidate") return;
+      void sendSaveCardMessage({ tabId: waitingTabId, documentId: frame.documentId }, {
+        type: "cardSaveRetry", pageUrl: frame.url, origin: new URL(frame.url).origin,
+      });
+    }).catch(() => {});
+  }
+}
+
+async function requestCardSave(message, sender) {
+  const source = autofillOfferSender(sender);
+  if (!source || message.url !== source.pageUrl) return CARD_SAVE_UNAVAILABLE;
+  const { tabId } = source;
+  const revision = paymentCardRevision;
+  const stillCurrent = () => revision === paymentCardRevision;
+  const pending = await withPaymentCardStore(async (records) => {
+    const record = records[tabId];
+    if (!record) return CARD_SAVE_UNAVAILABLE;
+    const { enabled, neverSites } = await readPaymentCardPreferences();
+    if (!enabled || !stillCurrent()) return CARD_SAVE_UNAVAILABLE;
+    const verdict = paymentCard.landingVerdict(record, source.pageUrl, Date.now());
+    if (verdict === "drop" || (verdict === "candidate" && paymentCard.isNeverSite(neverSites, source.hostname))) {
+      await removePendingPaymentCard(records, tabId);
+      return CARD_SAVE_UNAVAILABLE;
+    }
+    if (verdict === "wait") return CARD_SAVE_UNAVAILABLE;
+    const blocked = await paymentCardPriority(source);
+    if (!stillCurrent()) return CARD_SAVE_UNAVAILABLE;
+    if (blocked) return waitForCardSave(record);
+    paymentCardWaiters.delete(tabId);
+    return currentCardSaveSheet(source) ? CARD_SAVE_UNAVAILABLE : record;
+  });
+  if (!pending.id) return pending;
+
+  const response = await sendNativeMessageWithPairing({
+    type: "cardExists", number: pending.number, checkoutUrl: pending.checkoutUrl, url: source.pageUrl,
+  }, () => withPaymentCardStore((records) => {
+    if (!stillCurrent() || records[tabId]?.id !== pending.id
+      || paymentCard.landingVerdict(pending, source.pageUrl, Date.now()) !== "candidate") return CARD_SAVE_UNAVAILABLE;
+  }));
+  if (response?.type !== "cardStatus" || response.sameSite !== true) return CARD_SAVE_UNAVAILABLE;
+
+  const sheet = await withPaymentCardStore(async (records) => {
+    if (records[tabId]?.id !== pending.id) return CARD_SAVE_UNAVAILABLE;
+    const { enabled, neverSites } = await readPaymentCardPreferences();
+    if (!stillCurrent()) return CARD_SAVE_UNAVAILABLE;
+    if (response.exists === true || paymentCard.isNeverSite(neverSites, source.hostname)
+      || (typeof response.site === "string" && paymentCard.isNeverSite(neverSites, response.site))
+      || paymentCard.landingVerdict(pending, source.pageUrl, Date.now()) === "drop") {
+      await removePendingPaymentCard(records, tabId);
+      return CARD_SAVE_UNAVAILABLE;
+    }
+    if (!enabled || response.exists !== false || typeof response.site !== "string" || !response.site
+      || typeof response.vaultBinding !== "string" || !response.vaultBinding
+      || !(await liveTopDocument(source))) return CARD_SAVE_UNAVAILABLE;
+    const blocked = await paymentCardPriority(source);
+    if (!stillCurrent() || paymentCard.landingVerdict(pending, source.pageUrl, Date.now()) !== "candidate") {
+      return CARD_SAVE_UNAVAILABLE;
+    }
+    if (blocked) return waitForCardSave(pending);
+    if (currentCardSaveSheet(source)) return CARD_SAVE_UNAVAILABLE;
+    const next = {
+      ...source, cardId: crypto.randomUUID(), pendingId: pending.id, seen: false, receipted: false, site: response.site,
+      number: pending.number, holder: normalizedCapturedHolder(pending.holder), expiry: pending.expiry,
+      brand: response.brand ?? null, last4: paymentCard.lastFour(pending.number),
+      vaultBinding: response.vaultBinding, deadlineMs: Date.now() + paymentCard.SHEET_LIFETIME_MS,
+      captureDeadlineMs: pending.capturedAt + paymentCard.PENDING_TTL_MS,
+      timer: null, claimed: false,
+    };
+    paymentCardSheets.set(tabId, next);
+    return next;
+  });
+  return sheet.cardId ? mountPaymentCardSaveSheet(sheet, pending.id) : sheet;
+}
+
+async function mountPaymentCardSaveSheet(sheet, pendingId) {
+  if (paymentCardSheets.get(sheet.tabId) !== sheet) return CARD_SAVE_UNAVAILABLE;
+  const { tabId, cardId, pageUrl, origin, brand, last4, expiry, deadlineMs, captureDeadlineMs } = sheet;
+  if (Date.now() >= captureDeadlineMs) {
+    retireCardSaveSheet(sheet, undefined, false);
+    return CARD_SAVE_UNAVAILABLE;
+  }
+  const ackBy = Date.now() + PASSKEY_SHEET_ACK_MS;
+  let ackTimer;
+  let mounted = false;
+  const cancellation = new Promise((resolve) => {
+    sheet.cancelMount = resolve;
+    ackTimer = setTimeout(resolve, PASSKEY_SHEET_ACK_MS);
+  });
+  try {
+    const ack = await Promise.race([cancellation, sendSaveCardMessage(sheet, {
+      type: "cardSaveShow", cardId, pageUrl, origin, brand, last4, expiry, deadlineMs, captureDeadlineMs,
+    })]);
+    if (Date.now() > ackBy || ack?.type !== "cardSaveMounted" || ack.cardId !== cardId
+      || paymentCardSheets.get(tabId) !== sheet) return CARD_SAVE_UNAVAILABLE;
+    // The capture stays pending until the page reports the card visible (noteCardSaveVisible).
+    mounted = await withPaymentCardStore((records) =>
+      records[tabId]?.id === pendingId && paymentCardSheets.get(tabId) === sheet);
+    if (!mounted) return CARD_SAVE_UNAVAILABLE;
+    sheet.mounted = true;
+    sheet.timer = setTimeout(() => expireCardSaveSheet(sheet), Math.max(0, deadlineMs - Date.now()));
+    return { type: "cardSaveMounted" };
+  } finally {
+    clearTimeout(ackTimer);
+    delete sheet.cancelMount;
+    if (!mounted) retireCardSaveSheet(sheet);
+  }
+}
+
+function boundCardSaveSheet(message, sender) {
+  const source = autofillOfferSender(sender);
+  const sheet = source && paymentCardSheets.get(source.tabId);
+  if (!sheet || typeof message.cardId !== "string" || message.cardId !== sheet.cardId
+    || source.windowId !== sheet.windowId || !sameCardSaveRoute(sheet, source)) return null;
+  if (Date.now() >= sheet.deadlineMs) {
+    expireCardSaveSheet(sheet);
+    return null;
+  }
+  return sheet;
+}
+
+// The timer may fire a moment before the wall clock reaches the deadline: it expires explicitly.
+function expireCardSaveSheet(sheet) {
+  retireCardSaveSheet(sheet, undefined, true, true);
+}
+
+// The first sight of the card is its one show: an accepted receipt consumes the pending capture
+// whatever happens to the sheet afterwards, so a higher-priority sheet or a concurrent action
+// cannot make it show again. The number stays only with the sheet until an action or the sheet's
+// lifetime ends. Save and Never wait for the receipt to finish (sheet.receipted).
+async function noteCardSaveVisible(message, sender) {
+  const sheet = boundCardSaveSheet(message, sender);
+  if (!sheet || (sheet.claimed && !sheet.receipt)) return CARD_SAVE_UNAVAILABLE;
+  sheet.receipt ??= consumeSeenCard(sheet);
+  return sheet.receipt;
+}
+
+async function consumeSeenCard(sheet) {
+  sheet.seen = true;
+  const current = () => paymentCardSheets.get(sheet.tabId) === sheet && !sheet.claimed;
+  try {
+    return await withPaymentCardStore(async (records) => {
+      const record = records[sheet.tabId];
+      if (record?.id !== sheet.pendingId) {
+        retireCardSaveSheet(sheet);
+        return CARD_SAVE_UNAVAILABLE;
+      }
+      await removePendingPaymentCard(records, sheet.tabId);
+      if (!current()) return CARD_SAVE_UNAVAILABLE;
+      if (await paymentCardPriority(sheet)) {
+        retireCardSaveSheet(sheet);
+        return CARD_SAVE_UNAVAILABLE;
+      }
+      if (!current()) return CARD_SAVE_UNAVAILABLE;
+      sheet.receipted = true;
+      return { type: "ok" };
+    });
+  } catch (_) {
+    retireCardSaveSheet(sheet);
+    return CARD_SAVE_UNAVAILABLE;
+  }
+}
+
+// Before its first sight a card pushed aside by a higher-priority sheet stays pending and always
+// waits for a retry: retryCardSaves defers while the priority holds, and asks the page right away
+// when the winning sheet has already closed. A card that never became visible stays pending and
+// waits only behind a priority, so it does not remount in a loop. Not now, close and Escape drop it.
+function settleUnseenCard(sheet, action) {
+  return withPaymentCardStore(async (records) => {
+    const record = records[sheet.tabId];
+    if (record?.id !== sheet.pendingId) return;
+    if (action === "preempted") {
+      waitForCardSave(record);
+      retryCardSaves(sheet.tabId);
+    } else if (action === "unavailable") {
+      if (await paymentCardPriority(sheet)) waitForCardSave(record);
+    } else {
+      await removePendingPaymentCard(records, sheet.tabId);
+    }
+  });
+}
+
+function withPaymentCardNeverList(step) {
+  const operation = paymentCardNeverQueue.then(step);
+  paymentCardNeverQueue = operation.catch(() => {});
+  return operation;
+}
+
+function addPaymentCardNeverSite(site) {
+  return withPaymentCardNeverList(async () => {
+    const { neverSites } = await readPaymentCardPreferences();
+    await writeLocalProfile({ [PAYMENT_CARD_NEVER_KEY]: paymentCard.addNeverSite(neverSites, site) });
+  });
+}
+
+async function saveCardFromSheet(sheet) {
+  const { number, holder, expiry, pageUrl: url, vaultBinding } = sheet;
+  const response = await sendNativeMessageWithPairing({
+    type: "saveCard", number, ...(holder && { holder }), ...(expiry && { expiry }), url, vaultBinding,
+  }, (secret) => {
+    if (sheet.retired === "locked") return { type: "locked" };
+    if (!secret || sheet.retired) return CARD_SAVE_UNAVAILABLE;
+  });
+  if (response?.type === "cardSaved") return { type: "ok", outcome: "saved" };
+  if (response?.type === "cardAlreadySaved") return { type: "ok", outcome: "alreadySaved" };
+  if (response?.type === "locked" || response?.type === "cardSaveStale") return { type: "locked" };
+  return CARD_SAVE_UNAVAILABLE;
+}
+
+async function actOnCardSave(message, sender) {
+  const sheet = boundCardSaveSheet(message, sender);
+  const { action } = message;
+  if (!sheet || sheet.claimed || !CARD_SAVE_ACTIONS.includes(action)
+    || ((action === "save" || action === "never") && !sheet.receipted)) return CARD_SAVE_UNAVAILABLE;
+  sheet.claimed = action;
+  try {
+    if (!sheet.seen) {
+      // Retire first, so a retry the settlement starts never meets this sheet.
+      retireCardSaveSheet(sheet, undefined, false);
+      await settleUnseenCard(sheet, action);
+      return { type: "ok" };
+    }
+    if (action === "save") return await saveCardFromSheet(sheet);
+    if (action === "never") await addPaymentCardNeverSite(sheet.site);
+    return { type: "ok" };
+  } catch (_) {
+    return CARD_SAVE_UNAVAILABLE;
+  } finally {
+    retireCardSaveSheet(sheet, undefined, false);
+  }
+}
+
+function resetPaymentCardStateForTests() {
+  for (const sheet of paymentCardSheets.values()) retireCardSaveSheet(sheet, undefined, false);
+  paymentCardWaiters.clear();
+  paymentCardPending = undefined;
+  paymentCardStored = false;
+  paymentCardLockState = null;
+  paymentCardLockUnapplied = false;
+  paymentCardPickerNotice = false;
+  paymentCardRevision++;
+  paymentCardStoreQueue = Promise.resolve();
+  paymentCardNeverQueue = Promise.resolve();
+}
+
 function wirePageOfferCleanup() {
   function retireTab(tabId) {
     dropSocialSaveWaiter(socialSaveWaiters.get(tabId));
     retireSocialSaveCard(socialSaveCards.get(tabId));
     revokeAutofillOfferInTab(tabId);
   }
-  function retire({ tabId, frameId }) {
-    if (frameId === 0) retireTab(tabId);
+  function retire({ tabId, frameId, url, documentId }) {
+    if (frameId !== 0) return;
+    retireTab(tabId);
+    const sheet = paymentCardSheets.get(tabId);
+    if (sheet && (sheet.documentId !== documentId || paymentCard.pathKey(url) !== paymentCard.pathKey(sheet.pageUrl))) {
+      retireCardSaveSheet(sheet);
+    }
+  }
+  function removeTab(tabId) {
+    paymentCardWaiters.delete(tabId);
+    retireTab(tabId);
+    retireCardSaveSheet(paymentCardSheets.get(tabId));
+    if (chrome.storage?.session) void withPaymentCardStore((records) => {
+      if (records[tabId]) return removePendingPaymentCard(records, tabId);
+    }).catch(() => {});
   }
   chrome.webNavigation?.onCommitted?.addListener(retire);
   chrome.webNavigation?.onHistoryStateUpdated?.addListener(retire);
   chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(retire);
-  chrome.tabs?.onRemoved?.addListener(retireTab);
-  chrome.tabs?.onReplaced?.addListener((_added, removed) => retireTab(removed));
+  chrome.tabs?.onRemoved?.addListener(removeTab);
+  chrome.tabs?.onReplaced?.addListener((_added, removed) => removeTab(removed));
   chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== "local") return;
     const pairing = changes[PAIRING_STORAGE_KEY];
-    if (area === "local" && pairing && pairing.oldValue !== pairing.newValue) revokeSocialSaveCards();
+    const pairingChanged = pairing && pairing.oldValue !== pairing.newValue;
+    if (pairingChanged) revokeSocialSaveCards();
+    if (pairingChanged || changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.showCards === false) {
+      void clearPaymentCards()?.catch(() => {});
+    }
   });
 }
 
 function handleRuntimeMessage(message, sender, sendResponse) {
+  if (["cardCapture", "cardSaveRequest", "cardSaveVisible", "cardSaveAction"].includes(message?.type)) {
+    const capture = message.type === "cardCapture";
+    const operation = capture ? capturePaymentCard(message, sender)
+      : message.type === "cardSaveRequest" ? requestCardSave(message, sender)
+        : message.type === "cardSaveVisible" ? noteCardSaveVisible(message, sender)
+          : actOnCardSave(message, sender);
+    operation.then(sendResponse, () => sendResponse(capture ? CARD_CAPTURE_REFUSED : CARD_SAVE_UNAVAILABLE));
+    return true;
+  }
   if (message?.type === "socialSaveCardRequest" || message?.type === "socialSaveCardVisible"
     || message?.type === "socialSaveCardAction") {
     const operation = message.type === "socialSaveCardRequest" ? requestSocialSaveCard(message, sender)
@@ -3365,6 +4033,15 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     }
     const operation = message.type === "getIdentitySuggestions" ? identitySuggestions() : identityFill(message, sender);
     operation.then(sendResponse).catch(() => sendResponse(addressError("address_unavailable")));
+    return true;
+  }
+  if (message && (message.type === "getCardSuggestions" || message.type === "fillCard")) {
+    if (!isIdentitySender(message, sender)) {
+      sendResponse(cardError("card_unauthorized"));
+      return true;
+    }
+    const operation = message.type === "getCardSuggestions" ? cardSuggestions(sender) : cardFill(message, sender);
+    operation.then(sendResponse).catch(() => sendResponse(cardError("card_unavailable")));
     return true;
   }
   if (message && message.type === 'addressFormReport') {
@@ -3714,6 +4391,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 wirePageOfferCleanup();
+if (chrome.storage?.session) void sweepPaymentCards().catch(() => {});
 if (chrome.storage?.local) void withAutofillOfferProfile(loadAutofillOfferPreference).catch(() => {});
 
 // MV3 requires proxy listeners to be registered synchronously in the first turn of the
@@ -3890,6 +4568,10 @@ if (typeof module !== "undefined") {
     noteFilledCredential,
     flushSocialSignInQueue,
     resetSocialSignInStateForTests,
+    resetPaymentCardStateForTests,
+    sweepPaymentCards,
+    PAYMENT_CARD_PENDING_KEY,
+    PAYMENT_CARD_NEVER_KEY,
     SOCIAL_SIGN_IN_PENDING_KEY,
     SOCIAL_SIGN_IN_ENABLED_KEY,
     hostnameMatches: urlMatch.hostnameMatches,

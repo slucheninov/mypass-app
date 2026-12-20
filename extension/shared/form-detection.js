@@ -185,7 +185,7 @@ function scoreOtpLikeness(input, { includeUnwritable = false } = {}) {
   return score;
 }
 
-function findOtpField(root) {
+function findOtpField(root, cardNodes) {
   const scope = root || document;
   const candidates = Array.from(scope.querySelectorAll('input, textarea'));
   let best = null;
@@ -194,6 +194,8 @@ function findOtpField(root) {
     if (candidate.offsetParent === null) continue;
     const score = scoreOtpLikeness(candidate);
     if (score > bestScore) {
+      cardNodes ??= checkoutCardNodes(scope);
+      if (cardNodes.has(candidate)) continue;
       bestScore = score;
       best = candidate;
     }
@@ -251,15 +253,69 @@ function isNewPasswordCandidate(input, allPasswordInputs) {
   return false;
 }
 
+// card-form.js loads after this file and builds on it. Look it up when classifying a page.
+function cardFormModule() {
+  if (typeof require === 'function') return require('./card-form.js');
+  return typeof mypassCardForm !== 'undefined' ? mypassCardForm : null;
+}
+
+// A page's named form controls shadow the form's own members: with <input name="elements"> in a
+// form, form.elements is that input, and "contains" or "action" go the same way. Members a check
+// depends on are read from the prototype chain, never from the instance. The prototypes are this
+// content script's own (an isolated world), so page script cannot replace them either.
+function prototypeMember(object, name) {
+  for (let proto = object ? Object.getPrototypeOf(object) : null; proto; proto = Object.getPrototypeOf(proto)) {
+    const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+    if (descriptor) return descriptor;
+  }
+  return null;
+}
+
+// The browser's list of a form's controls (inside it and associated through form="..."), as an array.
+function formControlList(form) {
+  const descriptor = prototypeMember(form, 'elements');
+  const list = descriptor && (descriptor.get ? descriptor.get.call(form) : descriptor.value);
+  return list && typeof list.length === 'number' ? Array.from(list) : [];
+}
+
+// node.contains(other) for a node that may be a form whose "contains" a control shadows.
+function nodeContains(node, other) {
+  const descriptor = prototypeMember(node, 'contains');
+  return !!(descriptor && typeof descriptor.value === 'function' && descriptor.value.call(node, other));
+}
+
+function checkoutCardNodes(root) {
+  const cardForm = cardFormModule();
+  const doc = (root && root.ownerDocument) || root || document;
+  return cardForm ? cardForm.inspect(doc).cardNodes : new Set();
+}
+
+// Fresh role lookup for writes. For a native form, its associated controls provide the same
+// checkout context without scanning the rest of the document.
+function isLiveCardField(node, doc) {
+  const cardForm = cardFormModule();
+  if (!cardForm || !node) return false;
+  if (node.form) {
+    const controls = formControlList(node.form);
+    if (!controls.includes(node)) controls.push(node);
+    return cardForm.formCardFieldNodes(controls).has(node);
+  }
+  return cardForm.inspect(node.getRootNode?.() || doc || node.ownerDocument).cardNodes.has(node);
+}
+
 // Returns every field the inline icon may attach to. Deliberately looser than the old
 // findLoginForm: a password field no longer has to sit inside a <form>, and a username
 // field is emitted even when no password field exists, so identifier-first login screens
-// (username on step 1, password on step 2) are covered.
-function findFillableFields(root) {
+// (username on step 1, password on step 2) are covered. `options.cardNodes` is the checkout card
+// set of this sweep (checkoutCardNodes), when the caller already has it.
+function findFillableFields(root, options) {
   const scope = root || document;
   const fields = [];
 
-  const passwords = Array.from(scope.querySelectorAll('input[type="password"]')).filter(isFieldVisible);
+  const cardNodes = options?.cardNodes || checkoutCardNodes(scope);
+  // A password-masked CVC is a card field, not a password.
+  const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
+    .filter(isFieldVisible).filter((input) => !cardNodes.has(input));
   for (const password of passwords) {
     fields.push({ input: password, kind: 'password', isNewPassword: isNewPasswordCandidate(password, passwords) });
   }
@@ -269,7 +325,7 @@ function findFillableFields(root) {
     formScope.querySelectorAll(
       'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
     )
-  ).filter(isFieldVisible).filter((input) => !isAddressContactField(input, formScope));
+  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isAddressContactField(input, formScope));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
   // password field IS present, its presence is itself strong evidence that the nearby text
@@ -284,7 +340,7 @@ function findFillableFields(root) {
   // An OTP input is type=text or type=tel, so it also satisfies the username selector
   // above and can win findBestUsernameInput on a 2FA-only page. Classify it as otp and
   // drop the duplicate rather than letting one element carry two icons.
-  const otp = findOtpField(scope);
+  const otp = findOtpField(scope, cardNodes);
   if (otp) {
     const duplicate = fields.findIndex((field) => field.input === otp);
     if (duplicate >= 0) fields.splice(duplicate, 1);
@@ -340,8 +396,15 @@ function findAutofillOfferFields(doc) {
 
   const associated = controls.filter((node) => node.form === form);
   if (associated.some((node) => hasOfferAutocomplete(node, 'new-password'))) return null;
-  const fields = associated.filter((node) => node !== passwordInput
-    && !offerAutocompleteTokens(node).some((token) => token.startsWith('cc-')));
+  // The form's checkout card fields never take a login value, OTP or username alike. They are
+  // grouped from the browser's own list of the form's controls (form.elements, read so that a
+  // control named "elements" cannot hide it), so a split expiry with a <select> half, or a control
+  // associated through form="...", pairs as it does on the page; the offer sweep still runs no
+  // further document query.
+  const cardForm = cardFormModule();
+  const cardNodes = cardForm ? cardForm.formCardFieldNodes(formControlList(form)) : new Set();
+  if (cardNodes.has(passwordInput)) return null;
+  const fields = associated.filter((node) => node !== passwordInput && !cardNodes.has(node));
   const ambiguousCodes = new Set();
   const otps = fields.filter((node) => {
     if (hasOfferAutocomplete(node, 'one-time-code')) return true;
@@ -633,13 +696,14 @@ const REGISTRATION_ACTION_TEXT = WORD([
   'зарегистрироваться', 'регистрация', 'создать (?:аккаунт|учетную запись|учётную запись)',
 ].join('|'));
 
-// The texts that describe a control: name, id, aria-label, placeholder, its labels (labelTexts).
-function controlHints(control) {
-  const labels = labelTexts(control);
-  return [
-    control.getAttribute('name'), control.getAttribute('id'), control.getAttribute('aria-label'),
-    control.getAttribute('placeholder'), ...labels,
-  ].map(normalizedHint).filter(Boolean);
+function controlLabelHints(control) {
+  return [control.getAttribute('aria-label'), control.getAttribute('placeholder'), ...labelTexts(control)]
+    .map(normalizedHint).filter(Boolean);
+}
+
+// Include identifiers for callers that also use name and id as hints.
+function controlHints(control, labels = controlLabelHints(control)) {
+  return [normalizedHint(control.getAttribute('name')), normalizedHint(control.getAttribute('id')), ...labels].filter(Boolean);
 }
 
 function isSensitiveFieldHint(control) {
@@ -741,6 +805,15 @@ function identityFieldHint(control) {
   return null;
 }
 
+const BIRTHDAY_KINDS = new Set(['birthday', 'bdayDay', 'bdayMonth', 'bdayYear']);
+
+// A control that names a birthday or a part of one, itself or through its fieldset legend or
+// group label. Checkout detection never reads its bare Month or Year as a card expiry.
+function isBirthdayField(control) {
+  return BIRTHDAY_KINDS.has(identityFieldHint(control))
+    || groupHints(control).some((hint) => BIRTHDAY_CONTEXT.test(hint));
+}
+
 function isRegistrationActionText(text) {
   return REGISTRATION_ACTION_TEXT.test(normalizedHint(text));
 }
@@ -760,9 +833,12 @@ var mypassFormDetection = {
   findAutofillOfferFields,
   addressFieldHint,
   labelTexts,
+  controlHints,
   identityFieldHint,
+  isBirthdayField,
   isSensitiveFieldHint,
   isSensitivePasswordHint,
+  checkoutCardNodes, formControlList, nodeContains, isLiveCardField, controlLabelHints,
   isCurrentPasswordHint,
   isConfirmPasswordHint,
   isControlShown,

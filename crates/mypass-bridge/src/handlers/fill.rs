@@ -46,7 +46,7 @@ fn live_totp(entry: &Entry, now: u64) -> Option<Zeroizing<String>> {
 
 /// Moves a secret out of its zeroizing wrapper without copying it: the wrapper keeps an empty
 /// string, the caller owns the buffer.
-fn take(mut s: Zeroizing<String>) -> String {
+pub(super) fn take(mut s: Zeroizing<String>) -> String {
     std::mem::take(&mut *s)
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
 }
 
 /// `true` for an HTTPS URL with a host and no userinfo.
-fn is_https_website_url(url: &str) -> bool {
+pub(super) fn is_https_website_url(url: &str) -> bool {
     url::Url::parse(url.trim()).is_ok_and(|u| {
         u.scheme() == "https"
             && u.host_str().is_some_and(|h| !h.is_empty())
