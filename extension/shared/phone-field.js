@@ -144,12 +144,24 @@ var mypassPhoneField = (() => {
     const local = digitsOf(text);
     const trunk = { 1: '1', 7: '8' }[general];
     const national = trunk && local.length === 11 && local[0] === trunk ? afterDigits(text, 1).trim() : text;
-    if (general !== code) {
-      const area = code.slice(1);
-      const hasArea = digitsOf(national).length === 10 && digitsOf(national).startsWith(area);
-      const subscriber = hasArea ? withoutTrunk(afterDigits(national, 3), code) : national;
-      return { code, country: entryCountry, digits: code + digitsOf(subscriber),
-        national: (shown) => shown === code ? subscriber : hasArea ? national : area + ' ' + subscriber };
+    if (general === '1') {
+      const nationalDigits = digitsOf(national);
+      if (nationalDigits.length === 10) {
+        const areaCode = '1' + nationalDigits.slice(0, 3);
+        const areaCountries = COUNTRIES[areaCode];
+        if (areaCountries) {
+          const country = areaCountries.includes(entryCountry) ? entryCountry : areaCountries[0];
+          return { code: areaCode, country, digits: '1' + nationalDigits,
+            national: (shown) => shown === '1' ? national : withoutTrunk(afterDigits(national, 3), areaCode) };
+        }
+        return { code: '1', country: code === '1' ? entryCountry : '', digits: '1' + nationalDigits, national: () => national };
+      }
+      if (general !== code) {
+        const prefixes = Object.keys(COUNTRIES).filter((prefix) => COUNTRIES[prefix].includes(entryCountry));
+        if (nationalDigits.length !== 7 || prefixes.length !== 1) return null;
+        return { code, country: entryCountry, digits: code + nationalDigits,
+          national: (shown) => shown === code ? national : code.slice(1) + ' ' + national };
+      }
     }
     const normalized = withoutTrunk(national, code);
     return { code, country: entryCountry, digits: code + digitsOf(normalized), national: () => normalized };

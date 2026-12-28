@@ -166,6 +166,15 @@ test('a NANP territory can use the general +1 option or a more specific option',
   assert.deepEqual(phoneFill(phoneForm(dialMenu(options)), { ...phone, phone: '242 555 0100' }), ['+1', '242 555 0100']);
 });
 
+test('a national-length NANP number keeps its actual area code over the territory default', () => {
+  const menu = dialMenu([['', 'Code'], ['+1', '+1'], ['809', 'Dominican Republic (+1 809)'], ['849', 'Dominican Republic (+1 849)']]);
+  const address = { countryCode: 'DO', countryName: 'Dominican Republic' };
+  const fill = (phone) => phoneFill(phoneForm(menu), { ...address, phone });
+  assert.deepEqual(fill('829 555 0100'), ['+1', '829 555 0100']);
+  assert.deepEqual(fill('1 849 555 0100'), ['849', '555 0100']);
+  assert.deepEqual(fill('555 0100'), ['', '555 0100']);
+});
+
 test('country changes populate the dial options before the number is filled', () => {
   const doc = parseHtml(`<form>${block('')}${dialMenu([['', 'Code']])}
     ${field('phone', 'Phone', 'tel-national', 'type="tel"')}${field('country', 'Country', 'country')}</form>`);
