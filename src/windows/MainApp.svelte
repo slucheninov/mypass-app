@@ -17,6 +17,7 @@
   import EntryList from "../screens/EntryList.svelte";
   import History from "../screens/History.svelte";
   import ImportDialog from "../screens/ImportDialog.svelte";
+  import SecurityPane from "../screens/SecurityPane.svelte";
   import Shell from "../screens/Shell.svelte";
   import Unlock from "../screens/Unlock.svelte";
 
@@ -75,6 +76,10 @@
           <Shell onimportcsv={() => (importing = true)}>
             {#snippet list()}<EntryList />{/snippet}
             {#snippet detail()}
+              {#if navigation.inSecurity}
+                <!-- Kept behind an open entry or editor; a lock drops the pair and every revealed value. -->
+                {#key session.lockEpoch}<SecurityPane />{/key}
+              {/if}
               {#if navigation.presentation !== "browse" && navigation.editModel}
                 <!-- One editor per model; selecting another row or scope leaves it open. -->
                 {#key navigation.editModel}<EntryEditor bind:model={navigation.editModel} />{/key}
@@ -84,7 +89,7 @@
                   historyVault = session.status.vaultPath;
                   historyId = id;
                 }} />{/key}
-              {:else}
+              {:else if !navigation.inSecurity}
                 <DetailEmpty />
               {/if}
             {/snippet}

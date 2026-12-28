@@ -1,299 +1,475 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  // Two logins that look like the same account, side by side: the one to keep on the left, the one
+  // that goes to Deleted on the right, every field that differs marked. One pair at a time. The
+  // backend names what differs in the values a detail withholds; a value itself is shown only after
+  // a click.
+  import { tick, untrack } from "svelte";
   import { api } from "../lib/api";
-  import { events, type DuplicateGroupDto, type DuplicateMemberDto, type EntryMergeRequest } from "../lib/bindings";
+  import type { DuplicateDifferencesDto, DuplicateMemberDto, EntryDetailDto_Serialize, FieldRef } from "../lib/bindings";
   import { formatDate } from "../lib/i18n/format";
   import { t } from "../lib/i18n/index.svelte";
   import { lockGuard } from "../lib/lock-guard";
+  import { signInMethodName } from "../lib/sign-in";
   import { navigation } from "../lib/stores/navigation.svelte";
-  import { session } from "../lib/stores/session.svelte";
+  import Avatar from "../lib/ui/Avatar.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import EmptyState from "../lib/ui/EmptyState.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
+  import IconButton from "../lib/ui/IconButton.svelte";
   import Modal from "../lib/ui/Modal.svelte";
+  import PaneHeader from "../lib/ui/PaneHeader.svelte";
   import Select from "../lib/ui/Select.svelte";
+  import CompareSecret from "./CompareSecret.svelte";
+  import { memberOptions, type Duplicates } from "./duplicates.svelte";
 
-  type Group = DuplicateGroupDto & { key: string; keeperId: string; donorId: string };
-  type Review = { request: EntryMergeRequest; keeperTitle: string; donorTitle: string };
+  let { duplicates, onback }: { duplicates: Duplicates; onback: () => void } = $props();
+
+  type Side = "keeper" | "donor";
+  type Cell = { text: string } | { secret: FieldRef; plain?: boolean } | null;
+  type Row = { key: string; label: string; differs: boolean; keeper: Cell; donor: Cell };
+  type Pair = { key: string; keeper: EntryDetailDto_Serialize; donor: EntryDetailDto_Serialize; differences: DuplicateDifferencesDto };
+  const SIDES: readonly Side[] = ["keeper", "donor"];
 
   const uid = $props.id();
   const headingId = `possible-duplicates-${uid}`;
-  const vaultPath = session.status.vaultPath;
-  const sameUnlock = lockGuard();
   const editorOpen = $derived(navigation.editModel !== null);
+  const groups = $derived(duplicates.groups);
+  const group = $derived(duplicates.group);
+  const options = $derived(group ? memberOptions(group) : []);
+  const members = $derived.by((): Record<Side, DuplicateMemberDto> | null => {
+    const keeper = group?.members.find((m) => m.id === group.keeperId);
+    const donor = group?.members.find((m) => m.id === group.donorId);
+    return keeper && donor ? { keeper, donor } : null;
+  });
+  const titles = $derived({
+    keeper: options.find((o) => o.value === group?.keeperId)?.label ?? "",
+    donor: options.find((o) => o.value === group?.donorId)?.label ?? "",
+  });
+  /** Names the exact versions on show, so an edit or a sync replaces what was read before. */
+  const pairKey = $derived(
+    members ? [members.keeper.id, members.keeper.revision, members.donor.id, members.donor.revision].join(":") : null,
+  );
 
-  let mounted = false;
-  let generation = 0;
-  let sessionRef = "";
   let heading: HTMLElement | undefined = $state();
-  let groups = $state<Group[] | null>(null);
-  let review = $state<Review | null>(null);
-  let merging = $state(false);
-  let refreshing = $state(false);
-  let loadFailed = $state(false);
-  let mergeFailed = $state(false);
+  let pair = $state.raw<Pair | null>(null);
+  let pairFailed = $state(false);
+  let generation = 0;
+  const current = $derived(pair !== null && pair.key === pairKey ? pair : null);
 
-  // Check the stores as well as mount lifetime: the scope or session can change before
-  // Svelte has removed the old section and its confirmation.
-  function current(): boolean {
-    const scope = navigation.scope;
-    return mounted && sameUnlock() && session.status.state === "unlocked"
-      && session.status.vaultPath === vaultPath && scope.kind === "category" && scope.category === "security";
-  }
-
-  function chooseKeeper(group: Group, id: string) {
-    group.keeperId = id;
-    if (group.donorId === id) {
-      const donor = group.members.find((member) => member.id !== id);
-      if (donor) group.donorId = donor.id;
-    }
-  }
-
-  function initialMemberLabel(group: Group, member: DuplicateMemberDto): string {
-    const sameTitle = group.members.filter((other) => other.title === member.title);
-    if (sameTitle.length === 1) return member.title;
-    const dateLabel = (modified: number | null) =>
-      modified === null ? t("Unknown date") : formatDate(modified, "datetime");
-    const modified = dateLabel(member.modified);
-    const label = `${member.title} · ${modified}`;
-    const sameLabel = sameTitle.filter((other) => dateLabel(other.modified) === modified);
-    if (sameLabel.length === 1) return label;
-    const ordinal = sameLabel.findIndex((other) => other.id === member.id) + 1;
-    return `${label} #${ordinal}`;
-  }
-
-  function memberOptions(group: Group) {
-    const options = group.members.map((member) => ({
-      value: member.id,
-      label: initialMemberLabel(group, member),
-      revision: member.revision,
-    }));
-
-    // Modified labels end in distinct position suffixes. Each round with a collision
-    // changes at least one original label, and the first such round changes at least two.
-    for (let round = 1; round < options.length; round += 1) {
-      const counts = new Map<string, number>();
-      for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1);
-      if (counts.size === options.length) break;
-      options.forEach((option, index) => {
-        if ((counts.get(option.label) ?? 0) > 1) option.label += ` (${index + 1})`;
-      });
-    }
-    return options;
-  }
-
-  async function refresh() {
-    if (!current()) return;
-    const request = ++generation;
-    refreshing = true;
+  async function loadPair() {
+    const mine = ++generation;
+    pairFailed = false;
+    if (!members || pairKey === null) return;
+    const key = pairKey;
+    const [keeperId, donorId] = [members.keeper.id, members.donor.id];
+    const unchanged = lockGuard();
     try {
-      const next = await api.entryDuplicates();
-      if (!current() || request !== generation) return;
-
-      // Within a domain, an entry belongs to at most one account group.
-      const previous = new Map<string, Group>();
-      for (const group of groups ?? []) {
-        for (const member of group.members) previous.set(`${group.domain}:${member.id}`, group);
-      }
-      groups = next.groups.flatMap((group) => {
-        const [first, second] = group.members;
-        if (!first || !second) return [];
-        const overlap = new Map<Group, number>();
-        let old: Group | undefined;
-        let mostShared = 0;
-        for (const member of group.members) {
-          const candidate = previous.get(`${group.domain}:${member.id}`);
-          if (!candidate) continue;
-          const shared = (overlap.get(candidate) ?? 0) + 1;
-          overlap.set(candidate, shared);
-          if (shared > mostShared) {
-            old = candidate;
-            mostShared = shared;
-          }
-        }
-        const keeper = group.members.find((member) => member.id === old?.keeperId);
-        const donor = group.members.find((member) => member.id === old?.donorId);
-        const keeperId = keeper?.id ?? (donor?.id === first.id ? second.id : first.id);
-        const donorId = donor?.id ?? (keeperId === first.id ? second.id : first.id);
-        return [{ ...group, key: `${group.domain}:${first.id}`, keeperId, donorId }];
-      });
-      sessionRef = next.sessionRef;
-      loadFailed = false;
+      const [keeper, donor, differences] = await Promise.all([
+        api.entryGet(keeperId),
+        api.entryGet(donorId),
+        api.entryDuplicateDifferences(keeperId, donorId),
+      ]);
+      if (mine === generation && unchanged()) pair = { key, keeper, donor, differences };
     } catch {
-      if (!current() || request !== generation) return;
-      loadFailed = true;
-    } finally {
-      if (request === generation && current()) refreshing = false;
+      // Usually the pair just changed and the list is reloading; if not, there is a Retry.
+      if (mine === generation && unchanged()) pairFailed = true;
     }
   }
-
-  onMount(() => {
-    mounted = true;
-    let off: (() => void) | undefined;
-    // Tauri's unlisten returns a promise at runtime. Teardown can race the event command.
-    const stopListening = () => void Promise.resolve(off?.()).catch(() => {});
-    void events.vaultChanged.listen(() => void refresh()).then(
-      (unlisten) => {
-        off = unlisten;
-        if (mounted) void refresh();
-        else stopListening();
-      },
-      () => void refresh(),
-    );
-    return () => {
-      mounted = false;
-      stopListening();
-    };
-  });
-
   $effect(() => {
-    if (editorOpen) review = null;
+    void pairKey;
+    untrack(() => void loadPair());
+    return () => void generation++;
   });
 
-  function openReview(group: Group, options: ReturnType<typeof memberOptions>) {
-    if (!current() || editorOpen || merging || refreshing || review) return;
-    const keeper = options.find((option) => option.value === group.keeperId);
-    const donor = options.find((option) => option.value === group.donorId);
-    if (!keeper || !donor || keeper.value === donor.value) return;
+  const sameList = (a: string[], b: string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
-    mergeFailed = false;
-    review = {
-      keeperTitle: keeper.label,
-      donorTitle: donor.label,
-      request: {
-        sessionRef,
-        keeperId: keeper.value,
-        keeperRevision: keeper.revision,
-        donorId: donor.value,
-        donorRevision: donor.revision,
-      },
+  const rows = $derived.by((): Row[] => {
+    if (!current) return [];
+    const { keeper, donor, differences } = current;
+    const out: Row[] = [];
+    /** A row that neither login fills says nothing. */
+    const add = (key: string, label: string, differs: boolean, cell: (d: EntryDetailDto_Serialize) => Cell) => {
+      const row = { key, label, differs, keeper: cell(keeper), donor: cell(donor) };
+      if (row.keeper || row.donor) out.push(row);
     };
-  }
+    const text = (value: string): Cell => (value === "" ? null : { text: value });
 
-  function cancelReview() {
-    if (!merging) review = null;
-  }
-
-  async function confirmMerge() {
-    if (!review || merging || refreshing || loadFailed || editorOpen || !current()) return;
-    merging = true;
-    try {
-      await api.entryMerge(review.request);
-    } catch {
-      if (current()) mergeFailed = true;
+    add("username", t("Username"), keeper.username !== donor.username, (d) => text(d.username));
+    add("password", t("Password"), differences.password, (d) => (d.hasPassword ? { secret: { kind: "password" } } : null));
+    add("websites", t("Websites"), !sameList(keeper.urls, donor.urls), (d) => text(d.urls.join("\n")));
+    add("totp", t("Verification Code"), differences.totp, (d) => (d.totpPeriod === null ? null : { text: t("Set up") }));
+    add("passkey", t("Passkey"), differences.passkey, (d) =>
+      d.passkey ? { text: d.passkey.usable ? [d.passkey.relyingParty, d.passkey.username].filter(Boolean).join("\n") : t("Damaged passkey") } : null,
+    );
+    add("sign-in", t("Sign-in method"), keeper.signIn?.provider !== donor.signIn?.provider, (d) =>
+      d.signIn ? { text: signInMethodName(d.signIn.provider) } : null,
+    );
+    add("notes", t("Notes"), differences.notes, (d) => (d.hasNotes ? { secret: { kind: "notesBody" }, plain: true } : null));
+    // Field names are the user's own text.
+    for (const key of new Set([...keeper.customFields, ...donor.customFields].map((f) => f.key))) {
+      add(`custom:${key}`, key, differences.customFields.includes(key), (d) => {
+        const field = d.customFields.find((f) => f.key === key);
+        if (!field) return null;
+        return field.protected ? { secret: { kind: "custom", key } } : text(field.value ?? "");
+      });
     }
+    add("files", t("Attachments"), differences.attachments, (d) => text(d.attachments.map((a) => a.name).join("\n")));
+    add("group", t("Group"), keeper.groupId !== donor.groupId, (d) => text(d.groupName));
+    return out;
+  });
+  const differing = $derived(rows.filter((row) => row.differs).length);
 
-    if (!current()) return;
-    void refresh();
-    review = null;
-    // The opener is disabled while the list reloads and may disappear with the donor's group.
+  async function show(index: number) {
+    duplicates.show(index);
     await tick();
-    if (current() && !editorOpen && document.activeElement === document.body) heading?.focus();
-    if (current()) merging = false;
+    // An arrow that just reached the end is disabled and drops the focus, at once or later.
+    const active = document.activeElement;
+    if (active === document.body || (active instanceof HTMLButtonElement && active.disabled)) heading?.focus();
   }
+
+  const date = (member: DuplicateMemberDto) => (member.modified === null ? t("Unknown date") : formatDate(member.modified, "datetime"));
 </script>
 
+{#snippet cell(row: Row, side: Side)}
+  {@const value = row[side]}
+  <div class="cell" class:empty={value === null} data-side={side}>
+    <span class="sr-only">{side === "keeper" ? t("Keep entry") : t("Move entry to Deleted")}</span>
+    <span class="sign" class:delete={side === "donor"}><Icon name={side === "keeper" ? "check" : "trash"} size={14} /></span>
+    <span class="content">
+      {#if value === null}
+        <span aria-hidden="true">{"\u2014"}</span><span class="sr-only">{t("None")}</span>
+      {:else if "text" in value}
+        <span class="text">{value.text}</span>
+      {:else if members}
+        {#key pairKey}
+          <CompareSecret entryId={members[side].id} field={value.secret} plain={value.plain} name={`${row.label}, ${titles[side]}`} />
+        {/key}
+      {/if}
+    </span>
+  </div>
+{/snippet}
+
+<PaneHeader>
+  <Button variant="plain" onclick={onback}><Icon name="chevron-left" size={14} />{t("Overview")}</Button>
+</PaneHeader>
 <section class="duplicates" aria-labelledby={headingId}>
-  <h2 id={headingId} tabindex="-1" bind:this={heading}>{t("Possible duplicates")}</h2>
-  {#if mergeFailed}
-    <p class="error" role="alert">{t("Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.")}</p>
+  <header>
+    <div class="titles">
+      <h2 id={headingId} tabindex="-1" bind:this={heading}>{t("Possible duplicates")}</h2>
+      {#if group}<p class="domain">{group.domain}</p>{/if}
+    </div>
+    {#if groups !== null && groups.length > 1}
+      <div class="pager">
+        <span aria-live="polite">{t("{0} of {1}", [duplicates.index + 1, groups.length])}</span>
+        <IconButton icon="chevron-left" label={t("Previous pair")} disabled={duplicates.index === 0} onclick={() => void show(duplicates.index - 1)} />
+        <IconButton icon="chevron" label={t("Next pair")} disabled={duplicates.index >= groups.length - 1} onclick={() => void show(duplicates.index + 1)} />
+      </div>
+    {/if}
+  </header>
+
+  {#if duplicates.mergeFailed}
+    <Banner role="alert">{t("Could not merge entries. Refresh the list and check the vault’s Deleted and history settings.")}</Banner>
   {/if}
-  {#if loadFailed}
-    {#if !mergeFailed}<p class="error" role="alert">{t("Something went wrong")}</p>{/if}
-    <Button disabled={refreshing} onclick={() => void refresh()}>{t("Retry")}</Button>
-  {:else if groups !== null && groups.length === 0}
-    <p class="empty" role="status">{t("No possible duplicates found")}</p>
-  {:else if groups !== null}
-    {#each groups as group (group.key)}
-      {@const options = memberOptions(group)}
-      <fieldset>
-        <legend>{group.domain}</legend>
-        <label>
-          {t("Keep entry")}
-          <Select
-            label={t("Keep entry")}
-            value={group.keeperId}
-            {options}
-            onchange={(id) => chooseKeeper(group, id)}
-          />
-        </label>
-        <label>
-          {t("Move entry to Deleted")}
-          <Select
-            label={t("Move entry to Deleted")}
-            value={group.donorId}
-            options={options.filter((option) => option.value !== group.keeperId)}
-            onchange={(id) => (group.donorId = id)}
-          />
-        </label>
-        <Button disabled={editorOpen || merging || refreshing} onclick={() => openReview(group, options)}>{t("Merge duplicate logins")}</Button>
-      </fieldset>
-    {/each}
+  {#if duplicates.loadFailed}
+    {#if !duplicates.mergeFailed}<Banner role="alert">{t("Something went wrong")}</Banner>{/if}
+    <div><Button disabled={duplicates.refreshing} onclick={() => void duplicates.refresh()}>{t("Retry")}</Button></div>
+  {:else if groups !== null && !group}
+    <div class="none" role="status"><EmptyState icon="duplicate" text={t("No possible duplicates found")} /></div>
+  {:else if group && members}
+    <div class="card" data-testid="comparison">
+      <div class="heads">
+        {#each SIDES as side (side)}
+          <div class="head" data-side={side}>
+            <span class="role" class:delete={side === "donor"}>
+              <Icon name={side === "keeper" ? "check" : "trash"} size={14} />{side === "keeper" ? t("Keep entry") : t("Move entry to Deleted")}
+            </span>
+            <div class="who">
+              <Avatar text={members[side].title} size={32} />
+              <div class="pick">
+                {#if side === "keeper"}
+                  <Select label={t("Keep entry")} value={group.keeperId} {options} onchange={(id) => duplicates.chooseKeeper(group, id)} />
+                {:else}
+                  <Select
+                    label={t("Move entry to Deleted")}
+                    value={group.donorId}
+                    options={options.filter((option) => option.value !== group.keeperId)}
+                    onchange={(id) => (group.donorId = id)}
+                  />
+                {/if}
+                <span class="modified">{t("Modified %@", [date(members[side])])}</span>
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+      {#if current}
+        <p class="summary" data-testid="difference-count">
+          {differing === 0 ? t("Both logins hold the same data.") : t("%lld fields differ", differing)}
+        </p>
+        {#each rows as row (row.key)}
+          <div class="row" class:differs={row.differs} role="group" aria-label={row.label} data-field={row.key}>
+            <div class="label">
+              <span class="name">{row.label}</span>
+              {#if row.differs}<span class="mark"><Icon name="warning" size={12} />{t("Different")}</span>{/if}
+            </div>
+            <div class="cells">{@render cell(row, "keeper")}{@render cell(row, "donor")}</div>
+          </div>
+        {/each}
+      {:else if pairFailed}
+        <div class="failed">
+          <span role="status">{t("Could not load the comparison.")}</span>
+          <Button size="small" onclick={() => void loadPair()}>{t("Retry")}</Button>
+        </div>
+      {/if}
+    </div>
+    <div class="finish">
+      <p>{t("Nothing is lost: values that differ are added to the kept entry, and its current version stays in History.")}</p>
+      <Button disabled={editorOpen || duplicates.merging || duplicates.refreshing} onclick={() => duplicates.openReview(group, options)}
+        >{t("Merge duplicate logins")}</Button
+      >
+    </div>
   {/if}
 </section>
 
-{#if review && !editorOpen}
-  <Modal open={true} title={t("Merge duplicate logins")} onclose={cancelReview}>
+{#if duplicates.review && !editorOpen}
+  {@const review = duplicates.review}
+  <Modal open={true} title={t("Merge duplicate logins")} onclose={() => duplicates.cancelReview()}>
     <p class="confirm">{t("Keep “{0}” and move “{1}” to Deleted?", [review.keeperTitle, review.donorTitle])}</p>
     {#snippet footer()}
-      <Button disabled={merging} onclick={cancelReview}>{t("Cancel")}</Button>
-      <Button disabled={merging || refreshing || loadFailed} variant="danger" onclick={() => void confirmMerge()}>{t("Merge")}</Button>
+      <Button disabled={duplicates.merging} onclick={() => duplicates.cancelReview()}>{t("Cancel")}</Button>
+      <Button
+        disabled={duplicates.merging || duplicates.refreshing || duplicates.loadFailed}
+        variant="danger"
+        onclick={() => void duplicates.confirmMerge(() => heading?.focus())}>{t("Merge")}</Button
+      >
     {/snippet}
   </Modal>
 {/if}
 
 <style>
   .duplicates {
-    flex: 0 1 auto;
-    max-height: 50%;
-    min-height: 0;
-    overflow-y: auto;
-    padding: var(--space-4) var(--space-6) var(--space-6);
-    border-bottom: var(--sep);
+    /* The columns follow the pane, not the window: the pane can be 360 px in a wide window. */
+    container-type: inline-size;
+    flex: 1;
+    width: 100%;
+    max-width: calc(720px + 2 * var(--space-8));
+    margin: 0 auto;
+    padding: var(--space-2) var(--space-8) var(--space-8);
+  }
+  header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-5);
+    margin-bottom: var(--space-6);
+  }
+  .titles {
+    min-width: 0;
   }
   h2 {
     margin: 0;
-    font-size: var(--font-size-md);
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    line-height: 1.25;
+  }
+  .domain {
+    margin: var(--space-1) 0 0;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .pager {
+    display: flex;
+    flex: none;
+    align-items: center;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .pager span {
+    margin-right: var(--space-2);
+  }
+  .card {
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    background: var(--card);
+    box-shadow: 0 0 0 1px var(--separator);
+  }
+  .heads,
+  .cells {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .head {
+    min-width: 0;
+    padding: var(--space-5) 14px;
+  }
+  .role {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+    color: var(--accent);
+    font-size: var(--font-size-sm);
     font-weight: 600;
   }
-  fieldset {
-    display: grid;
-    justify-items: start;
+  .role.delete {
+    color: var(--danger);
+  }
+  .who {
+    display: flex;
+    gap: 10px;
+    min-width: 0;
+  }
+  .pick {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .pick :global(.select) {
+    display: flex;
+  }
+  .modified {
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .summary {
+    margin: 0;
+    padding: var(--space-4) 14px;
+    border-top: var(--sep);
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .row {
+    padding: 9px 0 10px;
+    border-top: var(--sep);
+  }
+  .row.differs {
+    background: var(--warning-bg);
+  }
+  .label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-4);
+    padding: 0 14px var(--space-1);
+    color: var(--text-2);
+    font-size: var(--font-size-xs);
+  }
+  .differs .label {
+    color: var(--text);
+  }
+  .name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--warning);
+    font-weight: 600;
+  }
+  .cell {
+    position: relative;
+    display: flex;
     gap: var(--space-4);
     min-width: 0;
-    margin: var(--space-5) 0 0;
-    padding: var(--space-4);
-    border: var(--sep);
-    border-radius: var(--radius);
+    padding: 0 14px;
   }
-  legend {
-    max-width: 100%;
-    padding: 0 var(--space-2);
+  .content {
+    display: flex;
+    flex: 1;
+    align-items: flex-start;
+    gap: var(--space-2);
+    min-width: 0;
+    min-height: 28px;
+    line-height: 20px;
+    font-size: var(--font-size-value);
+  }
+  /* The first line of a value sits level with the 28 px reveal button beside it. */
+  .content > :global(span) {
+    padding-top: var(--space-2);
+  }
+  .text {
+    min-width: 0;
     overflow-wrap: anywhere;
-    font-weight: 500;
+    white-space: pre-line;
+    user-select: text;
+    -webkit-user-select: text;
   }
-  label {
-    display: grid;
-    gap: var(--space-1);
-    width: 100%;
-    min-width: 0;
-    font-size: var(--font-size-sm);
-  }
-  label :global(select) {
-    min-width: 0;
-    width: 100%;
-  }
-  .empty,
-  .error {
-    margin: var(--space-3) 0 0;
-    font-size: var(--font-size-sm);
-  }
-  .empty {
+  .empty .content,
+  .failed {
     color: var(--text-2);
   }
-  .error {
+  /* Two columns say whose value it is by position. Stacked, the sign of the column head does. */
+  .sign {
+    display: none;
+    flex: none;
+    padding-top: 7px;
+    color: var(--accent);
+  }
+  .sign.delete {
     color: var(--danger);
+  }
+  .cell + .cell,
+  .head + .head {
+    border-left: var(--sep);
+  }
+  .failed {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-5) 14px;
+    border-top: var(--sep);
+  }
+  .finish {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-6);
+    margin-top: var(--space-6);
+  }
+  .finish p {
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .finish :global(.btn) {
+    flex: none;
+  }
+  .none {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 15vh 0 0;
+    text-align: center;
   }
   .confirm {
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  @container (max-width: 459px) {
+    .heads,
+    .cells {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cell + .cell {
+      border-left: 0;
+    }
+    .head + .head {
+      border-top: var(--sep);
+      border-left: 0;
+    }
+    .sign {
+      display: flex;
+    }
+    .finish {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: var(--space-5);
+    }
   }
 </style>

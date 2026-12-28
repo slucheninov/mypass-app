@@ -86,16 +86,6 @@ describe("empty detail pane", () => {
     expect(part("size")).toBeNull();
   });
 
-  it("detail_empty_security_counts_the_entries_with_warnings", async () => {
-    const user = userEvent.setup();
-    const { sidebar } = await openVault();
-    await user.click(screen.getByRole("treeitem", { name: /^Security/ }));
-    await waitFor(() => expect(part("title")).toBe("Security"));
-    // GitLab is the one fixture login with a weak password.
-    expect(countOf(sidebar, "security")).toBe(1);
-    expect(part("count")).toBe("1 item");
-  });
-
   it("detail_empty_shows_the_group_emoji_or_a_folder_with_name_and_count", async () => {
     const user = userEvent.setup();
     const { sidebar } = await openVault();

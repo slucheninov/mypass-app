@@ -5,17 +5,17 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
   import { api } from "../lib/api";
-  import type { EntrySummary_Serialize, EntryTypeDto, FieldRef, SecurityFlag } from "../lib/bindings";
+  import type { EntrySummary_Serialize, EntryTypeDto, FieldRef } from "../lib/bindings";
   import { cardExpired, cardSubtitle } from "../lib/card-text";
   import { categoryIcon, entryTypeIcon, entryTypeLabel } from "../lib/categories";
   import { startDrag } from "../lib/dnd";
   import { t } from "../lib/i18n/index.svelte";
   import { listSections } from "../lib/list-sections";
   import { startNewEntry } from "../lib/new-entry";
+  import { flagLabel, problemText } from "../lib/security";
   import { lockGuard } from "../lib/lock-guard";
   import { entries } from "../lib/stores/entries.svelte";
   import { navigation } from "../lib/stores/navigation.svelte";
-  import { session } from "../lib/stores/session.svelte";
   import { createLiveCodes } from "../lib/totp.svelte";
   import { webUrl } from "../lib/web-url";
   import { toasts } from "../lib/stores/toasts.svelte";
@@ -30,7 +30,6 @@
   import type { MenuItem } from "../lib/ui/menu";
   import Modal from "../lib/ui/Modal.svelte";
   import GroupPicker from "./GroupPicker.svelte";
-  import PossibleDuplicates from "./PossibleDuplicates.svelte";
   import RowCode from "./RowCode.svelte";
 
   const uid = $props.id();
@@ -44,7 +43,8 @@
   const isCodes = (scope: typeof query.scope | null) => scope?.kind === "category" && scope.category === "codes";
   const showCodes = $derived(!entries.loading && isCodes(query.scope) && isCodes(entries.itemsScope));
   const codes = createLiveCodes((ids) => api.entryTotps(ids));
-  const inSecurityScope = $derived(navigation.scope.kind === "category" && navigation.scope.category === "security");
+  const inSecurityScope = $derived(navigation.inSecurity);
+  const filter = $derived(inSecurityScope ? navigation.securityFilter : null);
   const selectedId = $derived(navigation.selectedId);
 
   let listbox: HTMLElement | undefined = $state();
@@ -55,33 +55,28 @@
   // The menu closes before `onselect` runs, so the entry it was opened for is kept here too.
   let menuEntryId: string | null = null;
 
-  const FLAG_LABEL = (flag: SecurityFlag): string => {
-    switch (flag) {
-      case "reused":
-        return t("Reused password");
-      case "weak":
-        return t("Weak password");
-      case "emptyPassword":
-        return t("No password");
-      case "insecureUrl":
-        return t("Insecure URL");
-    }
-  };
-
   /** The headings follow the sort; `null` is one plain list. */
   const sections = $derived(listSections(items, query.sort));
 
-  /** Everything the row's one warning glyph stands for. */
+  /** Everything the row's one warning glyph stands for; the problem the list is narrowed to first. */
   function warningsOf(entry: EntrySummary_Serialize): string {
-    const labels = entry.flags.map(FLAG_LABEL);
+    const flags = [...entry.flags].sort((a, b) => Number(b === filter) - Number(a === filter));
+    const labels = flags.map(flagLabel);
     if (cardExpired(entry.card?.expires)) labels.push(t("Expired"));
+    if (inSecurityScope && entries.duplicateIds?.has(entry.id)) {
+      if (filter === "duplicates") labels.unshift(t("Possible duplicate"));
+      else labels.push(t("Possible duplicate"));
+    }
     return labels.join(", ");
   }
 
   /** The second line: what tells this entry from its neighbours, else at least its type. */
   function subtitleOf(entry: EntrySummary_Serialize): string {
     // The reason is what a row of the Security list is about.
-    if (inSecurityScope && entry.flags.length > 0) return warningsOf(entry);
+    if (inSecurityScope) {
+      const warnings = warningsOf(entry);
+      if (warnings !== "") return warnings;
+    }
     const card = entry.card ? cardSubtitle(entry.card) : "";
     if (card !== "") return card;
     if (entry.subtitle) return entry.subtitle;
@@ -98,6 +93,7 @@
     if (searching) {
       return { scope: "search", heading: t("No results"), hint: t("No items match “{0}”.", [query.search]), icon: "search" };
     }
+    if (filter !== null) return { scope: "filter", heading: t("No logins with this problem"), hint: null, icon: "check" };
     const scope = query.scope;
     if (scope.kind === "group") {
       return { scope: "group", heading: t("This group is empty"), hint: null, icon: "folder", create: "login" };
@@ -114,7 +110,7 @@
       cards: t("No cards"),
       notes: t("No notes"),
       files: t("No files"),
-      security: t("No security issues found"),
+      security: t("No logins need attention"),
       deleted: t("Deleted is empty"),
     }[scope.category];
     const creates: Partial<Record<typeof scope.category, EntryTypeDto>> = {
@@ -172,6 +168,21 @@
               ? 0
               : Math.max(at - 1, 0);
     select(items[index]?.id ?? null);
+  }
+
+  /** Back to the dashboard, or to the comparison while the list shows the duplicates. */
+  async function leaveEntry() {
+    select(null);
+    await tick();
+    focusDetail();
+  }
+
+  async function clearFilter() {
+    entries.setSecurityFilter(null);
+    await tick();
+    // The button that was pressed is gone with the filter.
+    if (listbox) listbox.focus();
+    else focusDetail();
   }
 
   function focusDetail() {
@@ -466,10 +477,20 @@
 {/snippet}
 
 <section class="entries" data-testid="entry-list">
-  {#if inSecurityScope}
-    {#key session.lockEpoch}
-      <PossibleDuplicates />
-    {/key}
+  {#if inSecurityScope && (filter !== null || selectedId !== null)}
+    <div class="security-bar" data-testid="security-bar">
+      {#if selectedId !== null}
+        <Button variant="plain" size="small" onclick={() => void leaveEntry()}
+          ><Icon name="chevron-left" size={12} />{filter === "duplicates" ? t("Compare") : t("Overview")}</Button
+        >
+      {/if}
+      {#if filter !== null}
+        {@const label = problemText(filter).label}
+        <button type="button" class="chip" aria-label={t("Clear filter: %@", [label])} title={t("Show all problems")} onclick={() => void clearFilter()}>
+          <span>{label}</span><Icon name="close" size={12} />
+        </button>
+      {/if}
+    </div>
   {/if}
 
   {#if items.length === 0}
@@ -480,9 +501,10 @@
           icon={empty.icon}
           text={empty.heading}
           hint={empty.hint}
-          action={searching ? t("Clear search") : create ? newLabel(create) : null}
+          action={searching ? t("Clear search") : filter !== null ? t("Show all problems") : create ? newLabel(create) : null}
           onaction={() => {
             if (searching) entries.setSearch("");
+            else if (filter !== null) void clearFilter();
             else if (create) void startNewEntry(create);
           }}
         />
@@ -566,6 +588,41 @@
     flex: none;
     justify-content: flex-end;
     padding: 0 12px var(--space-2);
+  }
+  .security-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 12px var(--space-4);
+  }
+  /* The active filter and the way out of it, in one control. */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+    min-height: 24px;
+    padding: 1px 8px 1px 10px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--selected-tint);
+    color: var(--text);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    cursor: default;
+  }
+  .chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip :global(svg) {
+    flex: none;
+    color: var(--text-2);
+  }
+  .chip:hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
   }
   .listbox {
     flex: 1;

@@ -121,7 +121,7 @@ describe("rows", () => {
     expect(warned(/GitLab/).getAttribute("aria-label")).toBe(t("Weak password"));
     expect(warned(/Reused one/).getAttribute("aria-label")).toBe(t("Reused password"));
     expect(warned(/Empty one/).getAttribute("aria-label")).toBe(t("No password"));
-    expect(warned(/Http one/).getAttribute("aria-label")).toBe(t("Insecure URL"));
+    expect(warned(/Http one/).getAttribute("aria-label")).toBe(t("Insecure website"));
     // Several problems are still one glyph, and the tooltip names them all.
     expect(warned(/Worst one/).getAttribute("title")).toContain(t("Weak password"));
     expect(warned(/Worst one/).getAttribute("title")).toContain(t("Reused password"));

@@ -258,6 +258,7 @@ const SCENARIOS: Record<string, Scenario> = {
       fake.state.duplicateGroups = [{ domain: "example.com", memberIds: ["e-github", "e-gitlab"] }];
     });
     await click(user, screen.getByRole("treeitem", { name: /^Security\b/ }));
+    await click(user, await screen.findByRole("button", { name: /^Possible duplicates/ }));
     const opener = await screen.findByRole("button", { name: "Merge duplicate logins" });
     await click(user, opener);
     return { dialog: "Merge duplicate logins", opener };
