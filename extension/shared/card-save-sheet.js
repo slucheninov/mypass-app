@@ -111,9 +111,9 @@ var mypassCardSaveSheet = (function () {
 
       const actions = element('div');
       actions.setAttribute('class', 'actions');
-      button(actions, t('save'), () => void act('save'), { className: 'primary', needsVisibility: true, canActivate });
-      button(actions, t('cardSaveNotNow'), () => void act('notNow'));
       button(actions, t('neverForThisSite'), () => void act('never'), { needsVisibility: true, canActivate });
+      button(actions, t('cardSaveNotNow'), () => void act('notNow'));
+      button(actions, t('save'), () => void act('save'), { className: 'primary', needsVisibility: true, canActivate });
       dialog.appendChild(actions);
       active = state;
       if (shell.start()) return true;

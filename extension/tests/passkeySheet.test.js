@@ -73,7 +73,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   single.elapsed(1);
   assert.equal(key(single.close, 'Tab', { isTrusted: false, shiftKey: true }).defaultPrevented, undefined);
   assert.equal(key(single.close, 'Tab', { shiftKey: true }).defaultPrevented, true);
-  assert.equal(shadow.activeElement, single.button('cancel'));
+  assert.equal(shadow.activeElement, approve);
   assert.equal(key(shadow.activeElement, 'Tab').defaultPrevented, true);
   assert.equal(shadow.activeElement, single.close);
   click(approve, false);
@@ -178,7 +178,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.equal(escapeDialog.getAttribute('tabindex'), '-1');
   assert.equal(escape.shadow.activeElement, escapeDialog);
   assert.equal(key(escapeDialog, 'Tab', { shiftKey: true }).defaultPrevented, true);
-  assert.equal(escape.shadow.activeElement, escape.button('cancel'));
+  assert.equal(escape.shadow.activeElement, escape.button('approve'));
   heading.dispatchEvent(event('pointerdown'));
   assert.equal(key(escapeDialog, 'Escape').defaultPrevented, true);
   expectAction(escape, 'passkeyCancelUI');

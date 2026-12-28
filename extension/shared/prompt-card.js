@@ -211,28 +211,26 @@ var mypassPromptCard = (function () {
       saveBtn = el(doc, 'button', 'btn-primary', i18n.t(isUpdate ? 'updatePassword' : isLogin ? 'save' : 'add'));
       saveBtn.type = 'button';
       saveBtn.addEventListener('click', function (event) { if (!isUpdate || event.isTrusted) answer('save'); });
-      row.appendChild(saveBtn);
     } else {
       var retry = el(doc, 'button', 'btn-primary', i18n.t('tryAgain'));
       retry.type = 'button';
       retry.addEventListener('click', function () { api.reload(); });
-      row.appendChild(retry);
     }
     notNowBtn = el(doc, 'button', 'btn-secondary', i18n.t('notNow'));
     notNowBtn.type = 'button';
     notNowBtn.addEventListener('click', function () { answer('dismiss'); });
-    row.appendChild(notNowBtn);
     if (isLogin) {
       neverBtn = el(doc, 'button', 'btn-secondary', i18n.t('neverForThisSite'));
       neverBtn.type = 'button';
       neverBtn.addEventListener('click', function (event) { if (event.isTrusted) answer('never'); });
       row.appendChild(neverBtn);
     }
-    card.appendChild(row);
-    setBusy(false);
-
+    row.appendChild(notNowBtn);
+    row.appendChild(saveBtn || retry);
     card.appendChild(settingToggle(doc, api, isLogin ? 'offerSaveLogin' : 'offerSaveTotp',
       i18n.t(isLogin ? 'promptOfferSaveLogin' : 'promptOfferSaveTotp')));
+    card.appendChild(row);
+    setBusy(false);
 
     // Expiry mid-display: the background drops the record at expiresAt, so the card must stop
     // offering a button that can only fail.

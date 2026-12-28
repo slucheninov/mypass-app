@@ -51,7 +51,7 @@ var mypassPageSheet = (function () {
     dt, .secondary { color: var(--text-2); }
     dd { margin: 0; unicode-bidi: plaintext; }
     ul { list-style: none; padding: 0; display: grid; gap: var(--space-2); }
-    .actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
+    .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
     button {
       cursor: pointer;
       font: inherit;
@@ -76,10 +76,14 @@ var mypassPageSheet = (function () {
       min-height: 26px;
       min-width: 26px;
       padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
       text-align: center;
       font-size: 19px;
       line-height: 1;
     }
+    .close:hover { background: var(--hover); }
     .candidate {
       box-sizing: border-box;
       display: grid;

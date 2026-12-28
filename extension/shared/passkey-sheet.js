@@ -121,19 +121,19 @@ var mypassPasskeySheet = (function () {
         if (state.preferred) {
           button(actions, t('back'), () => render(state, state.initialPanel, state.preferred));
         }
-      } else if (kind === 'get') {
-        button(actions, t('approve'), () => approve(match.id), { className: 'primary', needsVisibility: true });
-      } else {
-        button(actions, t(replace ? 'replace' : 'save'), () => save(match?.id, replace),
-          { className: replace ? 'danger' : 'primary', needsVisibility: true });
-        if (matches.length > 1) {
-          button(actions, t('chooseEntry'), () => render(state, 'passkey-picker'), { needsVisibility: true });
-        }
+      } else if (kind === 'create' && matches.length > 1) {
+        button(actions, t('chooseEntry'), () => render(state, 'passkey-picker'), { needsVisibility: true });
       }
       if (kind === 'create' && (picker || match)) {
         button(actions, t('passkeySaveAsNewEntry'), () => save(null), { needsVisibility: true });
       }
       button(actions, t('cancel'), () => cancel(state));
+      if (!picker && kind === 'get') {
+        button(actions, t('approve'), () => approve(match.id), { className: 'primary', needsVisibility: true });
+      } else if (!picker) {
+        button(actions, t(replace ? 'replace' : 'save'), () => save(match?.id, replace),
+          { className: replace ? 'danger' : 'primary', needsVisibility: true });
+      }
       body.appendChild(actions);
       disableExpiredApproval(state);
       if (dialog.isConnected) {

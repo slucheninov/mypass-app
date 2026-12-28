@@ -21,5 +21,6 @@
 .pc-account:hover, .pc-account:focus-visible, .pc-account[aria-pressed="true"] { border-color: var(--accent); background: var(--mp-accent-soft); }
 .pc-toggles { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
 .pc-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mp-text); }
-.pc-card > .pc-toggle { margin-top: 14px; color: var(--mp-secondary); }
+.pc-card > .pc-toggle { margin: var(--space-5) 0; color: var(--mp-secondary); }
+.pc-card .btn-row { justify-content: flex-end; }
 .btn-primary:disabled, .btn-secondary:disabled { opacity: 0.55; cursor: default; }

@@ -61,9 +61,10 @@
     .actions {
       display: flex;
       align-items: center;
-      gap: var(--space-4);
+      justify-content: flex-end;
+      gap: var(--space-3);
       flex-wrap: wrap;
-      margin-bottom: var(--space-5);
+      margin: var(--space-5) 0;
     }
     .btn-copy, .btn-fill, .regen {
       box-sizing: border-box;
@@ -87,23 +88,32 @@
     .regen {
       width: var(--mp-control-height, 32px);
       padding: 0;
-      border-radius: 50%;
-      font-size: 16px;
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--text-2);
+      font-size: 19px;
     }
     .btn-fill {
-      margin-left: auto;
       border: 0;
       background: var(--accent);
       color: var(--accent-text);
       max-width: 180px;
     }
     .btn-fill:disabled { opacity: 0.45; cursor: default; }
-    .password-box {
-      border: 1px solid var(--control-border);
-      border-radius: var(--radius-row);
-      min-height: 24px;
+    .password-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--space-2) var(--space-4);
       padding: var(--space-5);
+      border: var(--sep);
+      border-radius: var(--radius-card);
       background: var(--card);
+    }
+    .regen:hover { background: var(--hover); }
+    .password-box {
+      min-height: 24px;
       font: var(--font-size-lg)/var(--line-height) var(--mono);
       line-height: 1.35;
       word-break: break-all;
@@ -112,8 +122,9 @@
     .pw-symbol { color: var(--symbol); }
     .pw-letter { color: var(--mp-text); }
     .strength {
+      grid-column: 1 / -1;
       height: 4px;
-      margin: 8px 0 4px;
+      margin: var(--space-2) 0 0;
       background: var(--mp-hairline);
       border-radius: 2px;
       overflow: hidden;
@@ -331,13 +342,15 @@
       <button id="close-btn" class="icon-close" type="button" data-i18n-aria-label="close">×</button>
     </header>
     <main>
+      <div class="password-card">
+        <div id="password-display" class="password-box" role="textbox" aria-readonly="true" data-i18n-aria-label="password"></div>
+        <button id="regenerate-btn" class="regen" type="button" data-i18n-aria-label="regenerate" data-i18n-title="regenerate">↻</button>
+        <div class="strength" aria-hidden="true"><div id="strength-fill"></div></div>
+      </div>
       <div class="actions">
         <button id="copy-btn" class="btn-copy" type="button" data-i18n="copy"></button>
-        <button id="regenerate-btn" class="regen" type="button" data-i18n-aria-label="regenerate">↻</button>
         <button id="autofill-btn" class="btn-fill" type="button" data-i18n="autofill"></button>
       </div>
-      <div id="password-display" class="password-box" role="textbox" aria-readonly="true" data-i18n-aria-label="password"></div>
-      <div class="strength" aria-hidden="true"><div id="strength-fill"></div></div>
       <p id="generator-error" class="generator-error" hidden></p>
       <div class="option-row">
         <span class="option-label" data-i18n="typeLabel"></span>
@@ -360,11 +373,11 @@
         </div>
         <div class="option-row">
           <span data-i18n="digits"></span>
-          <label class="switch"><input id="random-digits" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="random-digits" type="checkbox" data-i18n-aria-label="digits" checked><span class="track"></span></label>
         </div>
         <div class="option-row">
           <span data-i18n="symbols"></span>
-          <label class="switch"><input id="random-symbols" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="random-symbols" type="checkbox" data-i18n-aria-label="symbols" checked><span class="track"></span></label>
         </div>
       </div>
       <div id="memorable-options" hidden>
@@ -385,11 +398,11 @@
         </div>
         <div class="option-row">
           <span data-i18n="capitalize"></span>
-          <label class="switch"><input id="memorable-capitalize" type="checkbox"><span class="track"></span></label>
+          <label class="switch"><input id="memorable-capitalize" type="checkbox" data-i18n-aria-label="capitalize"><span class="track"></span></label>
         </div>
         <div class="option-row">
           <span data-i18n="fullWords"></span>
-          <label class="switch"><input id="memorable-full-words" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="memorable-full-words" type="checkbox" data-i18n-aria-label="fullWords" checked><span class="track"></span></label>
         </div>
       </div>
       <div id="pin-options" hidden>
@@ -401,7 +414,7 @@
       </div>
       <div class="option-row">
         <span data-i18n="useByDefault"></span>
-        <label class="switch"><input id="use-default" type="checkbox"><span class="track"></span></label>
+        <label class="switch"><input id="use-default" type="checkbox" data-i18n-aria-label="useByDefault"><span class="track"></span></label>
       </div>
       <button id="history-link" class="history-link" type="button">
         <span aria-hidden="true">◷</span>
