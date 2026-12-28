@@ -133,14 +133,14 @@ export interface EntrySpec {
 
 /** The card facts a row and the detail show (`queries::card_of`): last four digits, never the number or the CVV. */
 export function cardDto(card: CardEdit): CardDto_Serialize {
-  const digits = card.number.replace(/\D/g, "");
+  const digits = /^[\d -]+$/.test(card.number) ? card.number.replace(/\D/g, "") : "";
   const brand = /^4/.test(digits) ? "Visa" : /^5[1-5]/.test(digits) ? "Mastercard" : /^3[47]/.test(digits) ? "American Express" : null;
   const expiry = /^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/.exec(card.expiry.trim());
   return {
     holder: card.holder,
-    numberLast4: digits.slice(-4),
+    numberLast4: digits.length > 4 ? digits.slice(-4) : "",
     brand,
-    expiry: card.expiry,
+    hasExpiry: card.expiry !== "",
     expires: expiry ? { month: Number(expiry[1]), year: Number(expiry[2]) + (expiry[2]!.length === 2 ? 2000 : 0) } : null,
     hasNumber: card.number !== "",
     hasCvv: card.cvv !== "",

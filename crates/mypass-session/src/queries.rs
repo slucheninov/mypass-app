@@ -22,7 +22,7 @@ use crate::fields::{
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
-use mypass_core::card::{card_brand, card_digits, parse_card_expiry};
+use mypass_core::card::{card_brand, card_digits, card_last4, parse_card_expiry};
 use mypass_core::duplicates::{duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
@@ -603,19 +603,6 @@ pub fn sidebar(db: &Database) -> Sidebar {
     }
 }
 
-fn last_digits(number: &str) -> String {
-    // Two passes over the borrowed text instead of collecting the whole number into a buffer:
-    // nothing but the four shown digits is ever copied, so no full-number allocation exists
-    // to be freed unwiped.
-    let digits = || number.chars().filter(|c| !c.is_whitespace() && *c != '-');
-    let count = digits().count();
-    // A number too short to hide anything shows nothing.
-    if count <= CARD_LAST_DIGITS {
-        return String::new();
-    }
-    digits().skip(count - CARD_LAST_DIGITS).collect()
-}
-
 /// What a row and the detail show of a card: never the full number or the CVV.
 fn card_of(entry: &Entry) -> Option<CardDto> {
     if entry.entry_type() != EntryType::Card {
@@ -623,13 +610,22 @@ fn card_of(entry: &Entry) -> Option<CardDto> {
     }
     let number = entry.field(CARD_NUMBER).unwrap_or("");
     let expiry = entry.field(CARD_EXPIRY).unwrap_or("");
+    // `None` for anything but digits, spaces and dashes: an imported field can hold any text, and
+    // the end of a text is not the end of a card number.
+    let digits = card_digits(number);
     Some(CardDto {
         holder: entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
-        number_last4: last_digits(number),
-        brand: card_digits(number)
-            .and_then(|digits| card_brand(&digits))
+        // A number too short to hide anything shows nothing.
+        number_last4: digits
+            .as_ref()
+            .filter(|digits| digits.len() > CARD_LAST_DIGITS)
+            .map(|digits| card_last4(digits).to_owned())
+            .unwrap_or_default(),
+        brand: digits
+            .as_ref()
+            .and_then(|digits| card_brand(digits))
             .map(|brand| brand.name().to_owned()),
-        expiry: expiry.to_owned(),
+        has_expiry: !expiry.is_empty(),
         expires: parse_card_expiry(expiry).map(|e| CardExpiryDto {
             month: e.month,
             year: e.year,
@@ -1060,7 +1056,7 @@ mod tests {
         let card = row(s.d).card.as_ref().unwrap();
         assert_eq!(card.number_last4, "1111");
         assert_eq!(card.brand.as_deref(), Some("Visa"));
-        assert_eq!(card.expiry, "12/30");
+        assert!(card.has_expiry);
         assert_eq!(
             card.expires,
             Some(CardExpiryDto {
@@ -1077,13 +1073,33 @@ mod tests {
         assert_eq!(entry_detail(&s.db, s.d).unwrap().card.as_ref(), Some(card));
     }
 
+    /// An imported card can hold any text in these fields, protected or not.
+    #[test]
+    fn a_card_row_never_carries_raw_expiry_or_number_text() {
+        for (number, expiry) in [
+            ("4111 1111 1111 PIN-hunter", "secret 12/30"),
+            ("hunter2", "see note"),
+            ("4111111111111111x", "ask Bob"),
+        ] {
+            let mut e = typed(entry("Imported"), "Card");
+            e.set_field(CARD_NUMBER, number, true);
+            e.set_field(CARD_EXPIRY, expiry, true);
+            let card = card_of(&e).unwrap();
+            assert_eq!(card.number_last4, "", "{number}");
+            assert_eq!(card.expires, None, "{expiry}");
+            assert!(card.has_number);
+            let json = serde_json::to_string(&card).unwrap();
+            assert!(!json.contains(expiry), "{json}");
+        }
+    }
+
     #[test]
     fn a_card_without_a_number_or_with_a_free_text_expiry_says_so() {
         let mut e = typed(entry("Gift"), "Card");
         e.set_field("MyPass.ExpiryDate", "never", false);
         let card = card_of(&e).unwrap();
         assert_eq!((card.brand, card.expires), (None, None));
-        assert_eq!(card.expiry, "never");
+        assert!(card.has_expiry);
         assert!(!card.has_number && !card.has_cvv);
     }
 
@@ -2040,7 +2056,7 @@ mod tests {
         let card = d.card.unwrap();
         assert_eq!(card.number_last4, "1111");
         assert_eq!(card.holder, "Alice A");
-        assert_eq!(card.expiry, "12/30");
+        assert!(card.has_expiry);
         assert!(card.has_cvv);
 
         let e = entry_detail(&s.db, s.e).unwrap();

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { CardDto } from "./bindings";
-import { cardExpired, cardSubtitle } from "./card-text";
+import { cardExpired, cardExpiryText, cardSubtitle } from "./card-text";
 
 const card = (over: Partial<CardDto> = {}): CardDto => ({
-  numberLast4: "4242", brand: "Visa", expiry: "11/28", expires: { month: 11, year: 2028 }, holder: "", hasNumber: true, hasCvv: false, ...over,
+  numberLast4: "4242", brand: "Visa", hasExpiry: true, expires: { month: 11, year: 2028 }, holder: "", hasNumber: true, hasCvv: false, ...over,
 });
 
 describe("card text", () => {
@@ -15,12 +15,18 @@ describe("card text", () => {
     expect(cardExpired(null)).toBe(false);
   });
 
+  it("an_expiry_that_is_not_a_date_never_reaches_the_subtitle", () => {
+    expect(cardSubtitle(card({ expires: null }), new Date(2026, 0, 1))).toBe("\u2022\u2022\u2022\u2022 4242");
+    expect(cardExpiryText({ month: 3, year: 2030 })).toBe("03/30");
+    expect(cardExpiryText(null)).toBe("");
+  });
+
   it("the_subtitle_drops_what_is_missing", () => {
     const now = new Date(2026, 0, 1);
     expect(cardSubtitle(card(), now)).toBe("\u2022\u2022\u2022\u2022 4242 \u00b7 11/28");
     expect(cardSubtitle(card({ numberLast4: "" }), now)).toBe("11/28");
-    expect(cardSubtitle(card({ expiry: "", expires: null }), now)).toBe("\u2022\u2022\u2022\u2022 4242");
-    expect(cardSubtitle(card({ numberLast4: "", expiry: "", expires: null }), now)).toBe("");
+    expect(cardSubtitle(card({ hasExpiry: false, expires: null }), now)).toBe("\u2022\u2022\u2022\u2022 4242");
+    expect(cardSubtitle(card({ numberLast4: "", hasExpiry: false, expires: null }), now)).toBe("");
     expect(cardSubtitle(card(), new Date(2029, 0, 1))).toBe("\u2022\u2022\u2022\u2022 4242 \u00b7 Expired");
   });
 });

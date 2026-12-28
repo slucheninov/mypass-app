@@ -418,8 +418,9 @@ pub struct CardDto {
     pub number_last4: String,
     /// The payment network by number prefix, absent when the prefix is unknown.
     pub brand: Option<String>,
-    /// The expiry as stored (free text).
-    pub expiry: String,
+    /// Whether an expiry is stored. When `expires` is absent too, its text is not a date and can
+    /// hold anything (an imported field), so it leaves only through a reveal.
+    pub has_expiry: bool,
     /// The expiry as a month, absent when the text is empty or no expiry date. The card is good
     /// through the end of that month; the UI compares it with the local date.
     pub expires: Option<CardExpiryDto>,

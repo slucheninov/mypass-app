@@ -428,8 +428,11 @@ export type CardDto_Deserialize = {
 	numberLast4: string,
 	/**  The payment network by number prefix, absent when the prefix is unknown. */
 	brand?: string | null,
-	/**  The expiry as stored (free text). */
-	expiry: string,
+	/**
+	 *  Whether an expiry is stored. When `expires` is absent too, its text is not a date and can
+	 *  hold anything (an imported field), so it leaves only through a reveal.
+	 */
+	hasExpiry: boolean,
 	/**
 	 *  The expiry as a month, absent when the text is empty or no expiry date. The card is good
 	 *  through the end of that month; the UI compares it with the local date.
@@ -445,8 +448,11 @@ export type CardDto_Serialize = {
 	numberLast4: string,
 	/**  The payment network by number prefix, absent when the prefix is unknown. */
 	brand: string | null,
-	/**  The expiry as stored (free text). */
-	expiry: string,
+	/**
+	 *  Whether an expiry is stored. When `expires` is absent too, its text is not a date and can
+	 *  hold anything (an imported field), so it leaves only through a reveal.
+	 */
+	hasExpiry: boolean,
 	/**
 	 *  The expiry as a month, absent when the text is empty or no expiry date. The card is good
 	 *  through the end of that month; the UI compares it with the local date.

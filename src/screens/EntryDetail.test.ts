@@ -862,6 +862,18 @@ describe("card visual", () => {
     expect(text().replace(/\s/g, "")).not.toContain(FIXTURE_CARD_NUMBER);
     expect(text()).not.toContain(FIXTURE_CARD_CVV);
   });
+
+  it("a_number_and_an_expiry_that_are_not_ones_stay_masked_until_revealed", async () => {
+    const odd = { ...card, number: "4111 call Bob", expiry: "see the safe" };
+    await open(backend([{ id: "e-odd-card", title: "Odd card", modified: 1, entryType: "card", card: odd }]), "e-odd-card");
+    await within(pane()).findByTestId("card-visual");
+    expect(document.body.innerHTML).not.toContain("Bob");
+    expect(document.body.innerHTML).not.toContain("safe");
+    await press(row(t("Expires")), "Reveal");
+    await waitFor(() => expect(row(t("Expires")).textContent).toContain("see the safe"));
+    await press(row(t("Card number")), "Reveal");
+    await waitFor(() => expect(row(t("Card number")).textContent).toContain("4111 call Bob"));
+  });
 });
 
 describe("copying", () => {

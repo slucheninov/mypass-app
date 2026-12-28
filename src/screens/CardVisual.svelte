@@ -2,7 +2,7 @@
   // The drawn card at the top of a payment card. It carries the entry's heading; everything else on
   // it repeats the rows below, so assistive technology skips it (the expired state is spoken).
   import type { CardDto } from "../lib/bindings";
-  import { cardExpired } from "../lib/card-text";
+  import { cardExpired, cardExpiryText } from "../lib/card-text";
   import { t } from "../lib/i18n/index.svelte";
 
   let { card, title, titleId }: { card: CardDto; title: string; titleId: string } = $props();
@@ -20,7 +20,7 @@
   </div>
   <div class="bottom" aria-hidden="true">
     <span class="holder">{card.holder}</span>
-    <span>{card.expiry}</span>
+    <span>{cardExpiryText(card.expires)}</span>
     {#if card.brand}<span class="brand" data-part="brand">{card.brand}</span>{/if}
   </div>
 </div>
