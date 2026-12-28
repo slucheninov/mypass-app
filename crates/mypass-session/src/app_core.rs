@@ -2310,6 +2310,37 @@ mod tests {
     }
 
     #[test]
+    fn list_codes_isolate_an_invalid_secret_and_do_not_extend_idle_time() {
+        let f = fx_open();
+        let broken = f.login("Broken", "pw");
+        let healthy = f.login("Working", "pw");
+        f.core
+            .session
+            .mutate(|db, _| {
+                for (id, value) in [(&broken, "%%% invalid %%%"), (&healthy, "JBSWY3DPEHPK3PXP")] {
+                    let entry = db.find_entry_mut(Uuid::parse_str(id).unwrap()).unwrap();
+                    entry.set_field(crate::fields::OTP, value, true);
+                }
+                Ok(())
+            })
+            .unwrap();
+        f.core
+            .settings_update(SettingsPatch {
+                auto_lock_idle_timeout: Some(crate::settings::IdleTimeout::OneMinute),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        f.clock.advance(Duration::from_secs(59));
+        let ids = [broken, healthy.clone(), healthy];
+        let codes = f.core.entry_totps(&ids).unwrap();
+        assert!(codes[0].is_none());
+        assert!(codes[1].is_some());
+        assert_eq!(codes[1], codes[2]);
+        f.clock.advance(Duration::from_secs(1));
+        assert_eq!(code(f.core.entry_totps(&ids)), ErrorCode::Locked,);
+    }
+
+    #[test]
     fn generator_copy_copies_value_and_records_history_when_url_given() {
         let f = fx_open();
         f.core
