@@ -233,6 +233,41 @@ fn validate_model(g: &Group, depth: usize, limit: usize) -> Result<()> {
     }
     Ok(())
 }
+impl Database {
+    /// Refuses an edit after which the XML elements would nest deeper than the reader accepts.
+    /// Imported groups may leave no room for an entry or its history below them, and the save
+    /// would only fail later, with the edit already live. A vault that is already too deep
+    /// accepts edits that do not deepen it.
+    pub fn check_edit_depth(&self, previous: &Self) -> Result<()> {
+        let next = group_xml_depth(&self.root, ROOT_GROUP_DEPTH);
+        if next > crate::format::limits::MAX_XML_DEPTH
+            && next > group_xml_depth(&previous.root, ROOT_GROUP_DEPTH)
+        {
+            return Err(KdbxError::InvalidOperation("XML depth".into()));
+        }
+        Ok(())
+    }
+}
+/// `KeePassFile/Root/Group`.
+const ROOT_GROUP_DEPTH: usize = 3;
+/// The deepest element the model writes for a node at `depth` itself: `Times` and `String` have
+/// children, and custom data adds `CustomData/Item/Key`.
+fn node_xml_depth(depth: usize, custom_data: &[CustomDataItem]) -> usize {
+    depth.saturating_add(if custom_data.is_empty() { 2 } else { 3 })
+}
+fn group_xml_depth(g: &Group, depth: usize) -> usize {
+    let entries = g.entries.iter().map(|e| entry_xml_depth(e, depth + 1));
+    let groups = g.groups.iter().map(|g| group_xml_depth(g, depth + 1));
+    entries
+        .chain(groups)
+        .fold(node_xml_depth(depth, &g.custom_data), usize::max)
+}
+fn entry_xml_depth(e: &Entry, depth: usize) -> usize {
+    e.history
+        .iter()
+        .map(|h| entry_xml_depth(h, depth + 2))
+        .fold(node_xml_depth(depth, &e.custom_data), usize::max)
+}
 fn validate_times(ts: impl Iterator<Item = Timestamp>) -> Result<()> {
     for t in ts {
         t.0.checked_add(Timestamp::EPOCH_OFFSET_SECS)
@@ -804,6 +839,59 @@ mod save_tests {
         assert_eq!(Database::open(&wire, &p).unwrap(), db);
         db.root = make_chain(94);
         assert!(matches!(db.save(&p),Err(KdbxError::InvalidOperation(ref s)) if s=="XML depth"));
+    }
+
+    /// The groups of an imported vault may be deeper than new ones, which leaves no room for the
+    /// elements of an entry below them. Such an edit must be refused when it is made: accepted,
+    /// it would block every later save.
+    #[test]
+    fn an_edit_that_cannot_be_encoded_for_its_depth_is_refused() {
+        let password = SecretString::from("p");
+        for (groups, history, custom, fits) in [
+            (93, true, false, true),
+            (94, true, false, false),
+            (94, false, true, true),
+            (95, false, false, true),
+            (95, false, true, false),
+            (96, false, false, false),
+        ] {
+            let mut group = Group::new("leaf", Timestamp(0));
+            let leaf = group.uuid;
+            for _ in 1..groups {
+                let mut parent = Group::new("parent", Timestamp(0));
+                parent.groups.push(group);
+                group = parent;
+            }
+            let mut before = make_db();
+            before.root = group;
+            let mut after = before.clone();
+            let mut entry = Entry::new(Timestamp(0));
+            entry.set_field("Title", "t", false);
+            if history {
+                entry.history.push(entry.clone());
+            }
+            if custom {
+                entry.custom_data.push(CustomDataItem {
+                    key: "k".into(),
+                    value: "v".into(),
+                    last_modified: None,
+                });
+            }
+            after.add_entry(leaf, entry, Timestamp(0)).unwrap();
+            let case = (groups, history, custom);
+            assert_eq!(after.save(&password).is_ok(), fits, "{case:?}: save");
+            assert_eq!(
+                after.check_edit_depth(&before).is_ok(),
+                fits,
+                "{case:?}: edit"
+            );
+            // A vault that is already too deep still accepts edits that do not deepen it.
+            assert!(
+                after.check_edit_depth(&after).is_ok(),
+                "{case:?}: unchanged"
+            );
+            assert!(before.check_edit_depth(&after).is_ok(), "{case:?}: repair");
+        }
     }
 
     #[test]

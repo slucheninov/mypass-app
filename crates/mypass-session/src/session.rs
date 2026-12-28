@@ -1481,6 +1481,7 @@ impl VaultSession {
             let mut draft = db.clone();
             let (result, changed) = f(&mut draft, now)?;
             if changed {
+                draft.check_edit_depth(db)?;
                 draft.check_edit_size_within(db, self.0.size_limit.load(Ordering::Relaxed))?;
                 *db = draft;
             }
