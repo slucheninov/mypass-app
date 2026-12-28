@@ -259,6 +259,12 @@ function cardFormModule() {
   return typeof mypassCardForm !== 'undefined' ? mypassCardForm : null;
 }
 
+// otp-boxes.js also loads after this file: a one-time code split over single-character boxes.
+function otpBoxesModule() {
+  if (typeof require === 'function') return require('./otp-boxes.js');
+  return typeof mypassOtpBoxes !== 'undefined' ? mypassOtpBoxes : null;
+}
+
 // A page's named form controls shadow the form's own members: with <input name="elements"> in a
 // form, form.elements is that input, and "contains" or "action" go the same way. Members a check
 // depends on are read from the prototype chain, never from the instance. The prototypes are this
@@ -313,9 +319,11 @@ function findFillableFields(root, options) {
   const fields = [];
 
   const cardNodes = options?.cardNodes || checkoutCardNodes(scope);
+  // The boxes of a split code are one code field, whatever their type.
+  const codeBoxes = otpBoxesModule()?.find(scope, { cardNodes })[0]?.nodes || [];
   // A password-masked CVC is a card field, not a password.
   const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
-    .filter(isFieldVisible).filter((input) => !cardNodes.has(input));
+    .filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !codeBoxes.includes(input));
   for (const password of passwords) {
     fields.push({ input: password, kind: 'password', isNewPassword: isNewPasswordCandidate(password, passwords) });
   }
@@ -325,7 +333,8 @@ function findFillableFields(root, options) {
     formScope.querySelectorAll(
       'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
     )
-  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isAddressContactField(input, formScope));
+  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !codeBoxes.includes(input)
+    && !isAddressContactField(input, formScope));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
   // password field IS present, its presence is itself strong evidence that the nearby text
@@ -340,7 +349,7 @@ function findFillableFields(root, options) {
   // An OTP input is type=text or type=tel, so it also satisfies the username selector
   // above and can win findBestUsernameInput on a 2FA-only page. Classify it as otp and
   // drop the duplicate rather than letting one element carry two icons.
-  const otp = findOtpField(scope, cardNodes);
+  const otp = codeBoxes[0] || findOtpField(scope, cardNodes);
   if (otp) {
     const duplicate = fields.findIndex((field) => field.input === otp);
     if (duplicate >= 0) fields.splice(duplicate, 1);

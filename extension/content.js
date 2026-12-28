@@ -30,6 +30,8 @@
         bridgeStatus: require('./shared/bridge-status.js'),
         base32: require('./shared/base32.js'),
         formDetection: require('./shared/form-detection.js'),
+        otpBoxes: require('./shared/otp-boxes.js'),
+        automaticCode: require('./shared/automatic-code.js'),
         addressForm: require('./shared/address-form.js'),
         registrationForm: require('./shared/registration-form.js'),
         cardForm: require('./shared/card-form.js'),
@@ -47,6 +49,8 @@
         bridgeStatus: mypassBridgeStatus,
         base32: mypassBase32,
         formDetection: mypassFormDetection,
+        otpBoxes: mypassOtpBoxes,
+        automaticCode: mypassAutomaticCode,
         addressForm: mypassAddressForm,
         registrationForm: mypassRegistrationForm,
         cardForm: mypassCardForm,
@@ -107,6 +111,9 @@
     // frame only (an embedded payment frame is a later stage).
     cardIcon: 'topOnly',
     cardCapture: 'topOnly',
+    // The code of the step after an explicit login fill. A frame also has to share the top page's
+    // origin (sharesTopOrigin, and the service worker checks it again).
+    automaticCode: 'allFrames',
     // The social sign-in click recording and the ring around the remembered button: the page's
     // own sign-in buttons (an embedded frame records nothing and is never ringed).
     socialSignIn: 'topOnly',
@@ -290,6 +297,7 @@
           const requestId = ++nextId;
           pending = { requestId, target, url, at: now };
           sendMessage({ ...message, inlineRequestId: requestId,
+            ...(target.kind === "otp" ? { codeOnly: true } : {}),
             ...(target.login && target.kind === 'username' && !target.companion ? { rememberLoginStep: true } : {}),
           });
         });
@@ -792,6 +800,17 @@
     const EventCtor = (view && view.Event) || Event;
     input.dispatchEvent(new EventCtor('input', { bubbles: true }));
     input.dispatchEvent(new EventCtor('change', { bubbles: true }));
+  }
+
+  // Writes a one-time code into the field, or one character per box when `input` is the first box of
+  // a split code. A lone single-character box takes nothing. Resolves to whether the code is there.
+  function writeOneTimeCode(input, code, stillCurrent) {
+    if (shared.otpBoxes.groupOf(input.ownerDocument, input)) {
+      return shared.otpBoxes.fill(input.ownerDocument, input, code, { stillCurrent });
+    }
+    if (shared.otpBoxes.isSingle(input)) return Promise.resolve(false);
+    setNativeValue(input, code);
+    return Promise.resolve(input.value === code);
   }
 
   function createAutofillOfferPage({
@@ -2992,7 +3011,7 @@
           if (root) shared.cardForm.fillSelection(root, chosen, card, shared.addressForm.setNativeAddressValue, { stillCurrent });
           // A page may format the number as it is written ("4242 4242 ..."): compare digits.
           const number = chosen.controls.find((control) => control.kind === 'number');
-          if (number && String(number.node.value || '').replace(/[\s-]/g, '') === card.number) {
+          if (number && shared.cardForm.numberText(number).replace(/[\s-]/g, '') === card.number) {
             cardFilledNumbers.set(number.node, card.number);
           }
         },
@@ -3404,7 +3423,11 @@
           }
         }
         if (message.totp && writable(otpInput)) {
-          setNativeValue(otpInput, message.totp);
+          const filledPage = location.href;
+          void writeOneTimeCode(otpInput, message.totp, () => location.href === filledPage);
+        }
+        if (message.password && message.fillTarget !== 'newPassword') {
+          automaticCodePage.noteLoginFill(message.totp ? otpInput : null);
         }
         // Opt-in only. click() is not a trusted user click; some sites ignore it.
         // A generated password (fillTarget newPassword) and a code-only fill do not submit.
@@ -3424,6 +3447,24 @@
       }
     }
 
+    // The one-time code of the step after a login the user filled (shared/automatic-code.js).
+    function sharesTopOrigin() {
+      try {
+        return window.top.location.origin === location.origin;
+      } catch {
+        return false;
+      }
+    }
+    const automaticCodePage = shared.automaticCode.createPage({
+      document, location, send: sendRuntimeMessage, write: writeOneTimeCode,
+      enabled: () => autofillSettingsReady && pageAutofillSettings.fillOneTimeCodes === true
+        && runsHere('automaticCode') && location.protocol === 'https:' && sharesTopOrigin(),
+      find: () => shared.automaticCode.findTarget(document, shared),
+    });
+    document.addEventListener('input', automaticCodePage.noteEdit, true);
+    document.addEventListener('focusin', automaticCodePage.sweepSoon, true);
+    document.addEventListener('visibilitychange', automaticCodePage.sweepSoon, true);
+
     function loadPageAutofillSettings() {
       const key = shared.autofillSettings.AUTOFILL_SETTINGS_KEY;
       const offerKey = 'autofillOfferEnabled';
@@ -3438,6 +3479,7 @@
         pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value?.[key]);
         autofillSettingsReady = true;
         attachIcons();
+        automaticCodePage.sweep();
         scanTotpBanner();
       };
       const storage = chrome.storage && chrome.storage.local;
@@ -3583,6 +3625,7 @@
     mutationObserver = observeTotpCandidates(
       state, () => {
         attachIcons();
+        automaticCodePage.sweep();
         if (autofillSettingsReady) offerPage?.sweep();
       }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
     );
@@ -3709,7 +3752,7 @@
       scoreUsernameLikeness, findBestUsernameInput, hostnameMatches, fillTargetMatches, scoreOtpLikeness, findOtpField,
       isFieldVisible, findFillableFields, findLoginForm, resolveFillTargets, resolveApplyFillTargets,
       isNewPasswordCandidate, fillGeneratedPassword, snapshotRegistration, createRegistrationSubmitWatcher, showSaveHintToast,
-      createInlineFillIntent, snapshotLoginSelection, applyInlineCredential, setNativeValue, createAutofillOfferPage, createSocialSaveCardPage,
+      createInlineFillIntent, snapshotInlineControl, snapshotLoginSelection, applyInlineCredential, setNativeValue, writeOneTimeCode, createAutofillOfferPage, createSocialSaveCardPage,
       detectOtpauthLink, detectOtpauthText, isBase32Secret, detectManualSetupKey,
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,

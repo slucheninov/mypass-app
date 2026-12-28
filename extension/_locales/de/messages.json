@@ -651,6 +651,12 @@
   "autoSubmitHelper": {
     "message": "Nach dem Ausfüllen von Zugangsdaten durch MyPass die Anmeldeschaltfläche des Formulars anklicken. Ein generiertes Passwort wird nicht abgesendet."
   },
+  "fillOneTimeCodesTitle": {
+    "message": "Einmalcodes automatisch ausfüllen"
+  },
+  "fillOneTimeCodesHelper": {
+    "message": "Nachdem MyPass Zugangsdaten mit Einmalcode ausgefüllt hat, wird der Code bis zu zwei Minuten lang auch im nächsten Schritt derselben Website ausgefüllt. Er wird nie automatisch abgesendet."
+  },
   "passkeyOfferTitle": {
     "message": "Anmeldung mit Passkey anbieten"
   },

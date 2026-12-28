@@ -175,6 +175,11 @@ function sendNativeMessage(message, offerCurrent) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
+      automaticCodes.adopt(response);
+      if (response.type === "locked" || response.type === "pairingRequired" || nativeConnectionUnavailable(response)
+        || (message.type === "lockVault" && response.type === "ok")
+        || (response.type === "passkeyProxyStatus" && message.type === "getPasskeyProxyStatus"
+          && (response.unlocked !== true || response.paired !== true))) automaticCodes.clear();
       // The native refusal revokes requests made under this pairing even if local key
       // removal fails or has not yet fired a storage change.
       if (response.type === "pairingRequired" && message.pairing) paymentCardRevision++;
@@ -286,6 +291,8 @@ const socialSignIn = typeof require === 'function'
 // browser UI language applies.
 const i18n = typeof require === 'function' ? require('./shared/i18n.js') : mypassI18n;
 const paymentCard = typeof require === 'function' ? require('./shared/payment-card.js') : mypassPaymentCard;
+const automaticCodes = (typeof require === 'function' ? require('./shared/automatic-code.js') : mypassAutomaticCode)
+  .createStore({ enabled: () => autofillSettingOn("fillOneTimeCodes"), sameSite: paymentCard.mayShareSite });
 
 // Pure decision function so the branch selection is unit-testable without a chrome.tabs
 // mock. `manifest.json` grants only `activeTab` (no `host_permissions`), and Chrome only
@@ -352,6 +359,7 @@ function buildApplyFillMessage(credentialResponse, requestUrl) {
 // password into a field the user never chose. frameId: 0 keeps the credential in the one
 // document the popup was actually acting on.
 function sendApplyFill(tabId, credentialResponse, requestUrl) {
+  void automaticCodes.arm(tabId, credentialResponse, requestUrl);
   chrome.tabs.sendMessage(
     tabId,
     buildApplyFillMessage(credentialResponse, requestUrl),
@@ -379,6 +387,9 @@ function sendApplyFill(tabId, credentialResponse, requestUrl) {
 // popup branch has no sender.frameId/documentId and scopes to frameId 0 instead, see
 // sendApplyFill above.
 function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, correlation) {
+  void isTopOrSameOriginFrame(tabId, sender.frameId, requestUrl).then((own) => {
+    if (own) void automaticCodes.arm(tabId, credentialResponse, requestUrl);
+  });
   const message = { ...buildApplyFillMessage(credentialResponse, requestUrl), ...correlation };
   chrome.tabs.sendMessage(
     tabId,
@@ -482,6 +493,7 @@ function deliverGeneratedOrFilled(message, sender, sendResponse, response, previ
       : Promise.resolve();
   recorded.then(() => {
     if (message.type === "fillCredential" && response && response.type === "credential") {
+      if (message.codeOnly === true) automaticCodes.forget(response);
       relayFillToActiveTab(response, message.url, sender, message.inlineRequestId);
       sendResponse(stripCredentialSecrets(response));
       return;
@@ -1680,10 +1692,51 @@ async function cardFill(message, sender) {
   return card ? { type: "card", card } : cardError("card_unavailable");
 }
 
-async function cardAutofillEnabled() {
+function cardAutofillEnabled() {
+  return autofillSettingOn("showCards");
+}
+
+// Whether an autofill setting is on. A setting that cannot be read counts as off.
+async function autofillSettingOn(name) {
   const key = autofillSettings.AUTOFILL_SETTINGS_KEY;
   const stored = await readProfileStorage(chrome.storage?.local, [key]).catch(() => null);
-  return stored !== null && autofillSettings.normalizeAutofillSettings(stored[key]).showCards;
+  return stored !== null && autofillSettings.normalizeAutofillSettings(stored[key])[name] === true;
+}
+
+// --- The one-time code of the step after a login fill (shared/automatic-code.js) --------------
+//
+// The page asks without a click, so everything here comes from the worker's own record of an
+// explicit fill in that tab and from Chrome's sender, never from the message.
+const AUTOMATIC_CODE_NONE = { type: "none" };
+
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch (_) {
+    return false;
+  }
+}
+
+// The top frame, or a frame of the same origin as the tab's top document.
+async function isTopOrSameOriginFrame(tabId, frameId, url) {
+  if (frameId === 0) return true;
+  const top = await chrome.webNavigation?.getFrame?.({ tabId, frameId: 0 }).catch(() => null);
+  return !!top && sameOrigin(top.url, url);
+}
+
+async function claimAutomaticCode(sender) {
+  if (!isContentScriptSender(sender) || !Number.isInteger(sender.tab.id) || !Number.isInteger(sender.frameId)
+    || !sender.documentId || (sender.documentLifecycle && sender.documentLifecycle !== "active")
+    || !socialSignIn.isHttpsUrl(sender.url) || !sameOrigin(sender.origin, sender.url)
+    || !(await isTopOrSameOriginFrame(sender.tab.id, sender.frameId, sender.url))) return AUTOMATIC_CODE_NONE;
+  const revision = automaticCodes.revision();
+  const handle = await automaticCodes.claim(sender.tab.id, sender.url);
+  if (!handle || !(await autofillSettingOn("fillOneTimeCodes"))) return AUTOMATIC_CODE_NONE;
+  const response = await sendNativeMessageWithPairing({ type: "getAutomaticTotp", id: handle, url: sender.url },
+    () => (revision === automaticCodes.revision() ? undefined : AUTOMATIC_CODE_NONE));
+  if (revision !== automaticCodes.revision() || response?.type !== "totp" || typeof response.code !== "string"
+    || !/^[0-9A-Za-z]{4,10}$/.test(response.code)) return AUTOMATIC_CODE_NONE;
+  return { type: "automaticCode", code: response.code };
 }
 
 // --- Pending prompts: save a login, save a 2FA seed, open settings ---------------------------
@@ -4079,6 +4132,7 @@ function wirePageOfferCleanup() {
   }
   function retire({ tabId, frameId, url, documentId }) {
     if (frameId !== 0) return;
+    automaticCodes.navigated(tabId, url);
     retireTab(tabId);
     const sheet = paymentCardSheets.get(tabId);
     if (sheet && (sheet.documentId !== documentId || paymentCard.pathKey(url) !== paymentCard.pathKey(sheet.pageUrl))) {
@@ -4087,6 +4141,7 @@ function wirePageOfferCleanup() {
   }
   function removeTab(tabId) {
     paymentCardWaiters.delete(tabId);
+    automaticCodes.revokeTab(tabId);
     retireTab(tabId);
     retireCardSaveSheet(paymentCardSheets.get(tabId));
     if (chrome.storage?.session) void withPaymentCardStore((records) => {
@@ -4106,6 +4161,9 @@ function wirePageOfferCleanup() {
       revokeLoginUpdates();
       revokeSocialSaveCards();
     }
+    if (pairingChanged || changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.fillOneTimeCodes === false) {
+      automaticCodes.clear();
+    }
     if (pairingChanged || changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.showCards === false) {
       void clearPaymentCards()?.catch(() => {});
     }
@@ -4121,6 +4179,10 @@ async function requestInlineUnlock(sender) {
 }
 
 function handleRuntimeMessage(message, sender, sendResponse) {
+  if (message?.type === "claimAutomaticCode") {
+    claimAutomaticCode(sender).then(sendResponse, () => sendResponse(AUTOMATIC_CODE_NONE));
+    return true;
+  }
   if (["cardCapture", "cardSaveRequest", "cardSaveVisible", "cardSaveAction"].includes(message?.type)) {
     const capture = message.type === "cardCapture";
     const operation = capture ? capturePaymentCard(message, sender)
@@ -4472,8 +4534,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  // Keep the inline correlation id inside the extension and derive the browse audience here.
-  const { inlineRequestId, forPopup, passwordStep, rememberLoginStep, inlinePreference, ...nativeMessage } = message;
+  // Keep the inline correlation id and field kind inside the extension and derive the browse audience here.
+  const { inlineRequestId, codeOnly, forPopup, passwordStep, rememberLoginStep, inlinePreference, ...nativeMessage } = message;
   const isSiteLookup = message.type === "getCredentials";
   if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isToolbarPopup(sender)) {
     nativeMessage.forPopup = true;
@@ -4709,6 +4771,7 @@ if (typeof module !== "undefined") {
     resetSocialSignInStateForTests,
     resetPaymentCardStateForTests,
     sweepPaymentCards,
+    automaticCodes,
     PAYMENT_CARD_PENDING_KEY,
     PAYMENT_CARD_NEVER_KEY,
     SOCIAL_SIGN_IN_PENDING_KEY,

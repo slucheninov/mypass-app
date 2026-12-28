@@ -655,6 +655,12 @@
   "autoSubmitHelper": {
     "message": "Click the form's sign-in button after MyPass fills a login and password. A generated password is not submitted."
   },
+  "fillOneTimeCodesTitle": {
+    "message": "Fill one-time codes automatically"
+  },
+  "fillOneTimeCodesHelper": {
+    "message": "After you fill a login that has a one-time code, MyPass fills the code on the next step of the same site for up to two minutes. It never submits the code."
+  },
   "passkeyOfferTitle": {
     "message": "Offer to sign in with a passkey"
   },

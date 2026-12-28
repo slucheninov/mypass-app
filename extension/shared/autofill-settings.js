@@ -15,6 +15,8 @@ var mypassAutofillSettings = (function () {
       showLogins: true,
       showCards: true,
       showAddresses: true,
+      // The one-time code of the step after a login the user filled (shared/automatic-code.js).
+      fillOneTimeCodes: true,
       // Clicking Sign in is new. Leave it off so a fill still only writes fields.
       autoSubmit: false
     };
@@ -33,6 +35,7 @@ var mypassAutofillSettings = (function () {
       showLogins: flag('showLogins'),
       showCards: flag('showCards'),
       showAddresses: flag('showAddresses'),
+      fillOneTimeCodes: flag('fillOneTimeCodes'),
       autoSubmit: flag('autoSubmit')
     };
   }
