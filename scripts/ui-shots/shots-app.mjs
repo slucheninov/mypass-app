@@ -42,7 +42,7 @@ const barIsFree = async (page) => {
     return [...document.querySelectorAll("form.editor .commit button")].filter((button) => {
       const b = box(button);
       const covered = captions.some((c) => b.left < c.right && b.right > c.left && b.top < c.bottom && b.bottom > c.top);
-      return covered || b.left < pane.left || b.right > pane.right || button.scrollWidth > button.clientWidth;
+      return covered || b.left < pane.left + 8 || b.right > pane.right - 8 || button.scrollWidth > button.clientWidth;
     }).map((button) => button.textContent.trim());
   });
   if (hits.length > 0) throw new Error(`covered or cut: ${hits.join(", ")}`);

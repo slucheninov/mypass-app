@@ -487,6 +487,16 @@
       padding-right: 14px;
       padding-bottom: var(--space-3);
     }
+    /* Each button wraps on its own, so Cancel stays beside the title when only Save needs a line. */
+    .commit {
+      display: contents;
+    }
+    .commit > :global(button) {
+      margin-left: auto;
+    }
+    .name + .commit > :global(button:first-child) {
+      margin-left: 0;
+    }
   }
   h2 {
     flex: 0 1 auto;
