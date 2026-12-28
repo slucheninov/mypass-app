@@ -640,6 +640,8 @@ change is done.
   a trusted edit of the username it filled. The bridge
   promotes the selected account for a password step only when both HTTPS URLs share the same
   PSL-based matching site and the account is still a valid matching Login with a password.
+  A toolbar fill goes to the document the popup opened on, also when that document has rewritten its
+  URL on the same origin meanwhile. The bridge matches the Login against the URL at the click.
   The visible tab can discover open shadow roots once per second and on debounced mutations. One
   walk inspects at most 4,096 elements across light and shadow DOM, observes up to 24 open roots,
   and descends at most six shadow levels. Detection and fill run within the control's root,

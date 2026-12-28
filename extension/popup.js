@@ -708,6 +708,7 @@ if (typeof document !== 'undefined') {
   let hostedCardView = 0;
   let hostedCardPort = null;
   let currentTabId = null;
+  let currentDocumentId = null;
   let hostedCardScan = 0;
   let hostedCardCandidate = false;
   let hostedCardActionAllowed = false;
@@ -1409,7 +1410,10 @@ if (typeof document !== 'undefined') {
         } else if (openSavedUrl) {
           openSavedEntry(credential, !!options.passkeyOnly);
         } else {
-          chrome.runtime.sendMessage({ type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId }, () => window.close());
+          chrome.runtime.sendMessage({
+            type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId,
+            ...(currentDocumentId && { popupDocumentId: currentDocumentId }),
+          }, () => window.close());
         }
       };
       const totpUrl = openSavedUrl ? credential.url : url;
@@ -1515,9 +1519,18 @@ if (typeof document !== 'undefined') {
     if (event.key === 'Enter' && !codeEntry.hidden) submitPairingCode();
   });
 
+  // Lets a fill follow this document when the page rewrites its URL while the popup is open.
+  async function rememberDocument(tabId, url) {
+    if (tabId === null || !chrome.webNavigation?.getFrame) return;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (frame?.url === url && tabId === currentTabId && url === currentTabUrl) currentDocumentId = frame.documentId;
+  }
+
   function loadForActiveTab(tab) {
     currentTabUrl = tab && isSiteUrl(tab.url) ? tab.url : null;
     currentTabId = Number.isInteger(tab?.id) && popupUrlMatch.isHttpsAddressPage(currentTabUrl) ? tab.id : null;
+    currentDocumentId = null;
+    void rememberDocument(currentTabId, currentTabUrl);
     hostedCardCandidate = false;
     hostedCardOpen.hidden = true;
     void refreshHostedCardAction();

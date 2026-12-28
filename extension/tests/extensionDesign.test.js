@@ -132,6 +132,7 @@ test('the Fill button keeps the tab captured when the toolbar popup opened', asy
   let activeTab = openingTab;
   const popup = openPopup({
     getActiveTab: () => activeTab,
+    webNavigation: { getFrame: async () => ({ documentId: 'opening-doc', url: openingTab.url }) },
     reply(message) { return message.type === 'getCredentials' ? result([login]) : {}; },
   });
   await popup.advance(0);
@@ -142,5 +143,20 @@ test('the Fill button keeps the tab captured when the toolbar popup opened', asy
   fill.events.click[0]({ isTrusted: true, stopPropagation() {} });
   assert.deepEqual(popup.sent.at(-1), {
     type: 'fillCredential', id: login.id, url: openingTab.url, popupTabId: openingTab.id,
+    popupDocumentId: 'opening-doc',
   });
+});
+
+test('the Fill button names no document when the page moved on before the popup read it', async () => {
+  const tab = { id: 17, url: 'https://example.com/sign-in' };
+  const popup = openPopup({
+    getActiveTab: () => tab,
+    webNavigation: { getFrame: async () => ({ documentId: 'later-doc', url: 'https://example.com/other' }) },
+    reply(message) { return message.type === 'getCredentials' ? result([login]) : {}; },
+  });
+  await popup.advance(0);
+  const [row] = popup.el('list').children;
+  const fill = row.children.find((child) => child.className === 'credential-actions').children[0];
+  fill.events.click[0]({ isTrusted: true, stopPropagation() {} });
+  assert.equal(popup.sent.at(-1).popupDocumentId, undefined);
 });

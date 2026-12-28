@@ -380,6 +380,46 @@ test('a toolbar fill keeps its original tab through a transient window focus los
   assert.equal(f.delivered.length, 1, 'a replacement document must not receive the outstanding fill');
 });
 
+test('a toolbar fill follows its document through an SPA route change', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  const originalGet = chrome.tabs.get;
+  chrome.tabs.get = async id => id === f.tab.id ? { ...f.tab, active: true } : null;
+  t.after(() => { chrome.tabs.get = originalGet; });
+  const popup = { id: 'mypass', url: chrome.runtime.getURL('popup.html') };
+  const request = { type: 'fillCredential', id: 'ordinary', url: f.sender.url,
+    popupTabId: f.tab.id, popupDocumentId: 'live-doc' };
+  const routed = f.sender.url + '/password?step=2';
+
+  f.page.url = routed;
+  assert.equal((await f.invoke(request, popup)).type, 'ok');
+  await new Promise(setImmediate);
+  assert.deepEqual(f.native, [{ type: 'fillCredential', id: 'ordinary', url: routed }],
+    'the bridge matches the entry against the live URL');
+  assert.deepEqual(f.delivered.map(({ options }) => options), [{ frameId: 0, documentId: 'live-doc' }]);
+  assert.equal(f.delivered[0].message.url, routed);
+
+  // The route may also change while the bridge is answering.
+  f.state.fill = (reply) => {
+    f.page.url = f.sender.url + '/later';
+    reply({ type: 'credential', username: 'alice', password: 'private' });
+  };
+  assert.equal((await f.invoke(request, popup)).type, 'ok');
+  await new Promise(setImmediate);
+  assert.equal(f.delivered.length, 2);
+
+  for (const change of [
+    { documentId: 'replacement' }, { url: 'https://other.example/login' }, { url: 'http://example.com/login' },
+    { documentLifecycle: 'cached' },
+  ]) {
+    const before = { ...f.page };
+    Object.assign(f.page, change);
+    assert.equal((await f.invoke(request, popup)).type, 'error', JSON.stringify(change));
+    Object.assign(f.page, before);
+  }
+  assert.equal(f.native.length, 2);
+});
+
 test('offer authorization binds browser sender and the chosen selection before one scoped fill', async (t) => {
   const f = offerFixture();
   t.after(f.restore);

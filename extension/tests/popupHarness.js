@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.com/', clipboard,
-  getActiveTab = () => ({ url: tabUrl }),
+  getActiveTab = () => ({ url: tabUrl }), webNavigation,
 } = {}) {
   const elements = new Map();
   const listeners = {};
@@ -73,6 +73,7 @@ function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.
       },
     },
     tabs: { query: (_, cb) => cb([getActiveTab()]) },
+    webNavigation,
     windows: { create: (options, cb) => { windowsCreated.push(options.url); cb?.(); } },
   });
   function schedule(fn, delay, repeat) {

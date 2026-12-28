@@ -235,6 +235,16 @@ export function scenarios(browser, bridge, artifact) {
     await inline('user');
     return values(page, { user: 'alice', pass: '' });
   });
+  test('login-popup-route-change', 'A toolbar fill follows its document through a route change', async () => {
+    await go('/controlled');
+    await until('content scripts loaded', async () => await page.locator('[data-mypass-inline-icon]').count() > 0);
+    const popup = await browser.popup();
+    await popup.locate('#list li .credential-title', 'Lab alice');
+    await page.evaluate(() => history.pushState({}, '', '/controlled?step=2'));
+    await popup.click('#list li .credential-title', 'Lab alice');
+    await until('the filled password', async () => await page.locator('#pass').inputValue() === credentials.pass);
+    return values(page, credentials);
+  });
   test('login-late', 'SPA inserts its form after load', async () => {
     await go('/late');
     await page.locator('#insert').click();

@@ -627,9 +627,9 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequ
 
   if (inlineRequestId !== undefined) return;
   if (popupTarget) {
-    void popupCodeTarget(popupTarget.url, popupTarget.tab.id).then((current) => {
+    void popupCodeTarget(popupTarget.url, popupTarget.tab.id, popupTarget.documentId).then((current) => {
       if (current?.documentId === popupTarget.documentId) {
-        sendApplyFill(popupTarget.tab.id, credentialResponse, requestUrl, popupTarget);
+        sendApplyFill(popupTarget.tab.id, credentialResponse, current.url, current);
       }
     });
     return;
@@ -1824,12 +1824,15 @@ async function currentCodeDocument(sender) {
   }
 }
 
-async function popupCodeTarget(url, tabId) {
+// A single-page app may rewrite its URL while the popup is open. The document the popup opened on
+// is still the right target then, as long as its origin is the same.
+async function popupCodeTarget(url, tabId, documentId) {
   if (!Number.isInteger(tabId) || !urlMatch.isHttpsAddressPage(url)) return null;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (tab?.active !== true) return null;
   const frame = await chrome.webNavigation?.getFrame?.({ tabId, frameId: 0 }).catch(() => null);
-  if (!frame?.documentId || frame.url !== url || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return null;
+  const live = frame?.url === url || (typeof documentId === "string" && frame?.documentId === documentId && sameOrigin(frame.url, url));
+  if (!frame?.documentId || !live || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return null;
   return { tab, frameId: 0, documentId: frame.documentId, url: frame.url };
 }
 
@@ -4873,7 +4876,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   }
 
   // Keep routing and inline correlation inside the extension and derive the browse audience here.
-  const { inlineRequestId, codeOnly, forPopup, passwordStep, rememberLoginStep, inlinePreference, popupTabId, ...nativeMessage } = message;
+  const { inlineRequestId, codeOnly, forPopup, passwordStep, rememberLoginStep, inlinePreference, popupTabId, popupDocumentId, ...nativeMessage } = message;
   const isSiteLookup = message.type === "getCredentials";
   if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isToolbarPopup(sender)) {
     nativeMessage.forPopup = true;
@@ -4923,11 +4926,13 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   (async () => {
     const popupFill = message.type === "fillCredential" && !sender?.tab && isToolbarPopup(sender);
     // The toolbar may temporarily have no current window in the worker while it owns focus.
-    const popupTarget = popupFill ? await popupCodeTarget(message.url, popupTabId) : null;
+    const popupTarget = popupFill ? await popupCodeTarget(message.url, popupTabId, popupDocumentId) : null;
     if (popupFill && !popupTarget) {
       sendResponse({ type: "error", message: "invalid_request" });
       return;
     }
+    // The bridge matches the entry against the page's current URL.
+    if (popupTarget) nativeMessage.url = popupTarget.url;
     const response = await sendNativeMessageWithPairing(nativeMessage);
     deliverGeneratedOrFilled(message, sender, sendResponse, response, false, step, popupTarget);
   })().catch(() => sendResponse({ type: "error", message: "invalid_request" }));
