@@ -17,11 +17,12 @@
     { value: "Work", label: t("Work") },
     { value: "Other", label: t("Other") },
   ]);
+  const label = $derived(labels.some((option) => option.value === address.label) ? address.label : "Other");
 </script>
 
 <Card label={t("Details")}>
   <FieldRow label={t("Label")}>
-    <Select bare value={address.label} options={labels} label={t("Label")} onchange={(v) => (address.label = v)} />
+    <Select bare value={label} options={labels} label={t("Label")} onchange={(v) => (address.label = v)} />
   </FieldRow>
   <TextField bare label={t("Full Name")} bind:value={address.fullName} autocomplete="name" />
   <FieldPair>

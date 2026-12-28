@@ -311,12 +311,12 @@
     if (resync) void follow();
   }
 
-  // Mod+Enter saves, Escape cancels. A dialog of the editor (websites, group picker, discard) owns
+  // Mod+S and Mod+Enter save, Escape cancels. A dialog of the editor (group picker, discard) owns
   // its own keys: the event is ignored when it comes from inside one.
   function onkeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.isComposing) return;
     if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if ((event.metaKey || event.ctrlKey) && (event.key === "Enter" || event.key.toLowerCase() === "s")) {
       event.preventDefault();
       void save();
     } else if (event.key === "Escape") {
@@ -344,7 +344,7 @@
       </div>
       <div class="commit">
         <Button disabled={saving} onclick={cancel}>{t("Cancel")}</Button>
-        <Button variant="primary" disabled={saving} onclick={() => void save()}>
+        <Button variant="primary" disabled={saving} aria-keyshortcuts="Meta+S Control+S Meta+Enter Control+Enter" onclick={() => void save()}>
           {entryInBin && !entryGone ? t("Restore and save") : t("Save")}
         </Button>
       </div>

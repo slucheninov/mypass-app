@@ -67,6 +67,20 @@ describe("login form", () => {
     expect(fake.state.entries.at(-1)?.summary.title).toBe("Home");
   });
 
+  it("shows the backend fallback for an unlabeled address without dirtying the editor", async () => {
+    const fake = backendWith();
+    const newModel = fake.handlers.entryNewModel;
+    fake.handlers.entryNewModel = async (args) => {
+      const model = await newModel(args);
+      if (model.address) model.address.label = "";
+      return model;
+    };
+    await openNew(fake, "address");
+    const label = screen.getByRole("combobox", { name: "Label" }) as HTMLSelectElement;
+    expect(label.selectedOptions[0]?.textContent).toBe("Other");
+    expect(calls(fake, "appSetEditorDirty")).toHaveLength(0);
+  });
+
   it("password_field_accepts_value_from_generator_callback", async () => {
     const fake = createFakeBackend({ session: "unlocked" });
     const model = await (async () => {
@@ -256,6 +270,15 @@ describe("editor dirty report", () => {
     await waitFor(() => expect(reported(fake)).toEqual([true]));
     await user().click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(navigation.editModel).toBeNull());
+    await waitFor(() => expect(reported(fake)).toEqual([true, false]));
+  });
+
+  it.each(["Meta", "Control"])("saves with %s+S and resets the dirty report", async (modifier) => {
+    const fake = backendWith();
+    await openNew(fake, "login");
+    await user().type(field("Title"), "Bank");
+    await user().keyboard(`{${modifier}>}s{/${modifier}}`);
+    await waitFor(() => expect(savedModel(fake)?.title).toBe("Bank"));
     await waitFor(() => expect(reported(fake)).toEqual([true, false]));
   });
 
