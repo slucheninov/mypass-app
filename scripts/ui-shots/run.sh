@@ -5,6 +5,7 @@
 #   bash scripts/ui-shots/run.sh                    # everything in Chromium, plus the app in WebKit
 #   bash scripts/ui-shots/run.sh --only detail      # only shots whose name contains "detail" (a comma separates several)
 #   bash scripts/ui-shots/run.sh --engine chromium  # one engine (chromium or webkit)
+#   MYPASS_SHOTS_PORT=1441 bash scripts/ui-shots/run.sh   # beside a run in another checkout
 #
 # It never starts the MyPass app and never reads a vault, the Keychain or a browser profile: the
 # data is the fictitious set in seed.ts and every browser is a fresh, empty Playwright context.

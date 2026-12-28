@@ -1,7 +1,7 @@
 // The dev-only entry of the screenshot lab: the real roots, stores and stylesheet of src/main.ts on
 // the fake backend of the unit tests, filled with seed.ts. The scenario comes from the query string:
 //   ?window=main|settings|tray-panel  &session=locked|unlocked|noVault  &theme=light|dark
-//   &vault=empty  &recents=none  &device=touchId|failed  &trouble=1  &update=1  &lang=en|uk|ru|de  &os=macos|windows
+//   &vault=empty|clean  &recents=none  &device=touchId|failed  &trouble=1  &update=1  &lang=en|uk|ru|de  &os=macos|windows
 // The page is driven from outside through `window.lab` (capture.mjs).
 import { mockWindows } from "@tauri-apps/api/mocks";
 import type { EntryEditModel_Serialize, Language, SessionState } from "../../src/lib/bindings";
@@ -48,7 +48,12 @@ if (state !== "noVault") {
 }
 s.duplicateGroups = [
   { domain: "oakpine.example", memberIds: ["l-shop1", "l-shop2"] },
+  { domain: "nordpost.example", memberIds: ["l-post1", "l-post2"] },
 ];
+if (query.get("vault") === "clean") {
+  s.duplicateGroups = [];
+  for (const entry of s.entries) entry.summary.flags = [];
+}
 s.recents = [
   { path: VAULT, fileName: "Nora.kdbx", exists: true },
   { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/Studio Maple shared.kdbx`, fileName: "Studio Maple shared.kdbx", exists: true },

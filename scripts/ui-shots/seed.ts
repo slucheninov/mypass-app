@@ -92,8 +92,11 @@ const SPECS: EntrySpec[] = [
   { id: "l-booking", title: "Booking", subtitle: "nora@lindqvist.example", groupId: TRAVEL, password: "8sKd!wP0xz", urls: ["https://www.booking.com"], modified: ago(63) },
   { id: "l-aws", title: "AWS (production)", subtitle: "nora.admin", groupId: SERVERS, hasTotp: true, password: "Gd7$hs8Hw!lqP3nZ", urls: ["https://console.aws.amazon.com"], modified: ago(5), usageCount: 120 },
   { id: "l-grafana", title: "Grafana", subtitle: "nora@studio-maple.example", groupId: SERVERS, password: "s8!kdLw92nZ", urls: ["https://grafana.studio-maple.example"], signIn: { provider: "github", lastUsed: ago(4) }, modified: ago(14), usageCount: 51 },
-  { id: "l-shop1", title: "Oak & Pine Store", subtitle: "nora@lindqvist.example", password: "PineCone!22", urls: ["https://shop.oakpine.example"], modified: ago(33) },
-  { id: "l-shop2", title: "oakpine.example", subtitle: "nora.lindqvist@mail.example", password: "PineCone!22", urls: ["https://oakpine.example/account"], flags: ["reused"], modified: ago(320) },
+  // One account saved twice: the older copy has another password, a note and a field of its own.
+  { id: "l-shop1", title: "Oak & Pine Store", subtitle: "nora@lindqvist.example", password: "PineCone!22", urls: ["https://shop.oakpine.example"], hasTotp: true, modified: ago(33) },
+  { id: "l-shop2", title: "oakpine.example", subtitle: "nora@lindqvist.example", groupId: FAMILY, password: "pinecone22", urls: ["https://shop.oakpine.example", "https://oakpine.example/account"], notes: "Loyalty number is on the back of the paper card.", customFields: [{ key: "Loyalty number", value: "3301-774", protected: false }, { key: "Gift card PIN", value: "4471", protected: true }], modified: ago(320) },
+  { id: "l-post1", title: "Nordpost", subtitle: "nora@lindqvist.example", password: "Parcel-Lantern-60", urls: ["https://my.nordpost.example"], flags: ["reused"], modified: ago(15) },
+  { id: "l-post2", title: "Nordpost (imported)", subtitle: "nora@lindqvist.example", password: "Parcel-Lantern-60", urls: ["https://my.nordpost.example"], flags: ["reused"], modified: ago(500) },
   { id: "l-client", title: "Larkspur CMS", subtitle: "studio-maple", groupId: CLIENTS, password: "Larks-88-pur!", urls: ["https://cms.larkspur.example"], modified: ago(17) },
   { id: "l-reddit", title: "Reddit", subtitle: "maple_and_ink", password: "x92Kd!sla", urls: ["https://www.reddit.com"], modified: ago(210) },
 

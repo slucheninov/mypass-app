@@ -14,5 +14,5 @@ export default defineConfig({
   plugins: [svelte({ configFile: `${root}svelte.config.js` })],
   clearScreen: false,
   logLevel: "warn",
-  server: { host: "127.0.0.1", port: 1431, strictPort: true, hmr: false, watch: null, fs: { allow: [root] } },
+  server: { host: "127.0.0.1", port: Number(process.env.MYPASS_SHOTS_PORT ?? 1431), strictPort: true, hmr: false, watch: null, fs: { allow: [root] } },
 });

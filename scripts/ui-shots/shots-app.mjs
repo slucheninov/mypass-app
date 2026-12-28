@@ -2,6 +2,7 @@
 // of lab.ts, `run` drives the page the way a user would, `size` defaults to the main window.
 export const MAIN = { width: 1200, height: 760 };
 const SMALL = { width: 900, height: 600 };
+const MIN = { width: 820, height: 520 };
 const SETTINGS = { width: 640, height: 520 };
 const TRAY = { width: 300, height: 360 };
 
@@ -9,6 +10,16 @@ const TRAY = { width: 300, height: 360 };
 const row = (page, title) => page.getByRole("option").filter({ has: page.locator(".title").getByText(title, { exact: true }) }).first();
 const open = (title) => async (page) => { await row(page, title).click(); await page.locator("article.detail").waitFor(); };
 const category = async (page, id) => page.locator(`[data-key="cat:${id}"]`).click();
+const security = (problem, already = false) => async (page) => {
+  if (!already) await category(page, "security");
+  await page.locator(problem ? `[data-problem="${problem}"]` : '[data-testid^="security-"]').first().waitFor();
+  if (problem) await page.locator(`[data-problem="${problem}"]`).click();
+  if (problem === "duplicates") await page.getByTestId("difference-count").waitFor();
+};
+// Below 900 px the sidebar is hidden until it is asked for.
+const toggleSidebar = (page) => page.locator(".sidebar-toggle button").click();
+const narrow = (problem) => async (page) => { await toggleSidebar(page); await security()(page); await toggleSidebar(page); if (problem) await security(problem, true)(page); };
+const showBoth = async (page, field) => { for (const eye of await page.locator(`[data-field="${field}"] button`).all()) await eye.click(); await page.locator(`[data-field="${field}"] .secret`).nth(1).waitFor(); };
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const edit = (title) => async (page) => { await open(title)(page); await button(page, "Edit").click(); await page.locator("form.editor").waitFor(); };
 const more = async (page, item) => { await button(page, "More actions").click(); await page.getByRole("menuitem", { name: item }).click(); };
@@ -111,9 +122,21 @@ export const appShots = [
   { name: "keyboard-focus", run: async (page) => { await row(page, "GitHub").click(); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); } },
   { name: "category-codes", run: async (page) => { await category(page, "codes"); await open("GitHub")(page); } },
   { name: "category-passkeys", run: (page) => category(page, "passkeys") },
-  { name: "category-security-duplicates", run: (page) => category(page, "security") },
-  { name: "category-security-900", size: SMALL, run: (page) => category(page, "security") },
-  { name: "duplicates-merge-confirm", run: async (page) => { await category(page, "security"); await button(page, "Merge duplicate logins").first().click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "security-dashboard", run: security() },
+  { name: "security-filtered", run: security("weak") },
+  { name: "security-entry", run: then(security("weak"), open("Amazon")) },
+  { name: "security-clean", at: "vault=clean", run: security() },
+  { name: "security-900", size: SMALL, run: security() },
+  { name: "security-820x520", size: MIN, run: narrow() },
+  { name: "security-820x520-entry", size: MIN, run: then(narrow("reused"), open("Dropbox")) },
+  { name: "security-focus", run: async (page) => { await security()(page); await page.locator('[data-problem="reused"]').focus(); await page.keyboard.press("Tab"); } },
+  { name: "duplicates", run: security("duplicates") },
+  { name: "duplicates-revealed", run: async (page) => { await security("duplicates")(page); await showBoth(page, "password"); } },
+  { name: "duplicates-900", size: SMALL, run: security("duplicates") },
+  { name: "duplicates-820x520", size: MIN, run: narrow("duplicates") },
+  { name: "duplicates-stacked", size: { width: 900, height: 1200 }, run: async (page) => { await security("duplicates")(page); await showBoth(page, "password"); } },
+  { name: "duplicates-merge-confirm", run: async (page) => { await security("duplicates")(page); await button(page, "Merge duplicate logins").click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "windows-duplicates-900", at: "os=windows", size: SMALL, run: security("duplicates") },
   { name: "bin-list", run: (page) => category(page, "deleted") },
   { name: "bin-detail", run: async (page) => { await category(page, "deleted"); await open("Gym membership")(page); } },
   { name: "history", run: async (page) => { await open("GitHub")(page); await more(page, /^History/); await page.getByRole("dialog").waitFor(); } },
@@ -134,7 +157,11 @@ export const appShots = [
   ...["uk", "de"].flatMap((lang) => [
     { name: `lang-${lang}-detail`, at: `lang=${lang}`, run: open("Amazon") },
     { name: `lang-${lang}-900`, at: `lang=${lang}`, size: SMALL, run: open("Nordbank Visa") },
-    { name: `lang-${lang}-security`, at: `lang=${lang}`, run: (page) => category(page, "security") },
+  ]),
+  ...["uk", "ru", "de"].flatMap((lang) => [
+    { name: `lang-${lang}-security`, at: `lang=${lang}`, run: security("reused") },
+    { name: `lang-${lang}-security-820x520`, at: `lang=${lang}`, size: MIN, run: narrow("insecureUrl") },
+    { name: `lang-${lang}-duplicates`, at: `lang=${lang}`, size: SMALL, run: security("duplicates") },
   ]),
 
   // Editors.
