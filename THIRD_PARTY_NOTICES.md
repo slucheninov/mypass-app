@@ -924,3 +924,15 @@ the bundle or a release.
 | Package | Version | Licence |
 |---|---|---|
 | `playwright` | 1.66.1 | Apache-2.0 |
+
+### Docker browser lab (`e2e/`, never shipped)
+
+| Package | Version | Licence |
+|---|---|---|
+| `playwright` | 1.58.2 | Apache-2.0 |
+| `playwright-core` | 1.58.2 | Apache-2.0 |
+| `fsevents` (optional Darwin package, omitted by the Linux build) | 2.3.2 | MIT |
+
+The lab uses the pinned [Playwright container](https://mcr.microsoft.com/en-us/product/playwright/about)
+and [Rust build image](https://hub.docker.com/_/rust). Browser and system tool notices
+are supplied by those images.
