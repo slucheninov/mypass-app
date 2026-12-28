@@ -384,6 +384,12 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             url: s(),
             pairing: p(),
         },
+        Request::GetAutomaticTotp {
+            token: t(),
+            id: s(),
+            url: s(),
+            pairing: p(),
+        },
         Request::ProposeSaveLogin {
             token: t(),
             url: s(),

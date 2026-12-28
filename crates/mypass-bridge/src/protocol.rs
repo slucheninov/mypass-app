@@ -24,6 +24,7 @@ pub const REQUEST_TYPES: [&str; 41] = [
     "fillPerson",
     "fillCredential",
     "getTotp",
+    "getAutomaticTotp",
     "proposeSaveLogin",
     "checkSubmittedLogin",
     "addEntryIdentifier",
@@ -276,6 +277,15 @@ pub enum Request {
         pairing: Option<String>,
     },
     GetTotp {
+        token: String,
+        id: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
+    /// The code of the step after a login fill, asked for by the page's own progress and not by a
+    /// click: `id` is the `totp_handle` of that fill's [`Response::Credential`], never an entry id.
+    GetAutomaticTotp {
         token: String,
         id: String,
         url: String,
@@ -568,6 +578,10 @@ pub enum Response {
         totp: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         urls: Vec<String>,
+        /// For an entry with a one-time code filled on an https page: the reference
+        /// [`Request::GetAutomaticTotp`] takes, bound to this bridge and vault incarnation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        totp_handle: Option<String>,
     },
     Totp {
         code: String,

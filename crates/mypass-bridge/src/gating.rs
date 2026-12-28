@@ -24,6 +24,7 @@ impl Request {
             | Self::FillPerson { token, .. }
             | Self::FillCredential { token, .. }
             | Self::GetTotp { token, .. }
+            | Self::GetAutomaticTotp { token, .. }
             | Self::ProposeSaveLogin { token, .. }
             | Self::CheckSubmittedLogin { token, .. }
             | Self::AddEntryIdentifier { token, .. }
@@ -72,6 +73,7 @@ impl Request {
             | Self::FillPerson { pairing, .. }
             | Self::FillCredential { pairing, .. }
             | Self::GetTotp { pairing, .. }
+            | Self::GetAutomaticTotp { pairing, .. }
             | Self::ProposeSaveLogin { pairing, .. }
             | Self::CheckSubmittedLogin { pairing, .. }
             | Self::AddEntryIdentifier { pairing, .. }
@@ -117,6 +119,7 @@ impl Request {
             Self::FillPerson { .. } => "fillPerson",
             Self::FillCredential { .. } => "fillCredential",
             Self::GetTotp { .. } => "getTotp",
+            Self::GetAutomaticTotp { .. } => "getAutomaticTotp",
             Self::ProposeSaveLogin { .. } => "proposeSaveLogin",
             Self::CheckSubmittedLogin { .. } => "checkSubmittedLogin",
             Self::AddEntryIdentifier { .. } => "addEntryIdentifier",
@@ -177,6 +180,7 @@ impl Request {
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
             | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -251,8 +255,10 @@ impl Request {
             // Page-triggerable, no user gesture required: the automatic credential lookup on any
             // detected login form, the social sign-in lookup at page load, and the passkey
             // create/get events forwarded for page-initiated `navigator.credentials` calls, and
-            // the card lookup that a page navigation after a checkout triggers.
+            // the card lookup that a page navigation after a checkout triggers, and the code of the
+            // step after a login fill, which a code field on that step asks for.
             Self::GetCredentials { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::CardExists { .. }
             | Self::GetAutofillOffer { .. }
             | Self::GetSocialSignIn { .. }
@@ -290,6 +296,7 @@ impl Request {
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
             | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -342,6 +349,7 @@ impl Request {
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
             | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -545,6 +553,7 @@ mod tests {
         let no = [
             "checkSubmittedLogin",
             "getCredentials",
+            "getAutomaticTotp",
             "cardExists",
             "getAutofillOffer",
             "getSocialSignIn",
@@ -605,7 +614,7 @@ mod tests {
     #[test]
     fn name_matches_serde_tag_for_all_requests() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 41);
+        assert_eq!(all.len(), 42);
         for (r, expected) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), expected);
             let v = serde_json::to_value(r).unwrap();
@@ -671,6 +680,7 @@ mod tests {
                 password: "p".into(),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             },
             Response::Totp { code: "1".into() },
             Response::SaveProposalAccepted,

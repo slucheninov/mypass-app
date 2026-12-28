@@ -145,6 +145,15 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             r#"{"type":"getTotp","token":"tok-1","id":"c1","url":"https://x.example"}"#,
         ),
         (
+            Request::GetAutomaticTotp {
+                token: t(),
+                id: s("totp-v1:n:1:c1"),
+                url: s("https://x.example"),
+                pairing: None,
+            },
+            r#"{"type":"getAutomaticTotp","token":"tok-1","id":"totp-v1:n:1:c1","url":"https://x.example"}"#,
+        ),
+        (
             Request::ProposeSaveLogin {
                 token: t(),
                 url: s("https://x.example"),
@@ -794,6 +803,7 @@ fn optional_fields_are_omitted_not_null() {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             })
             .unwrap(),
             "totp",
@@ -804,6 +814,7 @@ fn optional_fields_are_omitted_not_null() {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             })
             .unwrap(),
             "urls",
@@ -1055,6 +1066,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             },
             json!({"type":"credential","username":"u","password":"p"}),
         ),
@@ -1064,8 +1076,9 @@ fn response_cases() -> Vec<(Response, Value)> {
                 password: s("p"),
                 totp: so("123456"),
                 urls: vec![s("https://a.example")],
+                totp_handle: so("totp-v1:n:1:c1"),
             },
-            json!({"type":"credential","username":"u","password":"p","totp":"123456","urls":["https://a.example"]}),
+            json!({"type":"credential","username":"u","password":"p","totp":"123456","urls":["https://a.example"],"totpHandle":"totp-v1:n:1:c1"}),
         ),
         (
             Response::Totp { code: s("123456") },
@@ -1583,6 +1596,7 @@ fn debug_output_prints_the_tag_only() {
             password: s("hunter2"),
             totp: so("112233"),
             urls: vec![],
+            totp_handle: None,
         },
         Response::PasswordHistory {
             entries: vec![ExtensionPasswordHistoryItem {

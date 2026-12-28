@@ -264,6 +264,7 @@ impl BridgeService {
             } => fill::fill_person(ctx, id, url, address_id.as_deref()),
             Request::FillCredential { id, url, .. } => fill::fill_credential(ctx, id, url),
             Request::GetTotp { id, url, .. } => fill::get_totp(ctx, id, url),
+            Request::GetAutomaticTotp { id, url, .. } => fill::get_automatic_totp(ctx, id, url),
             Request::ProposeSaveLogin {
                 url,
                 username,
@@ -898,6 +899,7 @@ mod tests {
             password: String::new(),
             totp: None,
             urls: vec![],
+            totp_handle: None,
         };
         let refused = error("entry not found or domain mismatch");
         assert!(resets_timer(&f, || f.svc.note_activity(&fill, &served)));
