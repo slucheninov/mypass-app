@@ -44,7 +44,7 @@ const CARD_ENTRIES = CARDS.cards.map((card) =>
   row(card.id, `${card.brand} •••• ${card.last4}`, card.holder, "", { entryType: "Card" }));
 const LOCKED = { ...READY, getCredentials: { type: "locked" }, listEntries: { type: "locked" }, searchEntries: { type: "locked" }, getIdentityList: { type: "locked" }, getIdentitySuggestions: { type: "locked" }, getCardSuggestions: { type: "locked" } };
 const UNPAIRED = { ...READY, getCredentials: { type: "pairingRequired" }, listEntries: { type: "pairingRequired" }, searchEntries: { type: "pairingRequired" } };
-const prompt = (kind, extra) => ({ ...READY, getPrompt: { type: "prompt", prompt: { id: "x1", kind, origin: "https://shop.oakpine.example", state: "ready", expiresAt: Date.now() + 100_000, username: "nora@lindqvist.example", accounts: [], ...extra } } });
+const prompt = (kind, extra) => ({ ...READY, getPrompt: { type: "prompt", prompt: { id: "x1", kind, origin: "https://shop.oakpine.example", state: "ready", username: "nora@lindqvist.example", accounts: [], ...extra } } });
 
 const site = (title, body) => `<!doctype html><html lang="en"><meta charset="utf-8"><title>${title}</title><style>
 body{margin:0;font:16px/1.45 Georgia,serif;color:#2b2a26;background:#f4f1ea}header{padding:20px 40px;background:#28483a;color:#fff;font-size:20px}
@@ -68,14 +68,16 @@ const enterPassword = async (page) => {
   await page.locator("#unlock-password").press("Enter");
   await page.locator("#unlock-error").waitFor();
 };
-const focusRow = async (page) => {
-  if (await page.locator(":focus").getAttribute("id") !== "vault-search") throw new Error("Vault search did not get focus");
-  const list = page.locator("#list");
-  const rows = list.locator(".entry-row");
+const checkRowHeights = async (rows) => {
   const heights = await rows.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
-  if (heights.some((height) => height < 52 || height > 56 || height !== heights[0])) {
+  if (!heights.length || heights.some((height) => height < 52 || height > 56 || height !== heights[0])) {
     throw new Error("The normal popup rows are not uniformly compact");
   }
+};
+const focusRow = async (page) => {
+  if (await page.locator(":focus").getAttribute("id") !== "vault-search") throw new Error("Vault search did not get focus");
+  const rows = page.locator("#list .entry-row");
+  await checkRowHeights(rows);
   const fill = rows.first().locator(".row-primary");
   const before = await fill.boundingBox();
   for (let n = 0; n < 6 && !(await page.locator(".row-primary:focus-visible").count()); n++) {
@@ -137,7 +139,11 @@ const passkey = (extra) => ({ kind: "get", requestId: 7, sheetId: "s1", originUr
 const englishShots = [
   { name: "ext-popup-site", page: "popup.html", replies: READY, size: POPUP },
   { name: "ext-popup-category-menu", page: "popup.html", replies: READY, size: POPUP, run: click("#category-btn") },
-  { name: "ext-popup-list-all", page: "popup.html", replies: READY, size: POPUP, run: category(2) },
+  { name: "ext-popup-list-all", page: "popup.html", replies: READY, size: POPUP, run: async (page) => {
+    await category(2)(page);
+    await page.locator("#list .entry-row").first().waitFor();
+    await checkRowHeights(page.locator("#list .entry-row"));
+  } },
   { name: "ext-popup-people", page: "popup.html", replies: READY, size: POPUP, run: category(7) },
   { name: "ext-popup-card-list", page: "popup.html", replies: { ...READY, listEntries: list(CARD_ENTRIES) }, size: POPUP, run: category(6) },
   { name: "ext-popup-single", page: "popup.html", replies: { ...READY, getCredentials: list(LOGINS.slice(0, 1)) }, size: POPUP },
@@ -156,7 +162,12 @@ const englishShots = [
     await click(".person-address-picker")(page);
     await page.locator("#list-header").waitFor();
   } },
-  { name: "ext-popup-search", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator("#vault-search").fill("no"); } },
+  { name: "ext-popup-search", page: "popup.html", replies: READY, size: POPUP, run: async (page) => {
+    await page.locator("#vault-search").fill("no");
+    const rows = page.locator("#list .entry-row");
+    await rows.first().filter({ hasText: "Google" }).waitFor();
+    await checkRowHeights(rows);
+  } },
   { name: "ext-popup-row-hover", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator(".credential-row").first().hover(); } },
   { name: "ext-popup-totp", page: "popup.html", replies: READY, size: POPUP, run: click(".totp-circle") },
   { name: "ext-popup-add-menu", page: "popup.html", replies: READY, size: POPUP, run: click("#add-entry-btn") },

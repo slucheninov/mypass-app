@@ -54,8 +54,12 @@ async function prepareExtension(page, shot) {
   });
   const tab = { id: 1, url: shot.tabUrl ?? "https://github.com/login", active: true, title: "Sign in" };
   const language = shot.language ?? "en";
+  // The full lab can run for longer than a prompt's lifetime. Start this fixture
+  // with a fresh lifetime when its page opens, just as a new browser prompt would.
+  const replies = structuredClone(shot.replies);
+  if (replies?.getPrompt?.prompt) replies.getPrompt.prompt.expiresAt = Date.now() + 60_000;
   await page.addInitScript(installChromeStub, {
-    messages: messages[language], language, replies: shot.replies, tab,
+    messages: messages[language], language, replies, tab,
     frames: shot.frames ?? [], storage: shot.storage ?? {},
   });
   if (shot.page) await page.goto(`https://extension.lab/${shot.page}`);
@@ -64,6 +68,7 @@ async function prepareExtension(page, shot) {
     for (const path of contentScripts) await page.addScriptTag({ content: await readFile(join(extensionDir, path), "utf8") });
   }
   await page.waitForTimeout(400);
+  if (replies?.getPrompt?.prompt) await page.locator(".pc-card .btn-primary").waitFor();
 }
 
 /** Popups and the tray panel are as tall as their content: cut the empty rest of the viewport off. */
