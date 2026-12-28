@@ -731,8 +731,22 @@ impl VaultSession {
     }
 
     pub(crate) fn try_lock(&self, reason: LockReason) -> Result<(), SessionError> {
+        self.try_lock_if(reason, |_| true)
+    }
+
+    /// Like `try_lock`, with a condition checked under the session lock both before the flush
+    /// and before closing. The flush can wait for I/O while the user is active or switches vaults.
+    pub(crate) fn try_lock_if(
+        &self,
+        reason: LockReason,
+        still_due: impl Fn(Option<u64>) -> bool,
+    ) -> Result<(), SessionError> {
+        let due = |inner: &Inner| still_due(inner.db.as_ref().map(|_| inner.incarnation));
         {
             let mut inner = lock(&self.0.inner);
+            if !due(&inner) {
+                return Ok(());
+            }
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
@@ -744,6 +758,9 @@ impl VaultSession {
         let mut out = Outbox::default();
         {
             let mut inner = self.wait_quiescent(lock(&self.0.inner));
+            if !due(&inner) {
+                return Ok(());
+            }
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
