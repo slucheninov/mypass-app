@@ -487,6 +487,13 @@ impl VaultFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// Metadata of the last authenticated read or successful write.
+    pub fn known_metadata(&self) -> FileMeta {
+        FileMeta {
+            len: self.stamp.len,
+            modified: self.stamp.modified,
+        }
+    }
     /// The IO seam this file reads and writes through.
     pub fn io(&self) -> &Arc<dyn FileIo> {
         &self.io

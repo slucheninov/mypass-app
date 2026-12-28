@@ -198,6 +198,7 @@ pub(crate) struct InFlight<'a> {
 impl<'a> InFlight<'a> {
     fn begin(session: &'a VaultSession, inner: &mut Inner, file: VaultFile, slot: Slot) -> Self {
         inner.in_flight = true;
+        inner.in_flight_meta = Some(file.known_metadata());
         Self {
             session,
             file: Some(file),
@@ -225,6 +226,7 @@ impl<'a> InFlight<'a> {
 
     fn restore(&mut self, inner: &mut Inner) {
         inner.in_flight = false;
+        inner.in_flight_meta = None;
         inner.recovering = false;
         inner.restoring = false;
         if let Some(file) = self.file.take() {
@@ -392,13 +394,6 @@ fn close_unlocked(inner: &mut Inner, reason: LockReason, out: &mut Outbox) {
 }
 
 impl VaultSession {
-    pub(crate) fn finish_idle(&self) -> Finished<'_> {
-        Finished {
-            session: self,
-            inner: self.wait_quiescent(lock(&self.0.inner)),
-        }
-    }
-
     fn weak(&self) -> Weak<Shared> {
         Arc::downgrade(&self.0)
     }
@@ -1540,6 +1535,89 @@ mod tests {
         f.clock.advance(PENDING_RETRY);
         assert_eq!(f.disk(), v(&["At primary", "Mine", "first"]));
         assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
+    fn primary_move_aside_hides_the_absence_from_status_and_serializes_vault_operations() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        let (entered, aside) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        io.after_next_aside_move(move || {
+            entered.send(()).unwrap();
+            proceed.recv_timeout(HELPER_TIMEOUT).unwrap();
+        });
+        let saving = f.session.clone();
+        let first = std::thread::spawn(move || saving.flush());
+        aside.recv_timeout(HELPER_TIMEOUT).unwrap();
+        assert!(!f.path.exists(), "the real file was moved aside");
+        let status = f.session.status().file_status;
+        let watcher = f.session.clone();
+        let second = f.session.clone();
+        let creator = f.session.clone();
+        let path = f.path.clone();
+        let (done, completed) = mpsc::channel();
+        let watcher_done = done.clone();
+        let second_done = done.clone();
+        let check = std::thread::spawn(move || {
+            watcher_done
+                .send(watcher.check_external_change().map(|_| ()))
+                .unwrap();
+        });
+        let flush = std::thread::spawn(move || {
+            second_done.send(second.flush()).unwrap();
+        });
+        let create = std::thread::spawn(move || {
+            done.send(creator.create_vault_with(&path, pw("other"), fast_database("Other")))
+                .unwrap();
+        });
+        let early = completed.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(
+            early.is_err(),
+            "an operation completed while the path was absent"
+        );
+        first.join().unwrap().unwrap();
+        for task in [check, flush, create] {
+            task.join().unwrap();
+        }
+        let outcomes: Vec<_> = completed.try_iter().collect();
+        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 2);
+        assert!(outcomes.contains(&Err(SessionError::AlreadyExists)));
+        assert!(matches!(
+            status,
+            crate::vault_files::VaultFileStatus::Connected { .. }
+        ));
+        assert_eq!(f.disk(), v(&["Mine", "first"]));
+    }
+
+    #[test]
+    fn unlock_waits_for_a_locked_retry_in_the_move_aside_window() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        io.fail_write_atomic(ErrorKind::PermissionDenied);
+        f.session.lock(LockReason::Manual);
+        io.heal();
+        let (entered, aside) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        io.after_next_aside_move(move || {
+            entered.send(()).unwrap();
+            proceed.recv_timeout(HELPER_TIMEOUT).unwrap();
+        });
+        let retry = f.session.clone();
+        let writing = std::thread::spawn(move || retry.flush());
+        aside.recv_timeout(HELPER_TIMEOUT).unwrap();
+        assert!(!f.path.exists());
+        let unlocking = f.session.clone();
+        let (done, completed) = mpsc::channel();
+        let unlocking = std::thread::spawn(move || done.send(unlocking.unlock(pw("pw"))).unwrap());
+        let early = completed.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(early.is_err());
+        writing.join().unwrap().unwrap();
+        unlocking.join().unwrap();
+        completed.try_recv().unwrap().unwrap();
+        assert_eq!(f.titles(), v(&["Mine", "first"]));
     }
 
     #[test]

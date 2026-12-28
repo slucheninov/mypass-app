@@ -431,6 +431,8 @@ pub(crate) struct Inner {
     pub(crate) save_job: Option<TaskHandle>,
     /// A write (or a check) runs outside the lock; `Shared::idle` is signalled when it ends.
     pub(crate) in_flight: bool,
+    /// The file's last known metadata while its replacement owns the write slot.
+    pub(crate) in_flight_meta: Option<FileMeta>,
     /// Publications in progress ([`VaultSession::publish_if_current`]: a sync checkpoint being
     /// written for this incarnation). Every incarnation bump (lock, open, unlock, relocation),
     /// `begin_quit` and the secondary sync's arm changes wait for it to drop to zero, so nothing
@@ -486,6 +488,7 @@ impl Inner {
             conflict_hook: Arc::new(|_| {}),
             save_job: None,
             in_flight: false,
+            in_flight_meta: None,
             publishing: 0,
             recovering: false,
             restoring: false,
@@ -693,7 +696,7 @@ impl VaultSession {
 
     /// The current status (stats the vault file once, outside the session lock).
     pub fn status(&self) -> SessionStatus {
-        let (state, path, vault_name, lock_reason, save, storage) = {
+        let (state, path, vault_name, lock_reason, save, storage, in_flight_meta) = {
             let inner = lock(&self.0.inner);
             (
                 inner.state(),
@@ -702,11 +705,12 @@ impl VaultSession {
                 inner.lock_reason,
                 inner.save.clone(),
                 inner.storage.clone(),
+                inner.in_flight_meta.clone(),
             )
         };
         // Outside the session lock: the health of an iCloud vault looks at its cache files.
         let health = storage.as_ref().map(ResolvedStorage::health);
-        let file_status = match (&storage, health) {
+        let mut file_status = match (&storage, health) {
             (_, Some(h)) if h.downloading => VaultFileStatus::Downloading,
             // Served from the offline copy: that is the file the session works with.
             (
@@ -718,6 +722,25 @@ impl VaultSession {
             ) if h.fallback_active => file_status(Some(icloud.cache_path())),
             _ => file_status(path.as_deref()),
         };
+        if matches!(file_status, VaultFileStatus::Missing) {
+            // A guarded move aside can briefly leave the primary name absent. It is still
+            // connected during our write. After the write, the next stat reports its real state.
+            let meta = in_flight_meta.or_else(|| {
+                let inner = lock(&self.0.inner);
+                (inner.path == path)
+                    .then(|| inner.in_flight_meta.clone())
+                    .flatten()
+            });
+            if let Some(meta) = meta {
+                file_status = VaultFileStatus::Connected {
+                    size: meta.len as f64,
+                    modified: meta
+                        .modified
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0.0, |time| time.as_millis() as f64),
+                };
+            }
+        }
         SessionStatus {
             state,
             vault_path: path.as_deref().map(path_string),
@@ -951,20 +974,7 @@ impl VaultSession {
         self.0.deps.scheduler.wall_now()
     }
 
-    /// Installs a freshly opened vault (after saving the previous one), then records it in the
-    /// settings and notifies. `fresh` marks a file this session has just created.
-    fn finish_open(
-        &self,
-        file: VaultFile,
-        db: Database,
-        password: SecretString,
-        fresh: bool,
-        storage: ResolvedStorage,
-    ) -> Result<(), SessionError> {
-        self.prepare_switch()?;
-        self.finish_open_reserved(file, db, password, fresh, storage, None)
-    }
-
+    /// Installs a freshly opened or created vault, then records it in settings and notifies.
     fn finish_open_reserved(
         &self,
         file: VaultFile,
@@ -972,15 +982,12 @@ impl VaultSession {
         password: SecretString,
         fresh: bool,
         storage: ResolvedStorage,
-        operation: Option<crate::saving::InFlight<'_>>,
+        operation: crate::saving::InFlight<'_>,
     ) -> Result<(), SessionError> {
         let mut out = Outbox::default();
         let old_storage;
         let path = {
-            let mut inner = match operation {
-                Some(operation) => operation.finish_unpublished(),
-                None => self.finish_idle(),
-            };
+            let mut inner = operation.finish_unpublished();
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
@@ -1045,6 +1052,13 @@ impl VaultSession {
         }
         let storage = self.resolve_storage(path);
         let bytes = db.save(&password)?;
+        self.prepare_switch()?;
+        let operation = self.reserve_vault_read()?;
+        // The first check may have fallen into our own move-aside window. Check again with
+        // the transaction slot held, before creating anything at that path.
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(SessionError::AlreadyExists);
+        }
         if let Some(icloud) = &storage.icloud {
             if let Err(e) = icloud.create_new(&bytes) {
                 if matches!(
@@ -1062,7 +1076,15 @@ impl VaultSession {
             storage.io.write_atomic(path, &bytes)?;
         }
         let (file, db) = VaultFile::open_with(storage.io.clone(), path, &password)?;
-        self.finish_open(file, db, password, true, storage)
+        self.finish_open_reserved(file, db, password, true, storage, operation)
+    }
+
+    fn reserve_vault_read(&self) -> Result<crate::saving::InFlight<'_>, SessionError> {
+        let mut inner = self.wait_quiescent(lock(&self.0.inner));
+        if inner.quitting {
+            return Err(SessionError::Quitting);
+        }
+        Ok(crate::saving::InFlight::recovery(self, &mut inner))
     }
 
     /// Opens an existing vault file and makes it the unlocked session; also records it as the
@@ -1070,7 +1092,7 @@ impl VaultSession {
     pub fn open_vault(&self, path: &Path, password: SecretString) -> Result<(), SessionError> {
         self.check_not_quitting()?;
         {
-            let inner = lock(&self.0.inner);
+            let inner = self.wait_idle(lock(&self.0.inner));
             let same = std::fs::canonicalize(path).ok() == inner.path;
             if same && inner.pending_bytes.is_some() {
                 drop(inner);
@@ -1096,10 +1118,7 @@ impl VaultSession {
         // read, with the password just typed.
         let conflicts = self.conflict_resolver_for(Some(&storage));
         self.prepare_switch()?;
-        let operation = conflicts.as_ref().map(|_| {
-            let mut inner = self.wait_quiescent(lock(&self.0.inner));
-            crate::saving::InFlight::recovery(self, &mut inner)
-        });
+        let operation = self.reserve_vault_read()?;
         Self::merge_conflicts_before_read(conflicts.as_ref(), path, &password, KdfLimits::LOCAL);
         let (file, db) =
             VaultFile::open_with(storage.io.clone(), path, &password).map_err(open_error)?;
@@ -1224,9 +1243,7 @@ impl VaultSession {
                 let pending = inner.pending_bytes.clone();
                 let base = inner.disk_meta.clone();
                 let storage = inner.storage.clone();
-                let operation = self
-                    .conflict_resolver_for(storage.as_ref())
-                    .map(|_| crate::saving::InFlight::recovery(self, &mut inner));
+                let operation = crate::saving::InFlight::recovery(self, &mut inner);
                 (path, pending, base, storage, operation)
             };
             let storage = storage.unwrap_or_else(|| self.resolve_storage(&path));
@@ -1255,10 +1272,7 @@ impl VaultSession {
             let mut out = Outbox::default();
             let old_storage;
             let vault_id = {
-                let mut inner = match operation {
-                    Some(operation) => operation.finish_unpublished(),
-                    None => self.finish_idle(),
-                };
+                let mut inner = operation.finish_unpublished();
                 if inner.quitting {
                     return Err(SessionError::Quitting);
                 }
