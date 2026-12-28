@@ -5,7 +5,7 @@
   // a click.
   import { tick, untrack } from "svelte";
   import { api } from "../lib/api";
-  import type { DuplicateDifferencesDto, DuplicateMemberDto, EntryDetailDto_Serialize, FieldRef } from "../lib/bindings";
+  import type { DuplicateDifferencesDto, DuplicateMemberDto, EntryDetailDto_Serialize, EntryMergeRequest, FieldRef } from "../lib/bindings";
   import { formatDate } from "../lib/i18n/format";
   import { t } from "../lib/i18n/index.svelte";
   import { lockGuard } from "../lib/lock-guard";
@@ -21,7 +21,7 @@
   import PaneHeader from "../lib/ui/PaneHeader.svelte";
   import Select from "../lib/ui/Select.svelte";
   import CompareSecret from "./CompareSecret.svelte";
-  import { memberOptions, type Duplicates } from "./duplicates.svelte";
+  import { memberOptions, requestKey, type Duplicates } from "./duplicates.svelte";
 
   let { duplicates, onback }: { duplicates: Duplicates; onback: () => void } = $props();
 
@@ -34,6 +34,7 @@
   const uid = $props.id();
   const headingId = `possible-duplicates-${uid}`;
   const editorOpen = $derived(navigation.editModel !== null);
+  const sameUnlock = lockGuard();
   const groups = $derived(duplicates.groups);
   const group = $derived(duplicates.group);
   const options = $derived(group ? memberOptions(group) : []);
@@ -47,39 +48,57 @@
     donor: options.find((o) => o.value === group?.donorId)?.label ?? "",
   });
   /** Names the exact versions on show, so an edit or a sync replaces what was read before. */
-  const pairKey = $derived(
-    members ? [members.keeper.id, members.keeper.revision, members.donor.id, members.donor.revision].join(":") : null,
-  );
+  const request = $derived(members ? duplicates.requestFor(members.keeper, members.donor) : null);
+  const pairKey = $derived(request && group ? `${group.key}:${requestKey(request)}` : null);
 
   let heading: HTMLElement | undefined = $state();
   let pair = $state.raw<Pair | null>(null);
   let pairFailed = $state(false);
   let generation = 0;
-  const current = $derived(pair !== null && pair.key === pairKey ? pair : null);
+  const current = $derived(!duplicates.refreshing && pair?.key === pairKey ? pair : null);
+  const visible = (key: string) => key === pairKey && sameUnlock() && !duplicates.refreshing
+    && navigation.inSecurity && navigation.securityFilter === "duplicates"
+    && navigation.selectedId === null && !editorOpen;
+
+  function versionFor(pair: EntryMergeRequest, side: Side) {
+    return { sessionRef: pair.sessionRef, revision: side === "keeper" ? pair.keeperRevision : pair.donorRevision };
+  }
 
   async function loadPair() {
     const mine = ++generation;
+    pair = null;
     pairFailed = false;
-    if (!members || pairKey === null) return;
+    const expected = request;
     const key = pairKey;
-    const [keeperId, donorId] = [members.keeper.id, members.donor.id];
-    const unchanged = lockGuard();
+    if (!expected || key === null || !visible(key)) return;
     try {
       const [keeper, donor, differences] = await Promise.all([
-        api.entryGet(keeperId),
-        api.entryGet(donorId),
-        api.entryDuplicateDifferences(keeperId, donorId),
+        api.entryGet(expected.keeperId, versionFor(expected, "keeper")),
+        api.entryGet(expected.donorId, versionFor(expected, "donor")),
+        api.entryDuplicateDifferences(expected),
       ]);
-      if (mine === generation && unchanged()) pair = { key, keeper, donor, differences };
+      if (mine === generation && visible(key)) pair = { key, keeper, donor, differences };
     } catch {
       // Usually the pair just changed and the list is reloading; if not, there is a Retry.
-      if (mine === generation && unchanged()) pairFailed = true;
+      if (mine === generation && visible(key)) pairFailed = true;
     }
   }
   $effect(() => {
     void pairKey;
+    void duplicates.refreshing;
     untrack(() => void loadPair());
     return () => void generation++;
+  });
+
+  let reviewWasOpen = false;
+  $effect(() => {
+    const open = duplicates.review !== null;
+    if (reviewWasOpen && !open) {
+      void tick().then(() => {
+        if (document.activeElement === document.body) heading?.focus();
+      });
+    }
+    reviewWasOpen = open;
   });
 
   const sameList = (a: string[], b: string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -91,7 +110,7 @@
     /** A row that neither login fills says nothing. */
     const add = (key: string, label: string, differs: boolean, cell: (d: EntryDetailDto_Serialize) => Cell) => {
       const row = { key, label, differs, keeper: cell(keeper), donor: cell(donor) };
-      if (row.keeper || row.donor) out.push(row);
+      if (row.keeper || row.donor || differs) out.push(row);
     };
     const text = (value: string): Cell => (value === "" ? null : { text: value });
 
@@ -141,9 +160,11 @@
         <span aria-hidden="true">{"\u2014"}</span><span class="sr-only">{t("None")}</span>
       {:else if "text" in value}
         <span class="text">{value.text}</span>
-      {:else if members}
+      {:else if members && request && pairKey !== null}
+        {@const key = pairKey}
         {#key pairKey}
-          <CompareSecret entryId={members[side].id} field={value.secret} plain={value.plain} name={`${row.label}, ${titles[side]}`} />
+          <CompareSecret entryId={members[side].id} field={value.secret} version={versionFor(request, side)}
+            current={() => visible(key)} plain={value.plain} name={`${row.label}, ${titles[side]}`} />
         {/key}
       {/if}
     </span>
@@ -194,7 +215,7 @@
                     label={t("Move entry to Deleted")}
                     value={group.donorId}
                     options={options.filter((option) => option.value !== group.keeperId)}
-                    onchange={(id) => (group.donorId = id)}
+                    onchange={(id) => duplicates.chooseDonor(group, id)}
                   />
                 {/if}
                 <span class="modified">{t("Modified %@", [date(members[side])])}</span>
@@ -205,7 +226,7 @@
       </div>
       {#if current}
         <p class="summary" data-testid="difference-count">
-          {differing === 0 ? t("Both logins hold the same data.") : t("%lld fields differ", differing)}
+          {differing === 0 ? t("No differences in the fields shown.") : t("%lld fields differ", differing)}
         </p>
         {#each rows as row (row.key)}
           <div class="row" class:differs={row.differs} role="group" aria-label={row.label} data-field={row.key}>
@@ -213,19 +234,23 @@
               <span class="name">{row.label}</span>
               {#if row.differs}<span class="mark"><Icon name="warning" size={12} />{t("Different")}</span>{/if}
             </div>
-            <div class="cells">{@render cell(row, "keeper")}{@render cell(row, "donor")}</div>
+            {#if row.keeper || row.donor}
+              <div class="cells">{@render cell(row, "keeper")}{@render cell(row, "donor")}</div>
+            {/if}
           </div>
         {/each}
       {:else if pairFailed}
         <div class="failed">
           <span role="status">{t("Could not load the comparison.")}</span>
-          <Button size="small" onclick={() => void loadPair()}>{t("Retry")}</Button>
+          <Button size="small" onclick={() => void duplicates.refresh()}>{t("Retry")}</Button>
         </div>
       {/if}
     </div>
     <div class="finish">
-      <p>{t("Nothing is lost: values that differ are added to the kept entry, and its current version stays in History.")}</p>
-      <Button disabled={editorOpen || duplicates.merging || duplicates.refreshing} onclick={() => duplicates.openReview(group, options)}
+      <p>{t("The kept entry keeps its active sign-in values. Conflicts go into custom fields, and notes, websites and attachments are combined where possible.")}</p>
+      <Button disabled={editorOpen || duplicates.merging || !current} onclick={() => {
+        if (current && request) duplicates.openReview(request, titles);
+      }}
         >{t("Merge duplicate logins")}</Button
       >
     </div>
@@ -236,10 +261,11 @@
   {@const review = duplicates.review}
   <Modal open={true} title={t("Merge duplicate logins")} onclose={() => duplicates.cancelReview()}>
     <p class="confirm">{t("Keep “{0}” and move “{1}” to Deleted?", [review.keeperTitle, review.donorTitle])}</p>
+    <p>{t("The other entry’s history and any imported data that could not be combined are recoverable from Deleted. The kept entry’s current version is saved in History. Older versions can be trimmed by your vault’s history settings.")}</p>
     {#snippet footer()}
       <Button disabled={duplicates.merging} onclick={() => duplicates.cancelReview()}>{t("Cancel")}</Button>
       <Button
-        disabled={duplicates.merging || duplicates.refreshing || duplicates.loadFailed}
+        disabled={duplicates.merging || duplicates.loadFailed || !current}
         variant="danger"
         onclick={() => void duplicates.confirmMerge(() => heading?.focus())}>{t("Merge")}</Button
       >

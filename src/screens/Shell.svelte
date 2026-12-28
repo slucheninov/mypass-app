@@ -171,7 +171,7 @@
       </Sidebar>
     {/snippet}
     {#snippet second()}
-      <div class="list" data-pane="list">
+      <div class="list" data-pane="list" tabindex="-1">
         <ListHeader onnewgroup={(parentId) => (editor = { mode: "create", parentId })} {onimportcsv} />
         <div class="list-body">{@render list?.()}</div>
         <!-- With the sidebar hidden its bar moves here, so Lock and Settings stay one click away. -->

@@ -681,8 +681,9 @@
   "Next pair": "Next pair",
   "Set up": "Set up",
   "Different": "Different",
-  "Both logins hold the same data.": "Both logins hold the same data.",
+  "No differences in the fields shown.": "No differences in the fields shown.",
   "%lld fields differ": "{count, plural, one {# field differs} other {# fields differ}}",
   "Could not load the comparison.": "Could not load the comparison.",
-  "Nothing is lost: values that differ are added to the kept entry, and its current version stays in History.": "Nothing is lost: values that differ are added to the kept entry, and its current version stays in History."
+  "The kept entry keeps its active sign-in values. Conflicts go into custom fields, and notes, websites and attachments are combined where possible.": "The kept entry keeps its active sign-in values. Conflicts go into custom fields, and notes, websites and attachments are combined where possible.",
+  "The other entry’s history and any imported data that could not be combined are recoverable from Deleted. The kept entry’s current version is saved in History. Older versions can be trimmed by your vault’s history settings.": "The other entry’s history and any imported data that could not be combined are recoverable from Deleted. The kept entry’s current version is saved in History. Older versions can be trimmed by your vault’s history settings."
 }

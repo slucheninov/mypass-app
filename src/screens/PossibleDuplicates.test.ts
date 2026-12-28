@@ -45,7 +45,8 @@ async function openSecurity(fake: FakeBackend) {
 }
 
 async function openReview() {
-  await userEvent.setup().click(await screen.findByRole("button", { name: "Merge duplicate logins" }));
+  await waitFor(() => expect(reviewButton()).toHaveProperty("disabled", false));
+  await userEvent.setup().click(reviewButton());
   return screen.getByRole("dialog", { name: "Merge duplicate logins" });
 }
 
@@ -167,7 +168,7 @@ it("opening_an_editor_closes_review_and_keeps_the_chosen_pair", async () => {
   await act(() => navigation.closeEditor());
   // The edited entry stays selected; the comparison is one step back.
   await userEvent.setup().click(await screen.findByRole("button", { name: "Compare" }));
-  expect((reviewButton() as HTMLButtonElement).disabled).toBe(false);
+  await waitFor(() => expect(reviewButton()).toHaveProperty("disabled", false));
   expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Keep entry" }).value).toBe("m-imported");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
@@ -181,9 +182,6 @@ it("a_stale_merge_reports_the_problem_and_reloads_with_the_current_revisions", a
   preferred.model.title = "Renamed primary login";
   preferred.modified += 1;
   const current: DuplicateListDto = await fake.handlers.entryDuplicates({});
-  await fake.emit("vaultChanged", null);
-  await within(screen.getByRole("combobox", { name: "Keep entry" }))
-    .findByRole("option", { name: "Renamed primary login" });
   expect(within(dialog).getByText("Keep “Primary login” and move “Secondary login” to Deleted?")).toBeTruthy();
 
   const beforeRefresh = calls(fake, "entryDuplicates").length;
@@ -203,6 +201,19 @@ it("a_stale_merge_reports_the_problem_and_reloads_with_the_current_revisions", a
   });
 });
 
+it("closes confirmation when a vault refresh replaces a reviewed revision", async () => {
+  const fake = backend();
+  await openSecurity(fake);
+  await openReview();
+  const keeper = fake.state.entries.find(({ model }) => model.id === "z-primary")!;
+  keeper.model.title = "Renamed primary login";
+  keeper.modified++;
+  await fake.emit("vaultChanged", null);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls(fake, "entryMerge")).toHaveLength(0);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Possible duplicates" }));
+  expect(within(await openReview()).getByText("Keep “Renamed primary login” and move “Secondary login” to Deleted?")).toBeTruthy();
+});
 it.each(["success", "error"] as const)(
   "a merge %s after lock does not reopen review or refresh the new view",
   async (result) => {
@@ -318,7 +329,7 @@ it("keeps_merge_disabled_until_the_latest_refresh_finishes", async () => {
     latest.resolve(snapshot);
     await latestRequest!.value;
   });
-  expect((reviewButton() as HTMLButtonElement).disabled).toBe(false);
+  await waitFor(() => expect(reviewButton()).toHaveProperty("disabled", false));
 });
 
 it("labels_same_title_entries_with_their_localized_modified_dates", async () => {
@@ -509,8 +520,57 @@ describe("comparison", () => {
     fake.handlers.entryDuplicateDifferences = () => { throw apiError("internal"); };
     await openSecurity(fake);
     expect(await screen.findByText("Could not load the comparison.")).toBeTruthy();
+    expect(reviewButton()).toHaveProperty("disabled", true);
     fake.handlers.entryDuplicateDifferences = original;
     await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByTestId("difference-count")).toBeTruthy();
   });
+
+  it("a second click conceals a pending reveal and discards the reply", async () => {
+    const fake = pairBackend();
+    const pending = deferred<string>();
+    fake.handlers.entryReveal = () => pending.promise;
+    await openSecurity(fake);
+    await screen.findByTestId("difference-count");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Show Password, Shop" }));
+    await user.click(screen.getByRole("button", { name: "Hide Password, Shop" }));
+    await act(() => pending.resolve("Keeper-pass-1"));
+    expect(calls(fake, "entryReveal")).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Keeper-pass-1");
+  });
+
+  it.each(["overview", "pager", "selection", "vault change", "lock", "hidden", "blur timeout"] as const)(
+    "discards a late reveal after %s",
+    async (leave) => {
+      const fake = pairBackend();
+      fake.state.duplicateGroups.push({ domain: "example.org", memberIds: ["e-github", "e-gitlab"] });
+      const pending = deferred<string>();
+      fake.handlers.entryReveal = () => pending.promise;
+      await openSecurity(fake);
+      await screen.findByTestId("difference-count");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Show Password, Shop" }));
+      if (leave === "overview") await user.click(screen.getByRole("button", { name: "Overview" }));
+      else if (leave === "pager") await user.click(screen.getByRole("button", { name: "Next pair" }));
+      else if (leave === "selection") await user.selectOptions(screen.getByRole("combobox", { name: "Keep entry" }), "d");
+      else if (leave === "vault change") await fake.emit("vaultChanged", null);
+      else if (leave === "lock") await fake.emit("sessionChanged", sessionStatus("locked"));
+      else if (leave === "hidden") {
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        await fireEvent(document, new Event("visibilitychange"));
+        visibility.mockRestore();
+      } else {
+        vi.useFakeTimers();
+        try {
+          await fireEvent(window, new Event("blur"));
+          await act(() => vi.advanceTimersByTimeAsync(60_000));
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      await act(() => pending.resolve("Keeper-pass-1"));
+      expect(document.body.textContent).not.toContain("Keeper-pass-1");
+    },
+  );
 });

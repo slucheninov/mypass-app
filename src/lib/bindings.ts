@@ -76,12 +76,12 @@ export const commands = {
 	 *  Which withheld parts of two possible duplicates differ (password, code, passkey, notes, files,
 	 *  custom fields), never their values.
 	 */
-	entryDuplicateDifferences: (leftId: string, rightId: string) => typedError<DuplicateDifferencesDto, ApiError>(__TAURI_INVOKE("entry_duplicate_differences", { leftId, rightId })),
+	entryDuplicateDifferences: (request: EntryMergeRequest) => typedError<DuplicateDifferencesDto, ApiError>(__TAURI_INVOKE("entry_duplicate_differences", { request })),
 	entryDuplicates: () => typedError<DuplicateListDto, ApiError>(__TAURI_INVOKE("entry_duplicates")),
 	/**  Reveal command: the editor model carries the secrets of the entry being edited. */
 	entryEditModel: (id: string) => typedError<EntryEditModel_Serialize, ApiError>(__TAURI_INVOKE("entry_edit_model", { id })),
 	entryEmptyBin: () => typedError<number, ApiError>(__TAURI_INVOKE("entry_empty_bin")),
-	entryGet: (id: string) => typedError<EntryDetailDto_Serialize, ApiError>(__TAURI_INVOKE("entry_get", { id })),
+	entryGet: (id: string, expected: DuplicateEntryVersion | null) => typedError<EntryDetailDto_Serialize, ApiError>(__TAURI_INVOKE("entry_get", { id, expected })),
 	entryHistory: (id: string) => typedError<HistoryItem[], ApiError>(__TAURI_INVOKE("entry_history", { id })),
 	entryHistoryRestore: (id: string, revision: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_history_restore", { id, revision })),
 	/**
@@ -101,7 +101,7 @@ export const commands = {
 	entryPurge: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_purge", { id })),
 	entryRestore: (id: string, groupId: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("entry_restore", { id, groupId })),
 	/**  Reveal command: returns one secret value after the user's explicit click. */
-	entryReveal: (id: string, field: FieldRef) => typedError<SecretText, ApiError>(__TAURI_INVOKE("entry_reveal", { id, field })),
+	entryReveal: (id: string, field: FieldRef, expected: DuplicateEntryVersion | null) => typedError<SecretText, ApiError>(__TAURI_INVOKE("entry_reveal", { id, field, expected })),
 	entrySave: (model: EntryEditModel_Deserialize) => typedError<string, ApiError>(__TAURI_INVOKE("entry_save", { model })),
 	entrySetFavorite: (id: string, favorite: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("entry_set_favorite", { id, favorite })),
 	entryTotp: (id: string) => typedError<TotpDto, ApiError>(__TAURI_INVOKE("entry_totp", { id })),
@@ -690,6 +690,12 @@ export type DuplicateDifferencesDto = {
 	attachments: boolean,
 	/**  The names of the custom fields that differ or that only one of the two has. */
 	customFields: string[],
+};
+
+/**  A comparison read is authorized for the exact entry version selected for review. */
+export type DuplicateEntryVersion = {
+	sessionRef: string,
+	revision: string,
 };
 
 export type DuplicateGroupDto = {

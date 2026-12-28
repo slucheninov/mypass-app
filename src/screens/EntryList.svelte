@@ -181,8 +181,7 @@
     entries.setSecurityFilter(null);
     await tick();
     // The button that was pressed is gone with the filter.
-    if (listbox) listbox.focus();
-    else focusDetail();
+    (listbox ?? document.querySelector<HTMLElement>('[data-pane="list"]'))?.focus();
   }
 
   function focusDetail() {

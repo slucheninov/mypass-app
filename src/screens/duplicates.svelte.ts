@@ -12,28 +12,34 @@ import { navigation } from "../lib/stores/navigation.svelte";
 import { session } from "../lib/stores/session.svelte";
 
 export type DuplicateGroup = DuplicateGroupDto & { key: string; keeperId: string; donorId: string };
-export type MemberOption = { value: string; label: string; revision: string };
+export type MemberOption = { value: string; label: string };
 type Review = { request: EntryMergeRequest; keeperTitle: string; donorTitle: string };
 
-function initialMemberLabel(group: DuplicateGroup, member: DuplicateMemberDto): string {
-  const sameTitle = group.members.filter((other) => other.title === member.title);
-  if (sameTitle.length === 1) return member.title;
-  const dateLabel = (modified: number | null) => (modified === null ? t("Unknown date") : formatDate(modified, "datetime"));
-  const modified = dateLabel(member.modified);
-  const label = `${member.title} · ${modified}`;
-  const sameLabel = sameTitle.filter((other) => dateLabel(other.modified) === modified);
-  if (sameLabel.length === 1) return label;
-  const ordinal = sameLabel.findIndex((other) => other.id === member.id) + 1;
-  return `${label} #${ordinal}`;
-}
+export const requestKey = (request: EntryMergeRequest) =>
+  [request.sessionRef, request.keeperId, request.keeperRevision, request.donorId, request.donorRevision].join(":");
 
 /** The members of a group under labels that tell every one of them apart. */
 export function memberOptions(group: DuplicateGroup): MemberOption[] {
-  const options = group.members.map((member) => ({
-    value: member.id,
-    label: initialMemberLabel(group, member),
-    revision: member.revision,
-  }));
+  const titles = new Map<string, number>();
+  const dates = new Map<number | null, string>();
+  const repeatedLabels = new Map<string, MemberOption[]>();
+  for (const { title } of group.members) titles.set(title, (titles.get(title) ?? 0) + 1);
+  const options = group.members.map(({ id, title, modified }) => {
+    if (titles.get(title) === 1) return { value: id, label: title };
+    let date = dates.get(modified);
+    if (date === undefined) {
+      date = modified === null ? t("Unknown date") : formatDate(modified, "datetime");
+      dates.set(modified, date);
+    }
+    const option = { value: id, label: `${title} · ${date}` };
+    const same = repeatedLabels.get(option.label);
+    if (same) same.push(option);
+    else repeatedLabels.set(option.label, [option]);
+    return option;
+  });
+  for (const same of repeatedLabels.values()) {
+    if (same.length > 1) same.forEach((option, index) => { option.label += ` #${index + 1}`; });
+  }
 
   // Modified labels end in distinct position suffixes. Each round with a collision
   // changes at least one original label, and the first such round changes at least two.
@@ -64,7 +70,7 @@ export class Duplicates {
 
   #mounted = true;
   #generation = 0;
-  #sessionRef = "";
+  #sessionRef = $state("");
   #vaultPath = session.status.vaultPath;
   #sameUnlock = lockGuard();
 
@@ -86,15 +92,49 @@ export class Duplicates {
 
   show(index: number): void {
     const count = this.groups?.length ?? 0;
-    if (index >= 0 && index < count) this.index = index;
+    if (!this.merging && index >= 0 && index < count && index !== this.index) {
+      this.review = null;
+      this.index = index;
+    }
   }
 
   chooseKeeper(group: DuplicateGroup, id: string): void {
+    if (this.merging || group !== this.group || !group.members.some((member) => member.id === id)) return;
+    if (id !== group.keeperId) this.review = null;
     group.keeperId = id;
     if (group.donorId === id) {
       const donor = group.members.find((member) => member.id !== id);
       if (donor) group.donorId = donor.id;
     }
+  }
+
+  chooseDonor(group: DuplicateGroup, id: string): void {
+    if (this.merging || group !== this.group || id === group.keeperId || !group.members.some((member) => member.id === id)) return;
+    if (id !== group.donorId) this.review = null;
+    group.donorId = id;
+  }
+
+  requestFor(keeper: DuplicateMemberDto, donor: DuplicateMemberDto): EntryMergeRequest {
+    return {
+      sessionRef: this.#sessionRef,
+      keeperId: keeper.id,
+      keeperRevision: keeper.revision,
+      donorId: donor.id,
+      donorRevision: donor.revision,
+    };
+  }
+
+  #shows(request: EntryMergeRequest): boolean {
+    const group = this.group;
+    if (!group || group.keeperId !== request.keeperId || group.donorId !== request.donorId) return false;
+    const keeper = group.members.find((member) => member.id === group.keeperId);
+    const donor = group.members.find((member) => member.id === group.donorId);
+    return !!keeper && !!donor && requestKey(this.requestFor(keeper, donor)) === requestKey(request);
+  }
+
+  #canReview(): boolean {
+    return this.#current() && navigation.securityFilter === "duplicates" && navigation.selectedId === null
+      && navigation.editModel === null && !this.merging && !this.refreshing && !this.loadFailed;
   }
 
   async refresh(): Promise<void> {
@@ -140,6 +180,7 @@ export class Duplicates {
       // The same pair stays on show; when it is gone, the one that took its place.
       this.index = shownAt >= 0 ? shownAt : Math.max(0, Math.min(this.index, groups.length - 1));
       this.#sessionRef = next.sessionRef;
+      if (this.review && !this.#shows(this.review.request)) this.review = null;
       this.loadFailed = false;
       entries.duplicateIds = this.memberIds;
     } catch {
@@ -150,24 +191,10 @@ export class Duplicates {
     }
   }
 
-  openReview(group: DuplicateGroup, options: MemberOption[]): void {
-    if (!this.#current() || navigation.editModel !== null || this.merging || this.refreshing || this.review) return;
-    const keeper = options.find((option) => option.value === group.keeperId);
-    const donor = options.find((option) => option.value === group.donorId);
-    if (!keeper || !donor || keeper.value === donor.value) return;
-
+  openReview(request: EntryMergeRequest, titles: { keeper: string; donor: string }): void {
+    if (!this.#canReview() || this.review || !this.#shows(request)) return;
     this.mergeFailed = false;
-    this.review = {
-      keeperTitle: keeper.label,
-      donorTitle: donor.label,
-      request: {
-        sessionRef: this.#sessionRef,
-        keeperId: keeper.value,
-        keeperRevision: keeper.revision,
-        donorId: donor.value,
-        donorRevision: donor.revision,
-      },
-    };
+    this.review = { keeperTitle: titles.keeper, donorTitle: titles.donor, request };
   }
 
   cancelReview(): void {
@@ -177,7 +204,7 @@ export class Duplicates {
   /** `focusFallback` runs when the button that opened the review is gone or disabled. */
   async confirmMerge(focusFallback: () => void): Promise<void> {
     const editorOpen = () => navigation.editModel !== null;
-    if (!this.review || this.merging || this.refreshing || this.loadFailed || editorOpen() || !this.#current()) return;
+    if (!this.review || !this.#canReview() || !this.#shows(this.review.request)) return;
     this.merging = true;
     try {
       await api.entryMerge(this.review.request);

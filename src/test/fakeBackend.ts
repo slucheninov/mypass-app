@@ -658,14 +658,17 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       return null;
     },
     // Like `queries::duplicate_differences`: names, never values, and only for a live pair.
-    entryDuplicateDifferences: ({ leftId, rightId }) => {
+    entryDuplicateDifferences: ({ request }) => {
       duplicateGate();
+      const { keeperId: leftId, donorId: rightId } = request;
       const left = liveDuplicateEntry(leftId);
       const right = liveDuplicateEntry(rightId);
       if (!left || !right) throw apiError("notFound");
       if (leftId === rightId || !state.duplicateGroups.some(({ memberIds }) => memberIds.includes(leftId) && memberIds.includes(rightId))) {
         throw apiError("invalidInput", "The entries are not duplicates");
       }
+      if (request.sessionRef !== String(sessionRef) || request.keeperRevision !== duplicateRevision(left)
+        || request.donorRevision !== duplicateRevision(right)) throw staleDuplicate();
       const [a, b] = [left.model, right.model];
       const differs = (x: unknown, y: unknown) => JSON.stringify(x) !== JSON.stringify(y);
       const valueOf = (model: typeof a, key: string) => model.customFields.find((f) => f.key === key)?.value ?? "";
@@ -708,9 +711,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       if (count > 0) changed();
       return count;
     },
-    entryGet: ({ id }) => {
+    entryGet: ({ id, expected }) => {
       requireUnlocked();
-      return detailOf(findEntry(id), state.entries);
+      const entry = findEntry(id);
+      if (expected && (expected.sessionRef !== String(sessionRef)
+        || entry.summary.inRecycleBin || expected.revision !== duplicateRevision(entry))) throw staleDuplicate();
+      return detailOf(entry, state.entries);
     },
     // Newest first; `changedFields` names what the next newer version (or the entry) changed.
     entryHistory: ({ id }) => {
@@ -879,9 +885,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       if (field.kind === "totp") throw apiError("invalidInput");
       return secretOf({ ...found, model: version.model }, field);
     },
-    entryReveal: ({ id, field }) => {
+    entryReveal: ({ id, field, expected }) => {
       requireUnlocked();
-      return secretOf(findEntry(id), field);
+      const entry = findEntry(id);
+      if (expected && (expected.sessionRef !== String(sessionRef)
+        || entry.summary.inRecycleBin || expected.revision !== duplicateRevision(entry))) throw staleDuplicate();
+      return secretOf(entry, field);
     },
     // Creates (no id) or replaces the entry like `Database::save_entry`: the title is trimmed (an
     // address with none takes its label), attachment ops are applied in order with the real limits

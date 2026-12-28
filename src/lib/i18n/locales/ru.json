@@ -681,8 +681,9 @@
   "Next pair": "Следующая пара",
   "Set up": "Настроен",
   "Different": "Отличается",
-  "Both logins hold the same data.": "Оба логина содержат одинаковые данные.",
+  "No differences in the fields shown.": "В показанных полях нет различий.",
   "%lld fields differ": "{count, plural, one {# поле отличается} few {# поля отличаются} many {# полей отличаются} other {# поля отличаются}}",
   "Could not load the comparison.": "Не удалось загрузить сравнение.",
-  "Nothing is lost: values that differ are added to the kept entry, and its current version stays in History.": "Ничего не потеряется: отличающиеся значения добавятся в оставленную запись, а её текущая версия сохранится в истории."
+  "The kept entry keeps its active sign-in values. Conflicts go into custom fields, and notes, websites and attachments are combined where possible.": "Данные, которыми вы входите из оставляемой записи, сохраняются. Отличающиеся значения добавляются в пользовательские поля. Заметки, сайты и вложения по возможности объединяются.",
+  "The other entry’s history and any imported data that could not be combined are recoverable from Deleted. The kept entry’s current version is saved in History. Older versions can be trimmed by your vault’s history settings.": "В корзине у второй записи сохранятся история и импортированные данные, которые не удалось объединить. Текущая версия оставляемой записи сохранится в истории. Более старые версии могут быть удалены в зависимости от настроек хранилища."
 }

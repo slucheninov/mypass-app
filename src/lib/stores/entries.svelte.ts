@@ -19,6 +19,7 @@ class EntriesStore {
   #rows = $state.raw<EntrySummary_Serialize[]>([]);
   /** Whether `#rows` are all logins, asked for so the possible duplicates can be picked from them. */
   #rowsForDuplicates = $state(false);
+  #requestedDuplicates = false;
   /** The ids of the logins that have a possible duplicate, published by the Security view; `null`
    *  while unknown. The backend's Security list holds flagged logins only, and a duplicate need not
    *  be one. */
@@ -111,7 +112,9 @@ class EntriesStore {
     this.searchText = "";
     this.#search = "";
     navigation.securityFilter = filter;
-    if (searched || !this.#answersFilter) void this.refreshList();
+    if (searched || !this.#answersFilter || (this.loading && this.#requestedDuplicates !== (filter === "duplicates"))) {
+      void this.refreshList();
+    }
   }
 
   /** A new key starts in its own default direction unless `order` is given. */
@@ -138,6 +141,7 @@ class EntriesStore {
     try {
       const query = this.query;
       const forDuplicates = isSecurity(query.scope) && navigation.securityFilter === "duplicates";
+      this.#requestedDuplicates = forDuplicates;
       const rows = await api.entryList(forDuplicates ? { ...query, scope: { kind: "category", category: "logins" } } : query);
       if (generation === this.#generation) {
         this.#rows = rows;

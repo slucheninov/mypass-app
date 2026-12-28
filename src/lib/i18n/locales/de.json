@@ -681,8 +681,9 @@
   "Next pair": "Nächstes Paar",
   "Set up": "Eingerichtet",
   "Different": "Unterschiedlich",
-  "Both logins hold the same data.": "Beide Anmeldungen enthalten dieselben Daten.",
+  "No differences in the fields shown.": "Die angezeigten Felder unterscheiden sich nicht.",
   "%lld fields differ": "{count, plural, one {# Feld ist unterschiedlich} other {# Felder sind unterschiedlich}}",
   "Could not load the comparison.": "Der Vergleich konnte nicht geladen werden.",
-  "Nothing is lost: values that differ are added to the kept entry, and its current version stays in History.": "Nichts geht verloren: Abweichende Werte werden dem behaltenen Eintrag hinzugefügt, und seine aktuelle Version bleibt im Verlauf."
+  "The kept entry keeps its active sign-in values. Conflicts go into custom fields, and notes, websites and attachments are combined where possible.": "Die aktiven Anmeldedaten des behaltenen Eintrags bleiben erhalten. Abweichende Werte werden als benutzerdefinierte Felder gespeichert. Notizen, Websites und Anhänge werden soweit möglich zusammengeführt.",
+  "The other entry’s history and any imported data that could not be combined are recoverable from Deleted. The kept entry’s current version is saved in History. Older versions can be trimmed by your vault’s history settings.": "Der andere Eintrag bleibt mit seinem Verlauf und allen importierten Daten, die sich nicht zusammenführen ließen, im Papierkorb. Die aktuelle Version des behaltenen Eintrags wird im Verlauf gespeichert. Je nach Tresoreinstellung können ältere Versionen gelöscht werden."
 }

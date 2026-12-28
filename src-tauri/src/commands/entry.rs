@@ -9,9 +9,9 @@ use super::{blocking, ensure_unlocked};
 use crate::files::FileGrants;
 use crate::state::{AppState, ShellState};
 use mypass_session::dto::{
-    DuplicateDifferencesDto, DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest,
-    EntryQuery, EntrySummary, EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText,
-    TotpDto,
+    DuplicateDifferencesDto, DuplicateEntryVersion, DuplicateListDto, EntryDetailDto,
+    EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto, FieldRef,
+    HistoryItem, PasskeyDetails, SecretText, TotpDto,
 };
 use mypass_session::ApiError;
 use tauri::State;
@@ -37,10 +37,9 @@ pub fn entry_duplicates(state: State<'_, AppState>) -> Result<DuplicateListDto, 
 #[specta::specta]
 pub fn entry_duplicate_differences(
     state: State<'_, AppState>,
-    left_id: String,
-    right_id: String,
+    request: EntryMergeRequest,
 ) -> Result<DuplicateDifferencesDto, ApiError> {
-    state.0.entry_duplicate_differences(&left_id, &right_id)
+    state.0.entry_duplicate_differences(&request)
 }
 
 #[tauri::command]
@@ -51,8 +50,12 @@ pub fn entry_merge(state: State<'_, AppState>, request: EntryMergeRequest) -> Re
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_get(state: State<'_, AppState>, id: String) -> Result<EntryDetailDto, ApiError> {
-    state.0.entry_get(&id)
+pub fn entry_get(
+    state: State<'_, AppState>,
+    id: String,
+    expected: Option<DuplicateEntryVersion>,
+) -> Result<EntryDetailDto, ApiError> {
+    state.0.entry_get_version(&id, expected.as_ref())
 }
 
 /// The passkey with its credential id, after the user's explicit click on the Passkey row;
@@ -89,8 +92,9 @@ pub fn entry_reveal(
     state: State<'_, AppState>,
     id: String,
     field: FieldRef,
+    expected: Option<DuplicateEntryVersion>,
 ) -> Result<SecretText, ApiError> {
-    state.0.entry_reveal(&id, field)
+    state.0.entry_reveal_version(&id, field, expected.as_ref())
 }
 
 #[tauri::command]

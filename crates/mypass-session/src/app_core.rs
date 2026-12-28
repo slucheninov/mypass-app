@@ -25,11 +25,11 @@ use crate::csv_import::{self, CsvImportError};
 use crate::device_unlock::DeviceUnlockService;
 use crate::drafts::{self, DraftStore, DraftVersionDto};
 use crate::dto::{
-    AppInfo, CsvPreview, DuplicateDifferencesDto, DuplicateListDto, EntryDetailDto, EntryEditModel,
-    EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto, FieldRef, FoundVaultFileDto,
-    GenerateRequest, GeneratedPassword, GeneratorHistoryItem, HistoryItem, ImportResult,
-    LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto, RulesSummary, SecretText,
-    Sidebar, TotpDto,
+    AppInfo, CsvPreview, DuplicateDifferencesDto, DuplicateEntryVersion, DuplicateListDto,
+    EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto,
+    FieldRef, FoundVaultFileDto, GenerateRequest, GeneratedPassword, GeneratorHistoryItem,
+    HistoryItem, ImportResult, LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto,
+    RulesSummary, SecretText, Sidebar, TotpDto,
 };
 use crate::editing;
 use crate::generator_service;
@@ -607,14 +607,59 @@ impl AppCore {
     /// Which withheld parts of a possible duplicate pair differ, never their values.
     pub fn entry_duplicate_differences(
         &self,
-        left_id: &str,
-        right_id: &str,
+        request: &EntryMergeRequest,
     ) -> Result<DuplicateDifferencesDto, ApiError> {
-        self.read(|db| queries::duplicate_differences(db, parse_id(left_id)?, parse_id(right_id)?))
+        Ok(self.session.with_db_and_incarnation(|db, incarnation| {
+            let (left, right) = queries::duplicate_pair(
+                db,
+                parse_id(&request.keeper_id)?,
+                parse_id(&request.donor_id)?,
+            )?;
+            if request.session_ref != incarnation.to_string()
+                || editing::duplicate_revision(db, left).as_deref()
+                    != Some(&request.keeper_revision)
+                || editing::duplicate_revision(db, right).as_deref()
+                    != Some(&request.donor_revision)
+            {
+                return Err(editing::stale_duplicate());
+            }
+            Ok(queries::duplicate_differences(left, right))
+        })??)
     }
 
     pub fn entry_get(&self, id: &str) -> Result<EntryDetailDto, ApiError> {
-        self.read(|db| queries::entry_detail(db, parse_id(id)?).ok_or(SessionError::NotFound))
+        self.entry_get_version(id, None)
+    }
+
+    pub fn entry_get_version(
+        &self,
+        id: &str,
+        expected: Option<&DuplicateEntryVersion>,
+    ) -> Result<EntryDetailDto, ApiError> {
+        self.read_entry_version(id, expected, |db, id| {
+            queries::entry_detail(db, id).ok_or(SessionError::NotFound)
+        })
+    }
+
+    fn read_entry_version<R>(
+        &self,
+        id: &str,
+        expected: Option<&DuplicateEntryVersion>,
+        read: impl FnOnce(&Database, Uuid) -> Result<R, SessionError>,
+    ) -> Result<R, ApiError> {
+        Ok(self.session.with_db_and_incarnation(|db, incarnation| {
+            let id = parse_id(id)?;
+            if let Some(expected) = expected {
+                let entry = db.find_entry(id).ok_or(SessionError::NotFound)?;
+                if expected.session_ref != incarnation.to_string()
+                    || db.is_in_recycle_bin(id)
+                    || editing::duplicate_revision(db, entry).as_deref() != Some(&expected.revision)
+                {
+                    return Err(editing::stale_duplicate());
+                }
+            }
+            read(db, id)
+        })??)
     }
 
     /// The passkey of an entry with its credential id, after an explicit click; `None` when the
@@ -648,8 +693,19 @@ impl AppCore {
 
     /// One plain value, after an explicit click.
     pub fn entry_reveal(&self, id: &str, field: FieldRef) -> Result<SecretText, ApiError> {
+        self.entry_reveal_version(id, field, None)
+    }
+
+    pub fn entry_reveal_version(
+        &self,
+        id: &str,
+        field: FieldRef,
+        expected: Option<&DuplicateEntryVersion>,
+    ) -> Result<SecretText, ApiError> {
         let now = self.now_secs();
-        let value = self.read(|db| editing::reveal_at(db, parse_id(id)?, &field, now))?;
+        let value = self.read_entry_version(id, expected, |db, id| {
+            editing::reveal_at(db, id, &field, now)
+        })?;
         Ok(SecretText::new(value))
     }
 
@@ -1667,7 +1723,13 @@ mod tests {
             order: crate::dto::SortOrder::Ascending,
         }));
         call!("entry_duplicates", c, a => c.entry_duplicates());
-        call!("entry_duplicate_differences", c, a => c.entry_duplicate_differences(&a.entry, "invalid"));
+        call!("entry_duplicate_differences", c, a => c.entry_duplicate_differences(&EntryMergeRequest {
+            session_ref: "invalid".into(),
+            keeper_id: a.entry.clone(),
+            keeper_revision: String::new(),
+            donor_id: "invalid".into(),
+            donor_revision: String::new(),
+        }));
         call!("entry_merge", c, a => c.entry_merge(EntryMergeRequest {
             session_ref: "invalid".into(),
             keeper_id: "invalid".into(),
@@ -2893,7 +2955,11 @@ mod tests {
             })
             .unwrap();
         f.core.session.flush().unwrap();
-        no_overlap.donor_revision = editing::revision_of(&duplicate_entry(&f, donor));
+        no_overlap.donor_revision = f
+            .core
+            .session
+            .with_db(|db| editing::duplicate_revision(db, db.find_entry(donor).unwrap()).unwrap())
+            .unwrap();
         assert_duplicate_refused(&f, no_overlap, ErrorCode::InvalidInput);
 
         f.core
@@ -2932,8 +2998,10 @@ mod tests {
     fn duplicate_differences_name_what_differs_and_never_a_value() {
         let f = fx_open();
         let (keeper, donor, _) = duplicate_pair(&f, true);
-        let ids = [keeper, donor].map(|id| id.simple().to_string());
-        let compare = || f.core.entry_duplicate_differences(&ids[0], &ids[1]);
+        let compare = || {
+            f.core
+                .entry_duplicate_differences(&duplicate_request(&f, keeper, donor))
+        };
         let set = |id: Uuid, key: &str, value: &str, protected: bool| {
             f.core
                 .session
@@ -2967,6 +3035,11 @@ mod tests {
         );
         assert_eq!(compare().unwrap(), same);
 
+        set(donor, crate::fields::NOTES_BODY, "imported notes", true);
+        assert!(compare().unwrap().notes);
+        set(donor, crate::fields::NOTES_BODY, "", true);
+        assert_eq!(compare().unwrap(), same);
+
         set(donor, "Password", "other-password-sentinel", true);
         set(donor, "otp", "GEZDGNBVGY3TQOJQ", true);
         set(donor, "Notes", "notes-sentinel", false);
@@ -2995,20 +3068,119 @@ mod tests {
         let f = fx_open();
         let (keeper, donor, _) = duplicate_pair(&f, true);
         let other = f.login("Unrelated", "original-password-sentinel");
-        let [keeper_id, donor_id] = [keeper, donor].map(|id| id.simple().to_string());
-        let compare = |right: &str| code(f.core.entry_duplicate_differences(&keeper_id, right));
-
-        assert_eq!(compare(&keeper_id), ErrorCode::InvalidInput);
-        assert_eq!(compare(&other), ErrorCode::InvalidInput);
-        assert_eq!(compare("bad-id"), ErrorCode::InvalidInput);
-        assert_eq!(
-            compare(&Uuid::new_v4().simple().to_string()),
-            ErrorCode::NotFound
-        );
-        f.core.entry_delete(&donor_id).unwrap();
-        assert_eq!(compare(&donor_id), ErrorCode::NotFound);
+        let request = duplicate_request(&f, keeper, donor);
+        let compare = |left: &str, right: &str| {
+            code(f.core.entry_duplicate_differences(&EntryMergeRequest {
+                keeper_id: left.into(),
+                donor_id: right.into(),
+                ..request.clone()
+            }))
+        };
+        let left = &request.keeper_id;
+        let right = &request.donor_id;
+        let missing = Uuid::new_v4().simple().to_string();
+        assert_eq!(compare(left, left), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, &other), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, "bad-id"), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, &missing), ErrorCode::NotFound);
+        assert_eq!(compare(&missing, right), ErrorCode::NotFound);
+        assert_eq!(compare(&missing, &missing), ErrorCode::NotFound);
+        f.core.entry_delete(right).unwrap();
+        assert_eq!(compare(left, right), ErrorCode::NotFound);
         f.core.vault_lock().unwrap();
-        assert_eq!(compare(&donor_id), ErrorCode::Locked);
+        assert_eq!(compare(left, right), ErrorCode::Locked);
+        assert_eq!(
+            code(fx().core.entry_duplicate_differences(&request)),
+            ErrorCode::NoVault
+        );
+    }
+
+    #[test]
+    fn duplicate_comparison_reads_refuse_changed_revisions_and_unlocks() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        let version = DuplicateEntryVersion {
+            session_ref: request.session_ref.clone(),
+            revision: request.keeper_revision.clone(),
+        };
+        let detail = |expected| f.core.entry_get_version(&request.keeper_id, Some(expected));
+        let reveal = |expected| {
+            f.core
+                .entry_reveal_version(&request.keeper_id, FieldRef::Password, Some(expected))
+        };
+        assert!(detail(&version).is_ok());
+        assert!(reveal(&version).is_ok());
+        assert!(f.core.entry_duplicate_differences(&request).is_ok());
+
+        let mut model = f.core.entry_edit_model(&request.keeper_id).unwrap();
+        model.password = "edited-password-sentinel".into();
+        f.core.entry_save(model).unwrap();
+        assert_eq!(code(detail(&version)), ErrorCode::InvalidInput);
+        assert_eq!(code(reveal(&version)), ErrorCode::InvalidInput);
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::InvalidInput
+        );
+
+        let fresh = duplicate_request(&f, keeper, donor);
+        f.core.vault_lock().unwrap();
+        f.core.vault_unlock(pw("pw")).unwrap();
+        let fresh_version = DuplicateEntryVersion {
+            session_ref: fresh.session_ref.clone(),
+            revision: fresh.keeper_revision.clone(),
+        };
+        assert_eq!(code(detail(&fresh_version)), ErrorCode::InvalidInput);
+        assert_eq!(code(reveal(&fresh_version)), ErrorCode::InvalidInput);
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&fresh)),
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn duplicate_differences_do_not_record_usage_or_extend_idle_time() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        let before = (duplicate_entry(&f, keeper), duplicate_entry(&f, donor));
+        f.core
+            .settings_update(SettingsPatch {
+                auto_lock_idle_timeout: Some(crate::settings::IdleTimeout::OneMinute),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        f.clock.advance(Duration::from_secs(59));
+        assert!(f.core.entry_duplicate_differences(&request).is_ok());
+        assert_eq!(
+            (duplicate_entry(&f, keeper), duplicate_entry(&f, donor)),
+            before
+        );
+        f.clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::Locked
+        );
+    }
+
+    #[test]
+    fn duplicate_review_rejects_an_entry_moved_after_comparison() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        // A move changes the location shown in the comparison without editing the entry fields.
+        f.core.entry_move(&request.donor_id, &f.root()).unwrap();
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(code(f.core.entry_merge(request)), ErrorCode::InvalidInput);
+        assert!(
+            !f.core
+                .entry_get(&donor.simple().to_string())
+                .unwrap()
+                .in_recycle_bin
+        );
     }
 
     // ---- backups ----

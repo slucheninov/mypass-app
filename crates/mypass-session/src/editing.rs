@@ -932,8 +932,8 @@ pub(crate) fn merge_duplicates(
             if live_count != 2 || db.is_in_recycle_bin(donor_id) {
                 return Err(SessionError::NotFound);
             }
-            if revision_of(keeper) != request.keeper_revision
-                || revision_of(donor) != request.donor_revision
+            if duplicate_revision(db, keeper).as_deref() != Some(&request.keeper_revision)
+                || duplicate_revision(db, donor).as_deref() != Some(&request.donor_revision)
                 || !are_duplicate_logins(keeper, donor)
             {
                 return Err(stale_duplicate());
@@ -1136,10 +1136,19 @@ fn revision_salt() -> &'static [u8; 32] {
     })
 }
 
-/// The opaque revision used for history versions and duplicate confirmations. The salted
-/// digest covers the modification date and the field and attachment content. Frame each field
-/// and include collection counts so items cannot be mistaken for members of another collection.
-pub(crate) fn revision_of(version: &Entry) -> String {
+/// The opaque revision of a history version.
+fn revision_of(version: &Entry) -> String {
+    revision_in_group(version, None)
+}
+
+/// Duplicate reviews also show the entry's current location.
+pub(crate) fn duplicate_revision(db: &Database, entry: &Entry) -> Option<String> {
+    let group = db.find_group(db.parent_of_entry(entry.uuid)?)?;
+    Some(revision_in_group(entry, Some((group.uuid, &group.name))))
+}
+
+/// Include the modification date, fields and attachments, with lengths to frame each value.
+pub(crate) fn revision_in_group(version: &Entry, group: Option<(Uuid, &str)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(revision_salt());
@@ -1167,6 +1176,10 @@ pub(crate) fn revision_of(version: &Entry) -> String {
         part(attachment.name.as_bytes());
         part(&attachment.data);
         part(&[u8::from(attachment.protected)]);
+    }
+    if let Some((id, name)) = group {
+        part(id.as_bytes());
+        part(name.as_bytes());
     }
     hash.finalize()
         .iter()

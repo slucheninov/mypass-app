@@ -14,7 +14,7 @@ use crate::dto::{
     PasskeyMeta, PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey, SortOrder, TextBlock,
     TotpDto,
 };
-use crate::editing::revision_of;
+use crate::editing::revision_in_group;
 use crate::fields::{
     bin_id, is_history_group, parse_address_ids, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
     ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
@@ -107,19 +107,34 @@ pub(crate) fn live_entries(db: &Database) -> impl Iterator<Item = &Entry> {
 }
 
 pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
-    duplicate_groups(live_entries(db))
+    let walked = walk(db);
+    let live = walked.items.iter().filter(|item| !item.in_bin);
+    // Find locations in one walk instead of searching the vault for each duplicate member.
+    let locations: HashMap<_, _> = live
+        .clone()
+        .map(|item| {
+            (
+                std::ptr::from_ref(item.entry),
+                (item.group_id, item.group_name),
+            )
+        })
+        .collect();
+    duplicate_groups(live.map(|item| item.entry))
         .into_iter()
         .map(|group| DuplicateGroupDto {
             domain: group.domain,
             members: group
                 .members
                 .into_iter()
-                .map(|entry| DuplicateMemberDto {
-                    id: entry.uuid.simple().to_string(),
-                    title: entry.title().to_owned(),
-                    has_password: has_password(entry),
-                    modified: timestamp_ms(entry.modified),
-                    revision: revision_of(entry),
+                .filter_map(|entry| {
+                    let group = locations.get(&std::ptr::from_ref(entry)).copied()?;
+                    Some(DuplicateMemberDto {
+                        id: entry.uuid.simple().to_string(),
+                        title: entry.title().to_owned(),
+                        has_password: has_password(entry),
+                        modified: timestamp_ms(entry.modified),
+                        revision: revision_in_group(entry, Some(group)),
+                    })
                 })
                 .collect(),
         })
@@ -128,29 +143,48 @@ pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
 
 /// What differs between two possible duplicates. Only a live pair of [`duplicates`] is compared, so
 /// the answer cannot be used to test one entry's secrets against another's.
-pub(crate) fn duplicate_differences(
+pub(crate) fn duplicate_pair(
     db: &Database,
     left: Uuid,
     right: Uuid,
-) -> Result<DuplicateDifferencesDto, SessionError> {
-    let live = |id: Uuid| {
-        live_entries(db)
-            .find(|entry| entry.uuid == id)
-            .ok_or(SessionError::NotFound)
+) -> Result<(&Entry, &Entry), SessionError> {
+    // Visit the whole live set once. Either missing ID has the same result and search path.
+    let mut found = (None, None);
+    for entry in live_entries(db) {
+        if entry.uuid == left {
+            found.0.get_or_insert(entry);
+        }
+        if entry.uuid == right {
+            found.1.get_or_insert(entry);
+        }
+    }
+    let (Some(left), Some(right)) = found else {
+        return Err(SessionError::NotFound);
     };
-    let (left, right) = (live(left)?, live(right)?);
+    // A detail read must resolve the same entry, including with repeated imported UUIDs.
+    if !db
+        .find_entry(left.uuid)
+        .is_some_and(|entry| std::ptr::eq(entry, left))
+        || !db
+            .find_entry(right.uuid)
+            .is_some_and(|entry| std::ptr::eq(entry, right))
+    {
+        return Err(SessionError::NotFound);
+    }
     if !are_duplicate_logins(left, right) {
         return Err(SessionError::InvalidInput(
             "The entries are not duplicates".into(),
         ));
     }
+    Ok((left, right))
+}
+
+pub(crate) fn duplicate_differences(left: &Entry, right: &Entry) -> DuplicateDifferencesDto {
     let differs = |key: &str| !values_of(left, key).eq(values_of(right, key));
     let mut custom_fields: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for field in left.fields.iter().chain(&right.fields) {
-        if !Entry::is_reserved_key(&field.key)
-            && !custom_fields.contains(&field.key)
-            && differs(&field.key)
-        {
+        if !Entry::is_reserved_key(&field.key) && seen.insert(&field.key) && differs(&field.key) {
             custom_fields.push(field.key.clone());
         }
     }
@@ -159,14 +193,14 @@ pub(crate) fn duplicate_differences(
         (None, None) => differs(OTP),
         (left, right) => left != right,
     };
-    Ok(DuplicateDifferencesDto {
+    DuplicateDifferencesDto {
         password: differs("Password"),
         totp,
         passkey: passkey_values(left) != passkey_values(right),
-        notes: differs("Notes"),
+        notes: differs("Notes") || differs(NOTES_BODY),
         attachments: left.attachments != right.attachments,
         custom_fields,
-    })
+    }
 }
 
 /// The values stored under `key`; an empty value is as good as none.
@@ -183,10 +217,10 @@ fn passkey_values(entry: &Entry) -> Vec<(&str, &str)> {
     let mut values: Vec<_> = entry
         .fields
         .iter()
-        .filter(|field| field.key.starts_with(PASSKEY_PREFIX) && !field.value().is_empty())
+        .filter(|field| field.key.starts_with(PASSKEY_PREFIX))
         .map(|field| (field.key.as_str(), field.value()))
         .collect();
-    values.sort_unstable();
+    values.sort_by_key(|(key, _)| *key);
     values
 }
 

@@ -78,7 +78,10 @@
     await tick();
     // The next step is in the comparison or in the narrowed list; pressing a tile again stays put.
     if (next === "duplicates") pane?.querySelector<HTMLElement>("h2")?.focus();
-    else if (next !== null) document.querySelector<HTMLElement>('[data-pane="list"] [role="listbox"]')?.focus();
+    else if (next !== null) {
+      const list = document.querySelector<HTMLElement>('[data-pane="list"]');
+      (list?.querySelector<HTMLElement>('[role="listbox"]') ?? list)?.focus();
+    }
   }
 
   async function toOverview() {

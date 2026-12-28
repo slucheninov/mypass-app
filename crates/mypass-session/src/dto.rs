@@ -239,6 +239,14 @@ pub struct EntryMergeRequest {
     pub donor_revision: String,
 }
 
+/// A comparison read is authorized for the exact entry version selected for review.
+#[derive(Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateEntryVersion {
+    pub session_ref: String,
+    pub revision: String,
+}
+
 /// `count` of `Security` is the number of logins with at least one warning.
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]

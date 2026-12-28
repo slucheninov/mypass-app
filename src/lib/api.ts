@@ -2,7 +2,7 @@
 // `ApiFailure` on a backend error, so a screen never handles a `{status}` result. IPC goes only
 // through bindings.ts (guarded by scaffold.test.ts); this file and the fake backend are the only
 // importers of `commands`.
-import { commands, type ApiError, type ErrorCode, type TotpDto } from "./bindings";
+import { commands, type ApiError, type DuplicateEntryVersion, type ErrorCode, type FieldRef, type TotpDto } from "./bindings";
 import { t } from "./i18n/index.svelte";
 
 /** A backend failure: `code` drives the localised message, `detail` is English diagnostics. */
@@ -145,7 +145,7 @@ export const api = {
   entryDuplicates: wrap(commands.entryDuplicates),
   entryEditModel: wrap(commands.entryEditModel),
   entryEmptyBin: wrap(commands.entryEmptyBin),
-  entryGet: wrap(commands.entryGet),
+  entryGet: (id: string, expected: DuplicateEntryVersion | null = null) => call(commands.entryGet(id, expected)),
   entryHistory: wrap(commands.entryHistory),
   entryHistoryRestore: wrap(commands.entryHistoryRestore),
   entryHistoryReveal: wrap(commands.entryHistoryReveal),
@@ -156,7 +156,8 @@ export const api = {
   entryPasskeyDetails: wrap(commands.entryPasskeyDetails),
   entryPurge: wrap(commands.entryPurge),
   entryRestore: wrap(commands.entryRestore),
-  entryReveal: wrap(commands.entryReveal),
+  entryReveal: (id: string, field: FieldRef, expected: DuplicateEntryVersion | null = null) =>
+    call(commands.entryReveal(id, field, expected)),
   entrySave: wrap(commands.entrySave),
   entrySetFavorite: wrap(commands.entrySetFavorite),
   entryTotp: wrap(commands.entryTotp),

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/svelte";
+import { act, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { entries } from "../lib/stores/entries.svelte";
@@ -70,6 +70,25 @@ describe("security dashboard", () => {
     expect(screen.getByRole("button", { name: /^Clear filter/ })).toBeTruthy();
   });
 
+  it("counts unique live members across overlapping groups and searches the duplicate list", async () => {
+    const fake = troubled();
+    fake.state.entries.push(makeEntry({ ...login("bin", "Deleted Birch", ["weak", "reused"]), inRecycleBin: true }));
+    fake.state.duplicateGroups = [
+      { domain: "example.com", memberIds: ["a", "b", "d", "bin"] },
+      { domain: "example.org", memberIds: ["b", "d", "e"] },
+    ];
+    const user = await openSecurity(fake);
+    expect(await screen.findByRole("heading", { name: "3 logins need attention" })).toBeTruthy();
+    expect(screen.getByRole("treeitem", { name: /^Security\b/ }).textContent).toContain("3 logins need attention");
+    const duplicates = await tile(/^Possible duplicates 4$/);
+    await user.click(duplicates);
+    await waitFor(() => expect(titles()).toEqual(["Alder", "Birch", "Dogwood", "Elm"]));
+    await user.type(screen.getByRole("searchbox"), "Birch");
+    expect(await screen.findByRole("listbox", { name: "1 matching item" })).toBeTruthy();
+    expect(titles()).toEqual(["Birch"]);
+    expect(screen.getByRole("treeitem", { name: /^Security\b/ }).textContent).toContain("3 logins need attention");
+  });
+
   it("moves_the_focus_into_the_list_and_a_second_press_clears_the_filter", async () => {
     const user = await openSecurity(troubled());
     const button = await tile(/^Weak passwords/);
@@ -126,6 +145,27 @@ describe("security dashboard", () => {
     await user.click(screen.getByRole("treeitem", { name: /^Security\b/ }));
     await waitFor(() => expect(titles()).toEqual(["Alder", "Birch", "Cedar"]));
     expect(await screen.findByTestId("security-dashboard")).toBeTruthy();
+  });
+
+  it("clearing duplicates cancels a pending login list even when the overview rows are still loaded", async () => {
+    const fake = troubled();
+    const original = fake.handlers.entryList;
+    let finish!: () => void;
+    let pending = false;
+    fake.handlers.entryList = (args) => {
+      if (args.query.scope.kind !== "category" || args.query.scope.category !== "logins") return original(args);
+      pending = true;
+      return new Promise((resolve) => {
+        finish = () => resolve(original(args));
+      });
+    };
+    const user = await openSecurity(fake);
+    await user.click(await tile(/^Possible duplicates/));
+    await waitFor(() => expect(pending).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Overview" }));
+    await act(() => finish());
+    await waitFor(() => expect(titles()).toEqual(["Alder", "Birch", "Cedar"]));
+    expect(await screen.findByRole("listbox", { name: "3 items" })).toBeTruthy();
   });
 
   it("rows_name_the_problem_the_list_is_about_first", async () => {

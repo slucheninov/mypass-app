@@ -252,14 +252,14 @@ describe("fake backend", () => {
     renderWithBackend(MainApp, {}, fake);
     const ok = (r: { status: string }) => r.status === "ok";
     // Reveal and copy resolve every field kind; an unknown custom key is notFound.
-    expect(await commands.entryReveal("e-visa", { kind: "cardCvv" })).toEqual({ status: "ok", data: "737" });
-    expect(await commands.entryReveal("e-visa", { kind: "cardNumber" })).toEqual({ status: "ok", data: "4111111111111111" });
-    expect(await commands.entryReveal("e-github", { kind: "totp" })).toEqual({ status: "ok", data: "123456" });
-    expect(await commands.entryReveal("e-gitlab", { kind: "totp" })).toMatchObject({ status: "error", error: { code: "invalidInput" } });
+    expect(await commands.entryReveal("e-visa", { kind: "cardCvv" }, null)).toEqual({ status: "ok", data: "737" });
+    expect(await commands.entryReveal("e-visa", { kind: "cardNumber" }, null)).toEqual({ status: "ok", data: "4111111111111111" });
+    expect(await commands.entryReveal("e-github", { kind: "totp" }, null)).toEqual({ status: "ok", data: "123456" });
+    expect(await commands.entryReveal("e-gitlab", { kind: "totp" }, null)).toMatchObject({ status: "error", error: { code: "invalidInput" } });
     expect(await commands.entryCopy("e-github", { kind: "custom", key: "nope" })).toMatchObject({ status: "error", error: { code: "notFound" } });
     expect(ok(await commands.entryTotp("e-github"))).toBe(true);
     // The detail never carries a protected value, a card number or a CVV.
-    const detail = await commands.entryGet("e-visa");
+    const detail = await commands.entryGet("e-visa", null);
     expect(JSON.stringify(detail)).not.toContain("4111111111111111");
     expect(JSON.stringify(detail)).not.toContain("737");
     // Save replaces the editable content; restore takes an entry out of the bin.
