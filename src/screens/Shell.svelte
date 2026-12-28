@@ -91,23 +91,29 @@
 
   function setSidebarCollapsed(next: boolean) {
     if (next === sidebarCollapsed) return;
-    // Move focus to the list (or the toggle) before hiding the sidebar and its separator.
-    const active = document.activeElement;
-    const focusInside = next && active !== null && (
-      document.getElementById(sidebarId)?.contains(active) ||
-      (active.matches('[role="separator"]') && active.getAttribute("aria-controls") === sidebarId)
-    );
     if (narrow) openWhileNarrow = !next;
     else {
       chosenCollapsed = next;
       writePref(COLLAPSED_KEY, String(next));
     }
-    if (focusInside) {
+  }
+
+  // However the sidebar goes (the toggle, the shortcut, a drag or a narrower window), the focus
+  // moves from it or its separator to the list, or else the toggle, while both are still there: a
+  // pane that turns inert with the focus inside drops it to the body.
+  $effect.pre(() => {
+    if (!sidebarCollapsed) return;
+    untrack(() => {
+      const active = document.activeElement;
+      const inside =
+        document.getElementById(sidebarId)?.contains(active) ||
+        (active?.matches('[role="separator"]') && active.getAttribute("aria-controls") === sidebarId);
+      if (!inside) return;
       const target =
         document.querySelector<HTMLElement>('[data-pane="list"] [role="listbox"]') ?? toggleBox?.querySelector("button");
       target?.focus();
-    }
-  }
+    });
+  });
 
   function onkeydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.repeat || !isToggleShortcut(e)) return;

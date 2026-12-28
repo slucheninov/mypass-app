@@ -89,6 +89,34 @@ describe("narrow window", () => {
     await waitFor(() => expect(sidebarHidden()).toBe(false));
   });
 
+  it("keyboard_focus_leaves_the_sidebar_before_it_hides", async () => {
+    await open();
+    const sidebar = screen.getByTestId("split-first");
+    // Where the focus is when the sidebar turns inert: a browser drops it to the body from inside.
+    let inside: boolean | null = null;
+    let inert = false;
+    Object.defineProperty(sidebar, "inert", {
+      get: () => inert,
+      set(value: boolean) {
+        if (value) inside = sidebar.contains(document.activeElement);
+        inert = value;
+      },
+    });
+    within(sidebar).getByRole("button", { name: "Settings" }).focus();
+    await setWidth(899);
+    await waitFor(() => expect(sidebarHidden()).toBe(true));
+    expect(inside).toBe(false);
+    expect(document.activeElement).toBe(list());
+  });
+
+  it("focus_outside_the_sidebar_stays_where_it_is_when_it_hides", async () => {
+    await open();
+    screen.getByRole("searchbox").focus();
+    await setWidth(899);
+    await waitFor(() => expect(sidebarHidden()).toBe(true));
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  });
+
   it("the_toggle_opens_it_for_the_moment_only", async () => {
     const { user } = await open();
     await setWidth(820);

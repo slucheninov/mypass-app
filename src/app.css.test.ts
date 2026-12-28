@@ -153,6 +153,16 @@ describe("contrast", () => {
     }
   });
 
+  it("the_search_field_is_bounded_by_the_control_border", () => {
+    // The fill alone is 1.12:1 in light and 1.18:1 in dark against the list.
+    const header = readFileSync(resolve(process.cwd(), "src/screens/ListHeader.svelte"), "utf8");
+    const rule = /\n  \.search \{([^}]*)\}/.exec(header)?.[1] ?? "";
+    expect(rule).toContain("border: 1px solid var(--control-border)");
+    for (const [theme, body] of THEMES) {
+      expect(contrast(token(body, "--control-border"), token(body, "--control-bg")), theme).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("close_hover_reaches_aa", () => {
     expect(contrast(token(light, "--danger-hover-text"), token(light, "--danger-hover"))).toBeGreaterThanOrEqual(4.5);
   });

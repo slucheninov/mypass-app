@@ -160,9 +160,10 @@
     gap: var(--space-3);
     height: var(--field-height);
     margin: 0 12px 8px;
-    padding: 0 9px;
+    padding: 0 8px;
+    border: 1px solid var(--control-border);
     border-radius: 8px;
-    background: var(--hover);
+    background: var(--control-bg);
     color: var(--text-2);
   }
   .search input {
@@ -179,7 +180,9 @@
     opacity: 1;
   }
   .search:focus-within {
-    outline: 2px solid var(--accent);
+    /* Replaces the border instead of doubling it. */
+    border-color: var(--accent);
+    outline: 1px solid var(--accent);
     outline-offset: 0;
   }
   :global(:root:not([data-os="macos"])) .on-mac,
