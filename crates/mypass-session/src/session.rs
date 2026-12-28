@@ -1423,13 +1423,7 @@ impl VaultSession {
             let mut draft = db.clone();
             let (result, changed) = f(&mut draft, now)?;
             if changed {
-                if let Err(e) = self.check_size(&draft) {
-                    // Every opened vault fits, except one whose uncompressed payload another
-                    // app let grow past the limit: its edits (a deletion too) stay possible.
-                    if self.check_size(db).is_ok() {
-                        return Err(e);
-                    }
-                }
+                draft.check_edit_size_within(db, self.0.size_limit.load(Ordering::Relaxed))?;
                 *db = draft;
             }
             Ok((result, changed))

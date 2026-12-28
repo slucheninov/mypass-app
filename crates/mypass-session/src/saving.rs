@@ -1835,6 +1835,29 @@ mod tests {
     }
 
     #[test]
+    fn an_open_vault_over_the_write_limit_can_edit_back_under_it() {
+        let f = setup();
+        let old = add_big(&f, "old").unwrap();
+        let second = add_big(&f, "second").unwrap();
+        add_big(&f, "keep").unwrap();
+        f.session.flush().unwrap();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+
+        assert_eq!(add_big(&f, "too much"), Err(SessionError::VaultTooLarge));
+        assert_eq!(f.titles(), v(&["first", "keep", "old", "second"]));
+        for id in [old, second] {
+            f.session
+                .mutate(|db, _| {
+                    db.root.entries.retain(|entry| entry.uuid != id);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        f.session.flush().unwrap();
+        assert_eq!(f.disk(), v(&["first", "keep"]));
+    }
+
+    #[test]
     fn an_oversized_merge_on_save_never_overwrites_the_other_version() {
         let (f, mine) = oversized_merge();
         let disk = fs::read(&f.path).unwrap();

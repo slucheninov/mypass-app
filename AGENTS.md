@@ -192,9 +192,10 @@ change is done.
 - **Hostile input.** Limits are named constants in `format/limits.rs` (Argon2 memory, iterations,
   parallelism, salt length, AES-KDF rounds, block length, decompressed size, XML nesting). Parsers
   return `Err` and never panic. Open and save bound gzip decompression and the complete file
-  separately. Both count the bytes behind every attachment reference, history included. The session refuses an edit
-  that would not reopen before it is committed, and `Database::save` refuses to serialise one
-  (`VaultTooLarge`). User-initiated open, create, unlock and backup validation use the
+  separately. Both count the bytes behind every attachment reference, history included. An edit
+  must fit the limits or reduce an existing excess without increasing another. `Database::save`
+  refuses to write a vault that exceeds either limit (`VaultTooLarge`). User-initiated open,
+  create, unlock and backup validation use the
   standard local KDF limits, including for iCloud files and the migration source. Automatic
   reloads after an external change or save race, secondary sync, iCloud conflict versions and
   migration destination validation use an additional budget. Each budget dimension is the

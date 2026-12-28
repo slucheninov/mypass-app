@@ -93,19 +93,43 @@ impl Database {
     /// [`Database::check_size`] against `limit`. Counting is linear in the number of entries and
     /// fields; only a vault close to the limit is encoded in memory to learn its exact size.
     pub fn check_size_within(&self, limit: u64) -> Result<()> {
-        let size = self.check_attachments_within(limit)?;
-        if self.payload_fits(size.attachments.saturating_add(size.xml), limit) {
-            return Ok(());
-        }
-        self.payload(Zeroizing::new(vec![0; 64]), limit).map(|_| ())
-    }
-
-    fn check_attachments_within(&self, limit: u64) -> Result<Expanded> {
-        let mut size = Expanded::default();
-        size.group(&self.root);
-        if size.attachments > limit {
+        let size = self.expanded_size();
+        if size.attachments > limit || self.payload_excess(size, limit)? > 0 {
             return Err(KdbxError::VaultTooLarge);
         }
+        Ok(())
+    }
+
+    /// Validate an edit, allowing an already oversized vault to shrink in steps. Each edit must
+    /// reduce an excess without increasing the other. The file writer still enforces both caps.
+    pub fn check_edit_size_within(&self, previous: &Self, limit: u64) -> Result<()> {
+        let next = self.expanded_size();
+        let attachment_excess = next.attachments.saturating_sub(limit);
+        let old = if attachment_excess > 0 {
+            let old = previous.expanded_size();
+            if old.attachments < next.attachments {
+                return Err(KdbxError::VaultTooLarge);
+            }
+            Some(old)
+        } else {
+            None
+        };
+        let excess = self.payload_excess(next, limit)?;
+        if attachment_excess == 0 && excess == 0 {
+            return Ok(());
+        }
+        let old = old.unwrap_or_else(|| previous.expanded_size());
+        let old_excess = previous.payload_excess(old, limit)?;
+        let reduces_attachments = attachment_excess < old.attachments.saturating_sub(limit);
+        if excess <= old_excess && (excess < old_excess || reduces_attachments) {
+            return Ok(());
+        }
+        Err(KdbxError::VaultTooLarge)
+    }
+
+    fn expanded_size(&self) -> Expanded {
+        let mut size = Expanded::default();
+        size.group(&self.root);
         size.text(NODE_BOUND.saturating_mul(4));
         for text in [
             &self.meta.generator,
@@ -118,7 +142,15 @@ impl Database {
         size.custom(&self.meta.custom_data);
         size.extra(&self.meta.extra);
         size.text((self.deleted_objects.len() as u64).saturating_mul(ITEM_BOUND));
-        Ok(size)
+        size
+    }
+
+    fn payload_excess(&self, size: Expanded, limit: u64) -> Result<u64> {
+        if self.wire_excess(size.attachments.saturating_add(size.xml), limit) == 0 {
+            return Ok(0);
+        }
+        let (inner, xml) = self.encoded_payload(Zeroizing::new(vec![0; 64]))?;
+        Ok(self.wire_excess(inner.encoded_len().saturating_add(xml.len()) as u64, limit))
     }
 
     /// The decrypted, uncompressed payload (inner header and XML), refused when opening it again
@@ -128,7 +160,22 @@ impl Database {
         stream_key: Zeroizing<Vec<u8>>,
         limit: u64,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        self.check_attachments_within(limit)?;
+        if self.expanded_size().attachments > limit {
+            return Err(KdbxError::VaultTooLarge);
+        }
+        let (inner, xml) = self.encoded_payload(stream_key)?;
+        if self.wire_excess(inner.encoded_len().saturating_add(xml.len()) as u64, limit) > 0 {
+            return Err(KdbxError::VaultTooLarge);
+        }
+        let mut plain = Zeroizing::new(inner.serialize());
+        plain.extend_from_slice(xml.as_bytes());
+        Ok(plain)
+    }
+
+    fn encoded_payload(
+        &self,
+        stream_key: Zeroizing<Vec<u8>>,
+    ) -> Result<(InnerHeader, Zeroizing<String>)> {
         let pool = AttachmentPool::collecting(&self.root);
         let mut stream = InnerStream::new(InnerStreamKind::ChaCha20, &stream_key)?;
         let xml = Zeroizing::new(encode::encode(self, &pool, &mut stream)?);
@@ -141,18 +188,15 @@ impl Database {
             stream_key,
             binaries: pool.binaries,
         };
-        let mut plain = Zeroizing::new(inner.serialize());
-        plain.extend_from_slice(xml.as_bytes());
-        if !self.payload_fits(plain.len() as u64, limit) {
-            return Err(KdbxError::VaultTooLarge);
-        }
-        Ok(plain)
+        Ok((inner, xml))
     }
 
-    fn payload_fits(&self, len: u64, limit: u64) -> bool {
+    fn wire_excess(&self, len: u64, limit: u64) -> u64 {
         match self.settings.compression {
-            Compression::Gzip => len <= limit,
-            Compression::None => self.uncompressed_file_len(len) <= MAX_VAULT_FILE_BYTES,
+            Compression::Gzip => len.saturating_sub(limit),
+            Compression::None => self
+                .uncompressed_file_len(len)
+                .saturating_sub(MAX_VAULT_FILE_BYTES),
         }
     }
 
