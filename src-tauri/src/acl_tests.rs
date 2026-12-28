@@ -24,6 +24,7 @@ const MAIN: &[&str] = &[
     "entry_clone",
     "entry_copy",
     "entry_delete",
+    "entry_duplicate_differences",
     "entry_duplicates",
     "entry_edit_model",
     "entry_empty_bin",
@@ -322,7 +323,11 @@ fn compiled_acl_resolves_specta_commands_only_for_their_window() {
 fn duplicate_commands_are_main_window_only() {
     let mut context: tauri::Context<tauri::Wry> = super::app_context();
     let authority = context.runtime_authority_mut();
-    for command in ["entry_duplicates", "entry_merge"] {
+    for command in [
+        "entry_duplicate_differences",
+        "entry_duplicates",
+        "entry_merge",
+    ] {
         for (label, _) in window_commands() {
             assert_eq!(
                 authority

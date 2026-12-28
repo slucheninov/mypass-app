@@ -72,6 +72,7 @@ fn main() {
         "entry_clone",
         "entry_copy",
         "entry_delete",
+        "entry_duplicate_differences",
         "entry_duplicates",
         "entry_edit_model",
         "entry_empty_bin",

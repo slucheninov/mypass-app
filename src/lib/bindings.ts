@@ -72,6 +72,11 @@ export const commands = {
 	entryClone: (id: string) => typedError<string, ApiError>(__TAURI_INVOKE("entry_clone", { id })),
 	entryCopy: (id: string, field: FieldRef) => typedError<null, ApiError>(__TAURI_INVOKE("entry_copy", { id, field })),
 	entryDelete: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_delete", { id })),
+	/**
+	 *  Which withheld parts of two possible duplicates differ (password, code, passkey, notes, files,
+	 *  custom fields), never their values.
+	 */
+	entryDuplicateDifferences: (leftId: string, rightId: string) => typedError<DuplicateDifferencesDto, ApiError>(__TAURI_INVOKE("entry_duplicate_differences", { leftId, rightId })),
 	entryDuplicates: () => typedError<DuplicateListDto, ApiError>(__TAURI_INVOKE("entry_duplicates")),
 	/**  Reveal command: the editor model carries the secrets of the entry being edited. */
 	entryEditModel: (id: string) => typedError<EntryEditModel_Serialize, ApiError>(__TAURI_INVOKE("entry_edit_model", { id })),
@@ -671,6 +676,20 @@ export type DraftVersionDto = {
 	/**  Unix milliseconds. */
 	savedAt: number | null,
 	notes: string,
+};
+
+/**
+ *  Which parts of two possible duplicates differ, for the parts whose values a detail withholds.
+ *  Never a value: the webview reveals one with `entry_reveal`, after an explicit click.
+ */
+export type DuplicateDifferencesDto = {
+	password: boolean,
+	totp: boolean,
+	passkey: boolean,
+	notes: boolean,
+	attachments: boolean,
+	/**  The names of the custom fields that differ or that only one of the two has. */
+	customFields: string[],
 };
 
 export type DuplicateGroupDto = {

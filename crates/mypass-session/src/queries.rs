@@ -9,21 +9,22 @@
 
 use crate::dto::{
     timestamp_ms, AddressDto, AttachmentMeta, CardDto, CardExpiryDto, Category, CategoryCount,
-    CustomFieldDto, DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery,
-    EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta,
-    PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey, SortOrder, TextBlock, TotpDto,
+    CustomFieldDto, DuplicateDifferencesDto, DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto,
+    EntryQuery, EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto, PasskeyDetails,
+    PasskeyMeta, PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey, SortOrder, TextBlock,
+    TotpDto,
 };
 use crate::editing::revision_of;
 use crate::fields::{
     bin_id, is_history_group, parse_address_ids, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
-    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY,
-    PASSKEY_CREATED, PASSKEY_CREDENTIAL_ID, PASSKEY_RELYING_PARTY, PASSKEY_USERNAME,
-    PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
+    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
+    PASSKEY_CREATED, PASSKEY_CREDENTIAL_ID, PASSKEY_PREFIX, PASSKEY_RELYING_PARTY,
+    PASSKEY_USERNAME, PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
 use mypass_core::card::{card_brand, card_digits, card_last4, parse_card_expiry};
-use mypass_core::duplicates::{duplicate_groups, has_password};
+use mypass_core::duplicates::{are_duplicate_logins, duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
 use mypass_core::passkey::{b64url, parse_created, PasskeyRecord};
@@ -123,6 +124,70 @@ pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
                 .collect(),
         })
         .collect()
+}
+
+/// What differs between two possible duplicates. Only a live pair of [`duplicates`] is compared, so
+/// the answer cannot be used to test one entry's secrets against another's.
+pub(crate) fn duplicate_differences(
+    db: &Database,
+    left: Uuid,
+    right: Uuid,
+) -> Result<DuplicateDifferencesDto, SessionError> {
+    let live = |id: Uuid| {
+        live_entries(db)
+            .find(|entry| entry.uuid == id)
+            .ok_or(SessionError::NotFound)
+    };
+    let (left, right) = (live(left)?, live(right)?);
+    if !are_duplicate_logins(left, right) {
+        return Err(SessionError::InvalidInput(
+            "The entries are not duplicates".into(),
+        ));
+    }
+    let differs = |key: &str| !values_of(left, key).eq(values_of(right, key));
+    let mut custom_fields: Vec<String> = Vec::new();
+    for field in left.fields.iter().chain(&right.fields) {
+        if !Entry::is_reserved_key(&field.key)
+            && !custom_fields.contains(&field.key)
+            && differs(&field.key)
+        {
+            custom_fields.push(field.key.clone());
+        }
+    }
+    // The same secret can be written in more than one way, so usable setups compare as parsed.
+    let totp = match (left.totp(), right.totp()) {
+        (None, None) => differs(OTP),
+        (left, right) => left != right,
+    };
+    Ok(DuplicateDifferencesDto {
+        password: differs("Password"),
+        totp,
+        passkey: passkey_values(left) != passkey_values(right),
+        notes: differs("Notes"),
+        attachments: left.attachments != right.attachments,
+        custom_fields,
+    })
+}
+
+/// The values stored under `key`; an empty value is as good as none.
+fn values_of<'a>(entry: &'a Entry, key: &'a str) -> impl Iterator<Item = &'a str> {
+    entry
+        .fields
+        .iter()
+        .filter(move |field| field.key == key && !field.value().is_empty())
+        .map(|field| field.value())
+}
+
+/// Everything stored for a passkey, in a stable order.
+fn passkey_values(entry: &Entry) -> Vec<(&str, &str)> {
+    let mut values: Vec<_> = entry
+        .fields
+        .iter()
+        .filter(|field| field.key.starts_with(PASSKEY_PREFIX) && !field.value().is_empty())
+        .map(|field| (field.key.as_str(), field.value()))
+        .collect();
+    values.sort_unstable();
+    values
 }
 
 /// Passwords that occur on at least two visible entries, as SHA-256 digests.

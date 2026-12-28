@@ -141,6 +141,7 @@ export const api = {
   entryClone: wrap(commands.entryClone),
   entryCopy: wrap(commands.entryCopy),
   entryDelete: wrap(commands.entryDelete),
+  entryDuplicateDifferences: wrap(commands.entryDuplicateDifferences),
   entryDuplicates: wrap(commands.entryDuplicates),
   entryEditModel: wrap(commands.entryEditModel),
   entryEmptyBin: wrap(commands.entryEmptyBin),

@@ -9,8 +9,9 @@ use super::{blocking, ensure_unlocked};
 use crate::files::FileGrants;
 use crate::state::{AppState, ShellState};
 use mypass_session::dto::{
-    DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary,
-    EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText, TotpDto,
+    DuplicateDifferencesDto, DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest,
+    EntryQuery, EntrySummary, EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText,
+    TotpDto,
 };
 use mypass_session::ApiError;
 use tauri::State;
@@ -28,6 +29,18 @@ pub fn entry_list(
 #[specta::specta]
 pub fn entry_duplicates(state: State<'_, AppState>) -> Result<DuplicateListDto, ApiError> {
     state.0.entry_duplicates()
+}
+
+/// Which withheld parts of two possible duplicates differ (password, code, passkey, notes, files,
+/// custom fields), never their values.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_duplicate_differences(
+    state: State<'_, AppState>,
+    left_id: String,
+    right_id: String,
+) -> Result<DuplicateDifferencesDto, ApiError> {
+    state.0.entry_duplicate_differences(&left_id, &right_id)
 }
 
 #[tauri::command]

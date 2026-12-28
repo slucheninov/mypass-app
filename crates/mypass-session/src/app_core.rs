@@ -25,10 +25,11 @@ use crate::csv_import::{self, CsvImportError};
 use crate::device_unlock::DeviceUnlockService;
 use crate::drafts::{self, DraftStore, DraftVersionDto};
 use crate::dto::{
-    AppInfo, CsvPreview, DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest,
-    EntryQuery, EntrySummary, EntryTypeDto, FieldRef, FoundVaultFileDto, GenerateRequest,
-    GeneratedPassword, GeneratorHistoryItem, HistoryItem, ImportResult, LoginItemStatus,
-    OpenWarning, PasskeyDetails, RecentVaultDto, RulesSummary, SecretText, Sidebar, TotpDto,
+    AppInfo, CsvPreview, DuplicateDifferencesDto, DuplicateListDto, EntryDetailDto, EntryEditModel,
+    EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto, FieldRef, FoundVaultFileDto,
+    GenerateRequest, GeneratedPassword, GeneratorHistoryItem, HistoryItem, ImportResult,
+    LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto, RulesSummary, SecretText,
+    Sidebar, TotpDto,
 };
 use crate::editing;
 use crate::generator_service;
@@ -601,6 +602,15 @@ impl AppCore {
                 session_ref: incarnation.to_string(),
                 groups: queries::duplicates(db),
             })?)
+    }
+
+    /// Which withheld parts of a possible duplicate pair differ, never their values.
+    pub fn entry_duplicate_differences(
+        &self,
+        left_id: &str,
+        right_id: &str,
+    ) -> Result<DuplicateDifferencesDto, ApiError> {
+        self.read(|db| queries::duplicate_differences(db, parse_id(left_id)?, parse_id(right_id)?))
     }
 
     pub fn entry_get(&self, id: &str) -> Result<EntryDetailDto, ApiError> {
@@ -1657,6 +1667,7 @@ mod tests {
             order: crate::dto::SortOrder::Ascending,
         }));
         call!("entry_duplicates", c, a => c.entry_duplicates());
+        call!("entry_duplicate_differences", c, a => c.entry_duplicate_differences(&a.entry, "invalid"));
         call!("entry_merge", c, a => c.entry_merge(EntryMergeRequest {
             session_ref: "invalid".into(),
             keeper_id: "invalid".into(),
@@ -2915,6 +2926,89 @@ mod tests {
         };
         assert_eq!(code(f.core.entry_merge(invalid)), ErrorCode::Locked);
         assert_eq!(code(f.core.entry_duplicates()), ErrorCode::Locked);
+    }
+
+    #[test]
+    fn duplicate_differences_name_what_differs_and_never_a_value() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let ids = [keeper, donor].map(|id| id.simple().to_string());
+        let compare = || f.core.entry_duplicate_differences(&ids[0], &ids[1]);
+        let set = |id: Uuid, key: &str, value: &str, protected: bool| {
+            f.core
+                .session
+                .mutate(|db, now| {
+                    db.update_entry(id, now, |entry| entry.set_field(key, value, protected))?;
+                    Ok(())
+                })
+                .unwrap();
+        };
+
+        let same = DuplicateDifferencesDto {
+            password: false,
+            totp: false,
+            passkey: false,
+            notes: false,
+            attachments: false,
+            custom_fields: Vec::new(),
+        };
+        assert_eq!(compare().unwrap(), same);
+        // An empty value and other protection are not a difference; nor is another spelling of
+        // the same one-time code setup.
+        set(donor, "Notes", "", false);
+        set(keeper, "PIN", "pin-sentinel", true);
+        set(donor, "PIN", "pin-sentinel", false);
+        set(keeper, "otp", "JBSWY3DPEHPK3PXP", true);
+        set(
+            donor,
+            "otp",
+            "otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=30&digits=6",
+            true,
+        );
+        assert_eq!(compare().unwrap(), same);
+
+        set(donor, "Password", "other-password-sentinel", true);
+        set(donor, "otp", "GEZDGNBVGY3TQOJQ", true);
+        set(donor, "Notes", "notes-sentinel", false);
+        set(donor, "PIN", "other-pin-sentinel", true);
+        set(keeper, "Only here", "extra-sentinel", false);
+        set(donor, "KPEX_PASSKEY_USERNAME", "passkey-sentinel", false);
+        let differences = compare().unwrap();
+        assert_eq!(
+            differences,
+            DuplicateDifferencesDto {
+                password: true,
+                totp: true,
+                passkey: true,
+                notes: true,
+                attachments: false,
+                custom_fields: vec!["PIN".into(), "Only here".into()],
+            }
+        );
+        assert!(!serde_json::to_string(&differences)
+            .unwrap()
+            .contains("sentinel"));
+    }
+
+    #[test]
+    fn duplicate_differences_refuse_entries_that_are_not_a_live_duplicate_pair() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let other = f.login("Unrelated", "original-password-sentinel");
+        let [keeper_id, donor_id] = [keeper, donor].map(|id| id.simple().to_string());
+        let compare = |right: &str| code(f.core.entry_duplicate_differences(&keeper_id, right));
+
+        assert_eq!(compare(&keeper_id), ErrorCode::InvalidInput);
+        assert_eq!(compare(&other), ErrorCode::InvalidInput);
+        assert_eq!(compare("bad-id"), ErrorCode::InvalidInput);
+        assert_eq!(
+            compare(&Uuid::new_v4().simple().to_string()),
+            ErrorCode::NotFound
+        );
+        f.core.entry_delete(&donor_id).unwrap();
+        assert_eq!(compare(&donor_id), ErrorCode::NotFound);
+        f.core.vault_lock().unwrap();
+        assert_eq!(compare(&donor_id), ErrorCode::Locked);
     }
 
     // ---- backups ----

@@ -79,6 +79,7 @@ pub fn commands() -> Commands<tauri::Wry> {
         entry::entry_clone,
         entry::entry_copy,
         entry::entry_delete,
+        entry::entry_duplicate_differences,
         entry::entry_duplicates,
         entry::entry_edit_model,
         entry::entry_empty_bin,

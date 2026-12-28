@@ -215,6 +215,20 @@ pub struct DuplicateMemberDto {
     pub revision: String,
 }
 
+/// Which parts of two possible duplicates differ, for the parts whose values a detail withholds.
+/// Never a value: the webview reveals one with `entry_reveal`, after an explicit click.
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateDifferencesDto {
+    pub password: bool,
+    pub totp: bool,
+    pub passkey: bool,
+    pub notes: bool,
+    pub attachments: bool,
+    /// The names of the custom fields that differ or that only one of the two has.
+    pub custom_fields: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryMergeRequest {

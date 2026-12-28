@@ -657,6 +657,27 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       changed();
       return null;
     },
+    // Like `queries::duplicate_differences`: names, never values, and only for a live pair.
+    entryDuplicateDifferences: ({ leftId, rightId }) => {
+      duplicateGate();
+      const left = liveDuplicateEntry(leftId);
+      const right = liveDuplicateEntry(rightId);
+      if (!left || !right) throw apiError("notFound");
+      if (leftId === rightId || !state.duplicateGroups.some(({ memberIds }) => memberIds.includes(leftId) && memberIds.includes(rightId))) {
+        throw apiError("invalidInput", "The entries are not duplicates");
+      }
+      const [a, b] = [left.model, right.model];
+      const differs = (x: unknown, y: unknown) => JSON.stringify(x) !== JSON.stringify(y);
+      const valueOf = (model: typeof a, key: string) => model.customFields.find((f) => f.key === key)?.value ?? "";
+      return {
+        password: a.password !== b.password,
+        totp: a.totp !== b.totp,
+        passkey: differs(left.passkey ?? null, right.passkey ?? null),
+        notes: a.notes !== b.notes,
+        attachments: differs(a.attachments, b.attachments),
+        customFields: [...new Set([...a.customFields, ...b.customFields].map((f) => f.key))].filter((key) => valueOf(a, key) !== valueOf(b, key)),
+      };
+    },
     entryDuplicates: () => {
       duplicateGate();
       const groups = state.duplicateGroups.flatMap(({ domain, memberIds }) => {
