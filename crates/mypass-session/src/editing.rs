@@ -27,7 +27,9 @@ use crate::queries::{
     live_entries, passkey_fingerprint, passkey_meta, person_of, text_block, totp_now,
 };
 use crate::session::{SessionError, VaultSession};
-use crate::sign_in::{set_sign_in_provider, sign_in_of};
+use crate::sign_in::{
+    forget_sign_in_use, set_sign_in_provider, sign_in_of, SignInProvider, SIGN_IN_PROVIDER,
+};
 use mypass_core::duplicates::{are_duplicate_logins, merge_login_content};
 use mypass_core::entry_ext::{
     is_sign_in_field, EntryExt, EntryType, UriMatchMode, ENTRY_TYPE_FIELD,
@@ -853,7 +855,8 @@ fn copy_title(group: &Group, title: &str) -> String {
 
 /// Adds a copy of a live entry to the same group and returns its id. The copy starts its own
 /// history, dates and usage, and is no favorite. It carries no passkey: a credential id belongs to
-/// one entry, and a second holder would make the browser offer the same key twice.
+/// one entry, and a second holder would make the browser offer the same key twice. Nor does it say
+/// that it was ever signed in with.
 pub fn clone_entry(session: &VaultSession, id: Uuid) -> Result<Uuid, SessionError> {
     session.mutate(|db, now| {
         if db.is_in_recycle_bin(id) {
@@ -872,6 +875,14 @@ pub fn clone_entry(session: &VaultSession, id: Uuid) -> Result<Uuid, SessionErro
         copy.usage_count = 0;
         copy.set_field("Title", &title, false);
         copy.remove_field(FAVORITE);
+        // Without its passkey the copy cannot be signed in with one. A method noted by hand on an
+        // entry that holds no passkey (it lives elsewhere) stays.
+        if copy.has_passkey()
+            && sign_in_of(&copy).is_some_and(|s| s.provider == SignInProvider::Passkey)
+        {
+            copy.remove_field(SIGN_IN_PROVIDER);
+        }
+        forget_sign_in_use(&mut copy);
         PasskeyRecord::clear(&mut copy);
         let copy_id = copy.uuid;
         db.add_entry(parent, copy, now)?;
@@ -1400,6 +1411,7 @@ mod tests {
     use crate::scheduler::ManualScheduler;
     use crate::session::{SaveState, SessionDeps};
     use crate::settings::SettingsStore;
+    use crate::sign_in::{record_sign_in, SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED};
     use crate::testing::fast_database;
     use crate::testing::{
         add_test_passkey, TEST_PASSKEY_CREDENTIAL_ID, TEST_PASSKEY_PEM, TEST_PASSKEY_USER_HANDLE,
@@ -1573,6 +1585,43 @@ mod tests {
         assert_eq!(f.db(|d| d.parent_of_entry(copy_id)), Some(f.root));
         let third = clone_entry(&f.session, id).unwrap();
         assert_eq!(f.entry(third).title(), "Bank (3)");
+    }
+
+    /// A copy was never signed in with, and the passkey stays with the original.
+    #[test]
+    fn a_copy_forgets_sign_in_use_and_a_passkey_method_without_its_passkey() {
+        let copy_of = |provider: SignInProvider, passkey: bool| {
+            let f = fx();
+            let id = f.create(|m| m.title = "Bank".into());
+            f.session
+                .mutate(|db, _| {
+                    let e = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+                    if passkey {
+                        add_test_passkey(e, true);
+                    }
+                    record_sign_in(e, provider, "bank.example", Timestamp(1_700_000_000));
+                    e.set_field(SIGN_IN_EDITED, "2023-11-14T22:13:20Z", false);
+                    Ok(())
+                })
+                .unwrap();
+            let before = f.entry(id);
+            let copy = f.entry(clone_entry(&f.session, id).unwrap());
+            assert_eq!(f.entry(id), before, "the original keeps its record");
+            for key in [SIGN_IN_LAST_USED, SIGN_IN_HOST, SIGN_IN_EDITED] {
+                assert_eq!(copy.field(key), None, "{key}");
+            }
+            sign_in_of(&copy).map(|s| s.provider)
+        };
+        assert_eq!(copy_of(SignInProvider::Passkey, true), None);
+        // The user's own note about a passkey kept elsewhere, and any other method, still hold.
+        assert_eq!(
+            copy_of(SignInProvider::Passkey, false),
+            Some(SignInProvider::Passkey)
+        );
+        assert_eq!(
+            copy_of(SignInProvider::Google, true),
+            Some(SignInProvider::Google)
+        );
     }
 
     /// Every copy adds references the deduplicated file stores once but an open counts in full.
