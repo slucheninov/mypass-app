@@ -3,7 +3,7 @@
 # the real extension pages against stubbed chrome APIs, in headless browsers, and writes PNGs.
 #
 #   bash scripts/ui-shots/run.sh                    # everything in Chromium, plus the app in WebKit
-#   bash scripts/ui-shots/run.sh --only detail      # only shots whose name contains "detail"
+#   bash scripts/ui-shots/run.sh --only detail      # only shots whose name contains "detail" (a comma separates several)
 #   bash scripts/ui-shots/run.sh --engine chromium  # one engine (chromium or webkit)
 #
 # It never starts the MyPass app and never reads a vault, the Keychain or a browser profile: the

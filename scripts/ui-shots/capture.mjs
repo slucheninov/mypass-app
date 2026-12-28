@@ -1,5 +1,5 @@
 // Takes every screenshot of shots-app.mjs and shots-extension.mjs, in light and dark, at 2x.
-// Usage (through run.sh): [--only <text>] [--engine chromium|webkit]
+// Usage (through run.sh): [--only <text>[,<text>]] [--engine chromium|webkit]
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,7 +98,7 @@ const results = [];
 const started = Date.now();
 await Promise.all(engines.map(async ([engine, type]) => {
   const browser = await type.launch();
-  const queue = jobs[engine].filter((shot) => shot.name.includes(args.only)).flatMap((shot) => ["light", "dark"].map((theme) => [shot, theme]));
+  const queue = jobs[engine].filter((shot) => args.only.split(",").some((text) => shot.name.includes(text))).flatMap((shot) => ["light", "dark"].map((theme) => [shot, theme]));
   await Promise.all(Array.from({ length: WORKERS }, async () => {
     for (let job = queue.shift(); job; job = queue.shift()) results.push(await capture(browser, engine, ...job));
   }));

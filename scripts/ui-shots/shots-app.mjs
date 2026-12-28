@@ -11,6 +11,7 @@ const open = (title) => async (page) => { await row(page, title).click(); await 
 const category = async (page, id) => page.locator(`[data-key="cat:${id}"]`).click();
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const edit = (title) => async (page) => { await open(title)(page); await button(page, "Edit").click(); await page.locator("form.editor").waitFor(); };
+const more = async (page, item) => { await button(page, "More actions").click(); await page.getByRole("menuitem", { name: item }).click(); };
 const plus = (item) => async (page) => { await button(page, "New Entry").click(); await page.getByRole("menuitem", { name: item }).click(); };
 const bottom = (selector) => (page) => page.locator(selector).first().evaluate((el) => {
   for (let n = el; n; n = n.parentElement) if (n.scrollHeight > n.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(n).overflowY)) { n.scrollTop = n.scrollHeight; return; }
@@ -19,7 +20,7 @@ const then = (...steps) => async (page) => { for (const step of steps) await ste
 
 const detail = [
   ["login-totp-passkey", "GitHub"], ["login-flagged", "Amazon"], ["login-long-title", /Municipal Library/], ["login-empty-fields", "Thermostat"],
-  ["login-cyrillic", /\u{0414}\u{0456}\u{044F}/u], ["card", "Nordbank Visa"], ["person", "Nora Lindqvist"], ["address", "Home"], ["notes", "Home network"], ["files", "Passport scans"],
+  ["login-cyrillic", /\u{0414}\u{0456}\u{044F}/u], ["card", "Nordbank Visa"], ["card-expired", "Amex Travel"], ["person", "Nora Lindqvist"], ["address", "Home"], ["notes", "Home network"], ["files", "Passport scans"],
 ];
 const editors = [["login", "GitHub"], ["card", "Nordbank Visa"], ["person", "Nora Lindqvist"], ["address", "Home"], ["notes", "Home network"], ["files", "Passport scans"]];
 
@@ -57,10 +58,26 @@ export const appShots = [
   { name: "duplicates-merge-confirm", run: async (page) => { await category(page, "security"); await button(page, "Merge duplicate logins").first().click(); await page.getByRole("dialog").waitFor(); } },
   { name: "bin-list", run: (page) => category(page, "deleted") },
   { name: "bin-detail", run: async (page) => { await category(page, "deleted"); await open("Gym membership")(page); } },
-  { name: "history", run: async (page) => { await open("GitHub")(page); await page.getByRole("button", { name: /View history/ }).click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "history", run: async (page) => { await open("GitHub")(page); await more(page, /^History/); await page.getByRole("dialog").waitFor(); } },
   // Delete asks nothing: the entry goes to Deleted and the next one is selected.
-  { name: "after-delete", run: async (page) => { await open("GitHub")(page); await button(page, "Delete").first().click(); } },
-  { name: "update-banner", at: "update=1" },
+  { name: "after-delete", run: async (page) => { await open("GitHub")(page); await more(page, "Delete"); } },
+  { name: "update-banner", at: "update=1", run: open("GitHub") },
+  { name: "detail-more-menu", run: async (page) => { await open("GitHub")(page); await button(page, "More actions").click(); } },
+  { name: "detail-copied", run: async (page) => { await open("GitHub")(page); await page.locator("article.detail .field-row").first().click(); await page.getByTestId("copied-pill").waitFor(); } },
+  { name: "shell-820x520", size: { width: 820, height: 520 }, run: open("GitHub") },
+  { name: "shell-narrow-sidebar-open", size: { width: 820, height: 520 }, run: async (page) => { await open("GitHub")(page); await button(page, "Show sidebar").click(); } },
+  { name: "sidebar-hidden", run: async (page) => { await open("GitHub")(page); await button(page, "Hide sidebar").click(); } },
+  { name: "list-sorted-by-date", run: async (page) => { await button(page, "Sort by").click(); await page.getByRole("menuitemradio", { name: "Modified" }).click(); } },
+  { name: "category-cards", run: async (page) => { await category(page, "cards"); await open("Nordbank Visa")(page); } },
+  { name: "category-files", run: (page) => category(page, "files") },
+  // The other operating system and the longest languages.
+  { name: "windows-shell", at: "os=windows", run: open("GitHub") },
+  { name: "windows-900", at: "os=windows", size: SMALL, run: open("GitHub") },
+  ...["uk", "de"].flatMap((lang) => [
+    { name: `lang-${lang}-detail`, at: `lang=${lang}`, run: open("Amazon") },
+    { name: `lang-${lang}-900`, at: `lang=${lang}`, size: SMALL, run: open("Nordbank Visa") },
+    { name: `lang-${lang}-security`, at: `lang=${lang}`, run: (page) => category(page, "security") },
+  ]),
 
   // Editors.
   ...editors.map(([name, title]) => ({ name: `editor-${name}`, run: edit(title) })),
@@ -71,7 +88,7 @@ export const appShots = [
   // Tools and dialogs.
   { name: "generator", run: async (page) => { await plus(/Password Generator/)(page); await button(page, "Generate").last().click(); await page.getByTestId("generated-value").waitFor(); } },
   { name: "generator-history", run: async (page) => { await plus(/Password Generator/)(page); await page.getByRole("tab", { name: "Recently generated" }).click(); } },
-  { name: "import-csv", run: async (page) => { await page.getByRole("button", { name: /Import/ }).first().click(); await page.getByRole("menuitem", { name: /CSV/ }).click(); await page.getByText("126 items found").waitFor(); } },
+  { name: "import-csv", run: async (page) => { await plus(/CSV/)(page); await page.getByText("126 items found").waitFor(); } },
   { name: "pairing-code", run: async (page) => { await page.evaluate(() => window.lab.pair()); await page.getByRole("dialog").waitFor(); } },
   { name: "proposal-review", run: async (page) => { await page.evaluate(() => window.lab.propose()); await page.getByRole("dialog").waitFor(); } },
   { name: "proposal-editor", run: async (page) => { await page.evaluate(() => window.lab.propose()); await button(page, "Continue").click(); await page.getByTestId("proposal-banner").waitFor(); } },

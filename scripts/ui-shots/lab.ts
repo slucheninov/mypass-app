@@ -1,10 +1,10 @@
 // The dev-only entry of the screenshot lab: the real roots, stores and stylesheet of src/main.ts on
 // the fake backend of the unit tests, filled with seed.ts. The scenario comes from the query string:
 //   ?window=main|settings|tray-panel  &session=locked|unlocked|noVault  &theme=light|dark
-//   &vault=empty  &device=touchId|pending  &update=1
+//   &vault=empty  &device=touchId|pending  &update=1  &lang=en|uk|ru|de  &os=macos|windows
 // The page is driven from outside through `window.lab` (capture.mjs).
 import { mockWindows } from "@tauri-apps/api/mocks";
-import type { EntryEditModel_Serialize, SessionState } from "../../src/lib/bindings";
+import type { EntryEditModel_Serialize, Language, SessionState } from "../../src/lib/bindings";
 import { createFakeBackend, type FakeBackend } from "../../src/test/fakeBackend";
 import { groupNames, NOW, seedEntries, seedGroups } from "./seed";
 
@@ -12,6 +12,7 @@ const query = new URLSearchParams(location.search);
 const label = query.get("window") ?? "main";
 const theme = query.get("theme") === "dark" ? "dark" : "light";
 const state = (query.get("session") ?? "unlocked") as SessionState;
+const os = query.get("os") === "windows" ? "windows" : "macos";
 const DAY = 86_400_000;
 const HOME = "/Users/nora";
 const VAULT = `${HOME}/Documents/Nora.kdbx`;
@@ -19,6 +20,7 @@ const VAULT = `${HOME}/Documents/Nora.kdbx`;
 mockWindows(label);
 const fake: FakeBackend = createFakeBackend({
   session: state,
+  os,
   deviceUnlockAvailable: true,
   keyboardLayout: "EN",
   plugins: {
@@ -35,7 +37,7 @@ const fake: FakeBackend = createFakeBackend({
 });
 
 const s = fake.state;
-s.settings = { ...s.settings, language: "en", theme, launchAtLogin: true, shortcutShow: "CommandOrControl+Shift+P", secondaryFolder: `${HOME}/Dropbox/MyPass`, unlockTouchIdEnabled: true };
+s.settings = { ...s.settings, language: (query.get("lang") ?? "en") as Language, theme, launchAtLogin: true, shortcutShow: "CommandOrControl+Shift+P", secondaryFolder: `${HOME}/Dropbox/MyPass`, unlockTouchIdEnabled: true };
 s.loginItem = "enabled";
 s.entries = query.get("vault") === "empty" ? [] : seedEntries();
 // The documentation example secret: the editor shows a stored code source, the detail the frozen code below.
@@ -122,5 +124,17 @@ async function pair(): Promise<void> {
 }
 
 Object.assign(window, { lab: { fake, propose, pair } });
+// The native traffic lights, drawn where `trafficLightPosition` puts them, so a collision shows.
+if (os === "macos" && label === "main") {
+  const lights = document.createElement("div");
+  lights.style.cssText = "position:fixed;z-index:9;top:20px;left:18px;display:flex;gap:8px;pointer-events:none";
+  for (const color of ["#ff5f57", "#febc2e", "#28c840"]) {
+    const light = document.createElement("i");
+    light.style.cssText = `width:12px;height:12px;border-radius:50%;background:${color}`;
+    lights.append(light);
+  }
+  document.body.append(lights);
+}
+
 // The mocks above must be in place before the entry of the app runs.
 await import("../../src/main");

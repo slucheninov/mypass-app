@@ -118,7 +118,7 @@ const SPECS: EntrySpec[] = [
   { id: "n-license", title: "Software licences", entryType: "notes", groupId: WORK_GROUP_ID, notes: "Sketching app: 0000-1111-2222", modified: ago(400) },
 
   { id: "f-passport", title: "Passport scans", subtitle: "3 files", entryType: "files", groupId: TRAVEL, attachments: [{ name: "passport-nora-2031.pdf", size: 2_411_520 }, { name: "passport-emil-2029.pdf", size: 1_988_100 }, { name: "visa-stamp-page.jpg", size: 845_000 }], notes: "Copies only. The originals are in the safe.", modified: ago(88) },
-  { id: "f-keys", title: "SSH keys backup", subtitle: "1 files", entryType: "files", groupId: SERVERS, attachments: [{ name: "id_ed25519.tar.gz.age", size: 4_096 }], modified: ago(230) },
+  { id: "f-keys", title: "SSH keys backup", subtitle: "1 file", entryType: "files", groupId: SERVERS, attachments: [{ name: "id_ed25519.tar.gz.age", size: 4_096 }], modified: ago(230) },
   { id: "f-contract", title: "Lease agreement", subtitle: "2 files", entryType: "files", attachments: [{ name: "lease-2025-signed.pdf", size: 5_120_000 }, { name: "inventory.xlsx", size: 38_000 }], modified: ago(200) },
 
   { id: "b-forum", title: "Old photography forum", subtitle: "noralind", groupId: BIN_GROUP_ID, inRecycleBin: true, password: "forum1", urls: ["http://forum.example"], modified: ago(1200) },
