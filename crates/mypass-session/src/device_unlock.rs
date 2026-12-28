@@ -14,7 +14,9 @@
 
 use crate::app_core::{ApiError, AppPaths, ErrorCode};
 use crate::scheduler::{lock, Scheduler};
-use crate::session::{ConditionalUnlock, SessionError, SessionEvent, SessionState, VaultSession};
+use crate::session::{
+    ConditionalUnlock, LockedBinding, SessionError, SessionEvent, SessionState, VaultSession,
+};
 use crate::settings::{
     RequireAccountPasswordWindow, Settings, SettingsStore, UnlockWithDeviceWindow,
 };
@@ -382,8 +384,7 @@ impl ConfigState {
 /// What a device prompt was started for; its result is used only if all of it still holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PromptBinding {
-    /// The session incarnation of the locked vault (see [`VaultSession::locked_binding`]).
-    incarnation: u64,
+    session: LockedBinding,
     vault_id: String,
     mode: DeviceUnlockMode,
     generation: u64,
@@ -879,7 +880,7 @@ impl DeviceUnlockService {
             if automatic && self.0.prompts.is_in_flight() {
                 return Err(superseded());
             }
-            let Some((incarnation, vault_id)) = self.0.session.locked_binding() else {
+            let Some((session, vault_id)) = self.0.session.locked_binding() else {
                 return Err(superseded());
             };
             let status = self.status_view();
@@ -887,11 +888,7 @@ impl DeviceUnlockService {
                 return Err(PlatformError::DeviceUnlockUnavailable.into());
             }
             if !status.available {
-                if !self
-                    .0
-                    .session
-                    .record_device_unlock_failure(incarnation, true)
-                {
+                if !self.0.session.record_device_unlock_failure(session, true) {
                     return Err(superseded());
                 }
                 return Err(PlatformError::DeviceUnlockUnavailable.into());
@@ -919,7 +916,7 @@ impl DeviceUnlockService {
                 .0
                 .session
                 .locked_binding()
-                .is_none_or(|(current, _)| current != incarnation)
+                .is_none_or(|(current, _)| current != session)
             {
                 return Err(superseded());
             }
@@ -939,7 +936,7 @@ impl DeviceUnlockService {
                 })?
             };
             let binding = PromptBinding {
-                incarnation,
+                session,
                 vault_id,
                 mode,
                 generation: config.generation,
@@ -960,8 +957,8 @@ impl DeviceUnlockService {
             .0
             .session
             .locked_binding()
-            .is_none_or(|(incarnation, vault_id)| {
-                incarnation != binding.incarnation || vault_id != binding.vault_id
+            .is_none_or(|(session, vault_id)| {
+                session != binding.session || vault_id != binding.vault_id
             })
             || config.generation != binding.generation
             || mode_for_toggles(s.unlock_touch_id_enabled, s.unlock_mac_password_enabled)
@@ -983,7 +980,7 @@ impl DeviceUnlockService {
                     && !self
                         .0
                         .session
-                        .record_device_unlock_failure(binding.incarnation, terminal)
+                        .record_device_unlock_failure(binding.session, terminal)
                 {
                     return Err(superseded());
                 }
@@ -995,7 +992,7 @@ impl DeviceUnlockService {
         };
         match self.0.session.unlock_if_incarnation(
             secret,
-            binding.incarnation,
+            binding.session,
             &self.0.settings,
             &|settings| {
                 mode_for_toggles(
@@ -1021,7 +1018,7 @@ impl DeviceUnlockService {
                 if !self
                     .0
                     .session
-                    .record_device_unlock_failure(binding.incarnation, true)
+                    .record_device_unlock_failure(binding.session, true)
                 {
                     return Err(superseded());
                 }

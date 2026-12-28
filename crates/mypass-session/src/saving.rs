@@ -741,7 +741,27 @@ impl VaultSession {
         reason: LockReason,
         still_due: impl Fn(Option<u64>) -> bool,
     ) -> Result<(), SessionError> {
-        let due = |inner: &Inner| still_due(inner.db.as_ref().map(|_| inner.incarnation));
+        self.try_lock_when(reason, |inner| {
+            still_due(inner.db.as_ref().map(|_| inner.incarnation))
+        })
+    }
+
+    pub(crate) fn try_system_lock(
+        &self,
+        event: crate::session::SystemLock,
+    ) -> Result<(), SessionError> {
+        // A locked vault's pending authorizations are revoked at delivery. An older queued job
+        // must leave a vault authenticated after that delivery alone, even after waiting for I/O.
+        self.try_lock_when(event.reason(), |inner| {
+            inner.db.is_some() && inner.opened_at < event
+        })
+    }
+
+    fn try_lock_when(
+        &self,
+        reason: LockReason,
+        due: impl Fn(&Inner) -> bool,
+    ) -> Result<(), SessionError> {
         {
             let mut inner = lock(&self.0.inner);
             if !due(&inner) {

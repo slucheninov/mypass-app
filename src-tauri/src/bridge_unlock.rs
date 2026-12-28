@@ -72,6 +72,7 @@ fn featured_vault(core: &AppCore) -> Option<String> {
 fn map_password_error(code: ErrorCode) -> UnlockFailure {
     match code {
         ErrorCode::WrongPassword => UnlockFailure::WrongPassword,
+        ErrorCode::Locked => UnlockFailure::Cancelled,
         ErrorCode::NoVault => UnlockFailure::InApp,
         _ => UnlockFailure::Failed,
     }

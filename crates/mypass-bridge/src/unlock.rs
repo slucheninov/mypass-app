@@ -50,6 +50,7 @@ pub enum PasswordAttempt {
     NotNeeded,
     WrongPassword,
     Throttled { retry_after_secs: u64 },
+    Cancelled,
     InApp,
     Failed,
 }
@@ -136,9 +137,9 @@ impl UnlockThrottle {
                 }
             }
             Err(UnlockFailure::InApp) => PasswordAttempt::InApp,
+            Err(UnlockFailure::Cancelled) => PasswordAttempt::Cancelled,
             Err(
-                UnlockFailure::Cancelled
-                | UnlockFailure::DeviceUnavailable
+                UnlockFailure::DeviceUnavailable
                 | UnlockFailure::Failed
                 | UnlockFailure::NotRecognized,
             ) => PasswordAttempt::Failed,

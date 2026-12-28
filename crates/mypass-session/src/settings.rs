@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Auto-lock after this much inactivity.
@@ -425,6 +426,16 @@ struct StoreInner {
     /// The file existed but could not be read at load: it is never written over (see `load`).
     degraded: bool,
     settings: Mutex<Settings>,
+    // Platform event sinks cannot wait for the settings mutex, which is held through persistence.
+    system_lock_flags: AtomicU8,
+}
+
+const LOCK_ON_SLEEP: u8 = 1;
+const LOCK_ON_SCREEN_LOCK: u8 = 2;
+
+fn system_lock_flags(settings: &Settings) -> u8 {
+    (u8::from(settings.lock_on_device_sleep) * LOCK_ON_SLEEP)
+        | (u8::from(settings.lock_on_screen_lock) * LOCK_ON_SCREEN_LOCK)
 }
 
 /// The settings handle shared by the whole app (cheap to clone). Writes are serialised by the
@@ -478,6 +489,7 @@ impl SettingsStore {
         Self(Arc::new(StoreInner {
             path: Some(path),
             degraded,
+            system_lock_flags: AtomicU8::new(system_lock_flags(&settings)),
             settings: Mutex::new(settings),
         }))
     }
@@ -490,11 +502,18 @@ impl SettingsStore {
 
     /// A store that never touches the disk (tests and previews).
     pub fn in_memory() -> Self {
+        let settings = Settings::default();
         Self(Arc::new(StoreInner {
             path: None,
             degraded: false,
-            settings: Mutex::new(Settings::default()),
+            system_lock_flags: AtomicU8::new(system_lock_flags(&settings)),
+            settings: Mutex::new(settings),
         }))
+    }
+
+    pub(crate) fn system_lock_settings(&self) -> (bool, bool) {
+        let flags = self.0.system_lock_flags.load(Ordering::Relaxed);
+        (flags & LOCK_ON_SLEEP != 0, flags & LOCK_ON_SCREEN_LOCK != 0)
     }
 
     /// A copy of the current settings.
@@ -517,6 +536,9 @@ impl SettingsStore {
         apply_patch(&mut next, patch)?;
         next.normalize();
         *guard = next.clone();
+        self.0
+            .system_lock_flags
+            .store(system_lock_flags(&next), Ordering::Relaxed);
         self.persist(&guard)?;
         Ok(next)
     }

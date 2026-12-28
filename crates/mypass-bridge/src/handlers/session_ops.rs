@@ -48,6 +48,7 @@ pub(crate) fn unlock_with_password(ctx: &Ctx<'_>, password: WirePassword) -> Res
         PasswordAttempt::Unlocked => Response::Unlocked,
         PasswordAttempt::NotNeeded => Response::UnlockNotNeeded,
         PasswordAttempt::WrongPassword => Response::WrongPassword,
+        PasswordAttempt::Cancelled => Response::UnlockCancelled,
         PasswordAttempt::Throttled { retry_after_secs } => {
             Response::UnlockThrottled { retry_after_secs }
         }

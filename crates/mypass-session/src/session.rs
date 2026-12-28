@@ -77,6 +77,27 @@ pub enum LockReason {
     Quit,
 }
 
+/// Sequence of enabled sleep/screen-lock events, with the reason in the low bit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SystemLock(u64);
+
+impl SystemLock {
+    pub(crate) fn reason(self) -> LockReason {
+        if self.0 & 1 == 0 {
+            LockReason::Sleep
+        } else {
+            LockReason::ScreenLock
+        }
+    }
+}
+
+/// Authorization for a device prompt, including events that have yet to run on the scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LockedBinding {
+    incarnation: u64,
+    system_lock: SystemLock,
+}
+
 /// Where the unsaved-changes pipeline stands.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -463,6 +484,8 @@ pub(crate) struct Inner {
     /// the session, works outside the lock and comes back (the secondary sync) acts only while
     /// this is unchanged.
     pub(crate) incarnation: u64,
+    /// Events through this sequence preceded the authentication that installed the database.
+    pub(crate) opened_at: SystemLock,
     pub(crate) device_unlock_attempts: DeviceUnlockAttempts,
     /// The storage the open vault was resolved to (kept while locked, so an unlock reads through
     /// the same `FileIo`, cache and presenter).
@@ -498,6 +521,7 @@ impl Inner {
             snapshot_taken: false,
             disk_meta: None,
             incarnation: 0,
+            opened_at: SystemLock::default(),
             device_unlock_attempts: DeviceUnlockAttempts::default(),
             storage: None,
         }
@@ -531,18 +555,14 @@ impl Inner {
         })
     }
 
-    /// Makes `file` + `db` the open vault. The caller has flushed the previous one.
-    pub(crate) fn install(&mut self, file: VaultFile, db: Database, password: SecretString) {
+    /// Selects the new vault's identity and resets the previous vault's bookkeeping.
+    fn select(&mut self, file: &VaultFile, db: &Database) {
         let path = file.path().to_path_buf();
-        self.vault_name = vault_name_for(&db, &path);
+        self.vault_name = vault_name_for(db, &path);
         self.disk_meta = Some(db.meta.clone());
         self.snapshot_taken = false;
         self.vault_id = Some(db.root_id().simple().to_string());
         self.path = Some(path);
-        self.file = Some(file);
-        self.db = Some(db);
-        self.password = Some(password);
-        self.lock_reason = None;
         self.device_unlock_attempts = DeviceUnlockAttempts::default();
         self.dirty_gen = 0;
         self.saved_gen = 0;
@@ -553,6 +573,23 @@ impl Inner {
         self.first_write_of_session = true;
         self.fresh_file = false;
         self.incarnation = self.incarnation.wrapping_add(1);
+    }
+
+    /// Makes `file` + `db` the open vault. The caller has flushed the previous one.
+    fn install(&mut self, file: VaultFile, db: Database, password: SecretString) {
+        self.select(&file, &db);
+        self.file = Some(file);
+        self.db = Some(db);
+        self.password = Some(password);
+        self.lock_reason = None;
+    }
+
+    fn select_locked(&mut self, file: &VaultFile, db: &Database, reason: LockReason) {
+        self.select(file, db);
+        self.file = None;
+        self.db = None;
+        self.password = None;
+        self.lock_reason = Some(reason);
     }
 
     pub(crate) fn cancel_save_job(&mut self) {
@@ -583,6 +620,8 @@ pub(crate) struct Shared {
     remote_job: Mutex<Option<TaskHandle>>,
     /// The content limit of a live vault: `MAX_VAULT_CONTENT_BYTES`, lowered only by tests.
     size_limit: AtomicU64,
+    /// Platform delivery advances this without waiting for the session or its scheduler.
+    system_lock: AtomicU64,
 }
 
 /// The vault session handle (cheap to clone; every clone is the same session).
@@ -638,6 +677,7 @@ impl VaultSession {
             conflict_resolver: RwLock::new(None),
             storage_observers: RwLock::new(Vec::new()),
             last_storage: Mutex::new(None),
+            system_lock: AtomicU64::new(0),
             remote_job: Mutex::new(None),
             size_limit: AtomicU64::new(MAX_VAULT_CONTENT_BYTES),
         }))
@@ -981,41 +1021,79 @@ impl VaultSession {
     }
 
     /// Installs a freshly opened or created vault, then records it in settings and notifies.
+    pub(crate) fn note_system_lock(&self, reason: LockReason) -> SystemLock {
+        let next = |previous: u64| {
+            (previous & !1).wrapping_add(2) | u64::from(reason == LockReason::ScreenLock)
+        };
+        let previous = self
+            .0
+            .system_lock
+            .update(Ordering::SeqCst, Ordering::SeqCst, next);
+        SystemLock(next(previous))
+    }
+
+    fn system_lock(&self) -> SystemLock {
+        SystemLock(self.0.system_lock.load(Ordering::SeqCst))
+    }
+
+    fn check_system_lock(&self, started_at: SystemLock) -> Result<(), SessionError> {
+        if self.system_lock() != started_at {
+            return Err(SessionError::Locked);
+        }
+        Ok(())
+    }
+
     fn finish_open_reserved(
         &self,
-        file: VaultFile,
-        db: Database,
+        (file, db): (VaultFile, Database),
         password: SecretString,
         fresh: bool,
         storage: ResolvedStorage,
         operation: crate::saving::InFlight<'_>,
+        started_at: SystemLock,
     ) -> Result<(), SessionError> {
         let mut out = Outbox::default();
         let old_storage;
-        let path = {
+        let (path, vault_id, cancelled) = {
             let mut inner = operation.finish_unpublished();
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
+            let system_lock = self.system_lock();
+            let cancelled = system_lock != started_at;
+            if cancelled && !fresh {
+                return Err(SessionError::Locked);
+            }
             if (inner.db.is_some() && inner.is_dirty()) || inner.pending_bytes.is_some() {
                 // Edits landed between the save above and this point; never drop them.
+                if cancelled {
+                    return Err(SessionError::Locked);
+                }
                 return Err(SessionError::InvalidInput(
                     "the open vault has unsaved changes; try again".into(),
                 ));
             }
-            inner.install(file, db, password);
+            if cancelled {
+                // Creation already wrote the file. Select it without installing its secrets.
+                inner.select_locked(&file, &db, system_lock.reason());
+            } else {
+                inner.install(file, db, password);
+            }
+            inner.opened_at = system_lock;
             inner.fresh_file = fresh;
             old_storage = self.replace_storage(&mut inner, storage);
             out.state_changed = true;
             out.vault_changed = true;
-            (inner.path.clone(), inner.vault_id.clone())
+            (inner.path.clone(), inner.vault_id.clone(), cancelled)
         };
         self.attach_presenter(old_storage);
-        let (path, vault_id) = path;
         if let Some(p) = path {
             self.remember(&p);
         }
         self.emit(out);
+        if cancelled {
+            return Err(SessionError::Locked);
+        }
         self.password_entered(vault_id);
         Ok(())
     }
@@ -1039,8 +1117,9 @@ impl VaultSession {
         password: SecretString,
         name: &str,
     ) -> Result<(), SessionError> {
+        let started_at = self.system_lock();
         self.check_not_quitting()?;
-        self.create_vault_with(path, password, Database::new(name))
+        self.create_vault_for(path, password, Database::new(name), started_at)
     }
 
     /// Writes `db` to `path` (refusing an existing file with `AlreadyExists`), reopens it from
@@ -1051,6 +1130,16 @@ impl VaultSession {
         password: SecretString,
         db: Database,
     ) -> Result<(), SessionError> {
+        self.create_vault_for(path, password, db, self.system_lock())
+    }
+
+    fn create_vault_for(
+        &self,
+        path: &Path,
+        password: SecretString,
+        db: Database,
+        started_at: SystemLock,
+    ) -> Result<(), SessionError> {
         self.check_not_quitting()?;
         // Best-effort check; the window to a concurrent creator is the time of one KDF run.
         if std::fs::symlink_metadata(path).is_ok() {
@@ -1060,6 +1149,7 @@ impl VaultSession {
         let bytes = db.save(&password)?;
         self.prepare_switch()?;
         let operation = self.reserve_vault_read()?;
+        self.check_system_lock(started_at)?;
         // The first check may have fallen into our own move-aside window. Check again with
         // the transaction slot held, before creating anything at that path.
         if std::fs::symlink_metadata(path).is_ok() {
@@ -1081,8 +1171,8 @@ impl VaultSession {
         } else {
             storage.io.write_atomic(path, &bytes)?;
         }
-        let (file, db) = VaultFile::open_with(storage.io.clone(), path, &password)?;
-        self.finish_open_reserved(file, db, password, true, storage, operation)
+        let opened = VaultFile::open_with(storage.io.clone(), path, &password)?;
+        self.finish_open_reserved(opened, password, true, storage, operation, started_at)
     }
 
     fn reserve_vault_read(&self) -> Result<crate::saving::InFlight<'_>, SessionError> {
@@ -1096,6 +1186,7 @@ impl VaultSession {
     /// Opens an existing vault file and makes it the unlocked session; also records it as the
     /// current and most recent vault in the settings.
     pub fn open_vault(&self, path: &Path, password: SecretString) -> Result<(), SessionError> {
+        let started_at = self.system_lock();
         self.check_not_quitting()?;
         {
             let inner = self.wait_idle(lock(&self.0.inner));
@@ -1106,7 +1197,7 @@ impl VaultSession {
                 // password opens the disk but not the kept edits (changed elsewhere), the normal
                 // open below runs instead: the switch writes the kept edits as an `unsaved-*`
                 // copy first (see the saving module docs).
-                match self.unlock(password.clone()) {
+                match self.unlock_password(password.clone(), started_at) {
                     Ok(()) => {
                         if let Some(p) = self.vault_path() {
                             self.remember(&p);
@@ -1125,10 +1216,16 @@ impl VaultSession {
         let conflicts = self.conflict_resolver_for(Some(&storage));
         self.prepare_switch()?;
         let operation = self.reserve_vault_read()?;
+        self.check_system_lock(started_at)?;
         Self::merge_conflicts_before_read(conflicts.as_ref(), path, &password, KdfLimits::LOCAL);
-        let (file, db) =
-            VaultFile::open_with(storage.io.clone(), path, &password).map_err(open_error)?;
-        self.finish_open_reserved(file, db, password, false, storage, operation)
+        let opened = match VaultFile::open_with(storage.io.clone(), path, &password) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.check_system_lock(started_at)?;
+                return Err(open_error(error));
+            }
+        };
+        self.finish_open_reserved(opened, password, false, storage, operation, started_at)
     }
 
     /// Unlocks the locked vault with `password`. Unlocking an unlocked session only verifies the
@@ -1139,7 +1236,21 @@ impl VaultSession {
     /// password that opens the disk but not the kept edits (or the reverse) is `WrongPassword`
     /// and keeps them; see the module docs for the recovery path.
     pub fn unlock(&self, password: SecretString) -> Result<(), SessionError> {
-        let r = self.unlock_inner(password, None, None).map(|_| ());
+        self.unlock_password(password, self.system_lock())
+    }
+
+    fn unlock_password(
+        &self,
+        password: SecretString,
+        started_at: SystemLock,
+    ) -> Result<(), SessionError> {
+        let mut r = self
+            .unlock_inner(password, started_at, None, None)
+            .map(|_| ());
+        if r == Err(SessionError::WrongPassword) {
+            // A KDF can fail after the event. A withdrawn attempt never counts as a rejection.
+            r = self.check_system_lock(started_at).and(r);
+        }
         if r.is_err() {
             // A failed read may have changed the storage health (still downloading).
             self.notify_storage();
@@ -1152,10 +1263,18 @@ impl VaultSession {
     }
 
     /// A result from an older authorization cannot change the current lock spell's state.
-    pub(crate) fn record_device_unlock_failure(&self, incarnation: u64, terminal: bool) -> bool {
+    pub(crate) fn record_device_unlock_failure(
+        &self,
+        binding: LockedBinding,
+        terminal: bool,
+    ) -> bool {
         let changed = {
             let mut inner = lock(&self.0.inner);
-            if inner.quitting || inner.db.is_some() || inner.incarnation != incarnation {
+            if inner.quitting
+                || inner.db.is_some()
+                || inner.incarnation != binding.incarnation
+                || self.system_lock() != binding.system_lock
+            {
                 return false;
             }
             let attempts = &mut inner.device_unlock_attempts;
@@ -1176,18 +1295,22 @@ impl VaultSession {
         true
     }
 
-    /// The locked vault right now, as `(incarnation, vault id)`: what a device unlock binds its
+    /// The locked vault's authorization and id: what a device unlock binds its
     /// prompt to. `None` unless a vault is open, locked and the session is not quitting.
-    pub(crate) fn locked_binding(&self) -> Option<(u64, String)> {
+    pub(crate) fn locked_binding(&self) -> Option<(LockedBinding, String)> {
         let inner = lock(&self.0.inner);
         if inner.quitting || inner.db.is_some() || inner.path.is_none() {
             return None;
         }
-        inner.vault_id.clone().map(|id| (inner.incarnation, id))
+        let binding = LockedBinding {
+            incarnation: inner.incarnation,
+            system_lock: self.system_lock(),
+        };
+        inner.vault_id.clone().map(|id| (binding, id))
     }
 
     /// Unlocks with a password that did not come from the user's keyboard (device unlock), and
-    /// only the locked vault of `incarnation` (see [`VaultSession::locked_binding`]): the check
+    /// only the still-authorized locked vault (see [`VaultSession::locked_binding`]): the check
     /// happens before the KDF and again, atomically, at the install. Any change in between (an
     /// unlock by other means, a lock, a switch to another vault or another copy of the same one,
     /// a relocation) gives [`ConditionalUnlock::Superseded`] and installs nothing. The
@@ -1195,11 +1318,23 @@ impl VaultSession {
     pub(crate) fn unlock_if_incarnation(
         &self,
         password: SecretString,
-        incarnation: u64,
+        binding: LockedBinding,
         settings: &SettingsStore,
         allowed: &dyn Fn(&Settings) -> bool,
     ) -> Result<ConditionalUnlock, SessionError> {
-        self.unlock_inner(password, Some(incarnation), Some((settings, allowed)))
+        match self.unlock_inner(
+            password,
+            binding.system_lock,
+            Some(binding.incarnation),
+            Some((settings, allowed)),
+        ) {
+            Err(error)
+                if error != SessionError::Quitting && self.system_lock() != binding.system_lock =>
+            {
+                Ok(ConditionalUnlock::Superseded)
+            }
+            result => result,
+        }
     }
 
     /// The unlocked vault's id and a copy of its password, read in one acquisition of the session
@@ -1222,6 +1357,7 @@ impl VaultSession {
     fn unlock_inner(
         &self,
         password: SecretString,
+        started_at: SystemLock,
         expected: Option<u64>,
         authorization: Option<UnlockAuthorization<'_>>,
     ) -> Result<ConditionalUnlock, SessionError> {
@@ -1235,6 +1371,7 @@ impl VaultSession {
                 if inner.quitting {
                     return Err(SessionError::Quitting);
                 }
+                self.check_system_lock(started_at)?;
                 if superseded(&inner) {
                     return Ok(ConditionalUnlock::Superseded);
                 }
@@ -1295,6 +1432,7 @@ impl VaultSession {
                     return Ok(ConditionalUnlock::Superseded);
                 }
                 if inner.db.is_some() || inner.path.as_deref() != Some(path.as_path()) {
+                    self.check_system_lock(started_at)?;
                     // Another call unlocked or switched vaults meanwhile; that state wins.
                     let vault_id = inner.vault_id.clone();
                     drop(inner);
@@ -1313,6 +1451,7 @@ impl VaultSession {
                         return Ok(ConditionalUnlock::Superseded);
                     }
                 }
+                self.check_system_lock(started_at)?;
                 match restored {
                     Some(Restored::Unmerged(kept)) => {
                         // Exactly the state before the lock: the kept edits are live and
@@ -1338,6 +1477,7 @@ impl VaultSession {
                     }
                     None => inner.install(file, disk_db, password),
                 }
+                inner.opened_at = started_at;
                 old_storage = self.replace_storage(&mut inner, storage);
                 out.state_changed = true;
                 out.vault_changed = true;

@@ -275,8 +275,12 @@ change is done.
 - **Auto-lock and clipboard clear.** `mypass_session::autolock::AutoLock` locks on the idle
   timer, on sleep and screen lock (per settings) and, after `Wake`, when the idle time ran out
   (idle time is the larger of the wall-clock and the monotonic measure, so neither a sleep nor a
-  clock set back defeats it); platform event sinks only hand events to the scheduler (`AutoLock::event_sink`),
-  because a sink must never block and `lock` waits for an in-flight save.
+  clock set back defeats it). An enabled sleep or screen-lock event immediately revokes in-flight
+  vault authentication, including password unlock, open, and create. The session checks the event
+  sequence under its lock before installing the database. A file already created stays on disk
+  and is selected locked once the previous vault's edits are safe. Authentication begun after
+  delivery survives the queued event. The event sink records delivery without taking the
+  session or settings mutex and schedules the actual lock, which may wait for an in-flight save.
   A lock the session refuses (edits that cannot be encoded for recovery) is retried every 30 s
   until it succeeds or the user is active again. A wake or a settings change keeps the retry.
   `mypass_session::clipboard_service::ClipboardService` always schedules the clear and clears

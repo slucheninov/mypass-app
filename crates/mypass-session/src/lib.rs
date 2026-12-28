@@ -48,6 +48,56 @@ pub use vault_files::VaultFileStatus;
 pub mod testing {
     use mypass_kdbx::{Argon2Variant, Database, KdfParams};
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub use vault_read_hook::VaultReadHook;
+
+    #[cfg(any(test, feature = "test-util"))]
+    mod vault_read_hook {
+        use mypass_kdbx::{FileIo, FileMeta, PlainFileIo, Result};
+        use std::{path::Path, sync::Mutex};
+
+        /// A one-shot hook at either edge of a vault authentication, with real temporary files.
+        pub struct VaultReadHook {
+            before_kdf: bool,
+            hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+
+        impl VaultReadHook {
+            pub fn new(before_kdf: bool, hook: impl FnOnce() + Send + 'static) -> Self {
+                Self {
+                    before_kdf,
+                    hook: Mutex::new(Some(Box::new(hook))),
+                }
+            }
+
+            fn run(&self, before_kdf: bool) {
+                if self.before_kdf == before_kdf {
+                    let hook = crate::scheduler::lock(&self.hook).take();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }
+            }
+        }
+
+        impl FileIo for VaultReadHook {
+            fn read(&self, path: &Path) -> Result<Vec<u8>> {
+                let bytes = PlainFileIo.read(path)?;
+                self.run(true);
+                Ok(bytes)
+            }
+
+            fn metadata(&self, path: &Path) -> Result<FileMeta> {
+                self.run(false);
+                PlainFileIo.metadata(path)
+            }
+
+            fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+                PlainFileIo.write_atomic(path, bytes)
+            }
+        }
+    }
+
     /// The shared `has_passkey` contract table: each case is a list of `(field key, value)`
     /// pairs on an otherwise empty entry and whether the entry then carries a usable passkey. The
     /// bridge and the passkey stage reuse it so the definition lives in one place.
