@@ -684,7 +684,7 @@ change is done.
   **Never for this site** covers both save and update for the canonical exact HTTPS host
   (`loginSaveNeverHosts`, newest 500). More actions clears it with the other site exceptions.
 
-  - **Residual risk (pending owner acceptance).** The page can observe the card host inserted
+  - **Residual risk (owner-accepted, 2026-12-28).** The page can observe the card host inserted
     into its DOM. It thereby learns that the submitted password differs from the stored one or
     is not saved. The closed shadow root hides the card contents from normal page scripts.
   - **Other residual risks.** Sites control their sign-in UI and can hide failures or present them
@@ -861,7 +861,7 @@ change is done.
   autofill, password save and card exceptions** clears the list together with the sign-in prompt and
   autofill offer and login save exceptions.
 
-  **Hosted-frame fill (pending owner acceptance).** In the toolbar popup, **Fill card in payment
+  **Hosted-frame fill.** In the toolbar popup, **Fill card in payment
   frame** appears when the active HTTPS tab has another HTTPS origin in a frame. The popup names
   the top page and the intended recipient separately,
   including nondefault ports, before the trusted card choice. It also names every other origin
@@ -893,7 +893,7 @@ change is done.
   controls, deadline and a fresh Chromium visibility sample again before each write. Hosted card
   values stay in memory and do not enter extension logs or storage.
 
-  - **Hosted-frame residual risks (pending owner acceptance).** After a write the named
+  - **Hosted-frame residual risks (owner-accepted, 2026-12-28).** After a write the named
     processor can read and forward its values. A desktop lock or native unpairing after the
     final bridge check can race the write. A cancellation delivered after a write cannot recall
     that value. A cross-origin ancestor
