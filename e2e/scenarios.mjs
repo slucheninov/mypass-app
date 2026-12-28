@@ -551,6 +551,13 @@ export function scenarios(browser, bridge, artifact) {
     await inline('digit0');
     return values(page, digits);
   });
+  test('otp-shadow-popup', 'The toolbar fills a focused shadow widget with no space for an icon', async () => {
+    await go('/otp-shadow?narrow', 'otp.test');
+    await page.locator('#digit0').focus();
+    const popup = await browser.popup();
+    await popup.click('#list li .credential-title', 'Lab alice');
+    return values(page, digits);
+  });
   test('otp-automatic-shadow', 'The next step in an open shadow root receives the code', async () => {
     await signIn('/otp-shadow');
     await submitTo('/otp-shadow');

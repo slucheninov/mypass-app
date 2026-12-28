@@ -3459,7 +3459,11 @@
         // See resolveApplyFillTargets for the priority order and for why a
         // `fillTarget: 'newPassword'` message must never fall back to the first password
         // field on the page.
-        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, document);
+        let scope = document;
+        while (scope.activeElement?.shadowRoot && openRoots.includes(scope.activeElement.shadowRoot)) {
+          scope = scope.activeElement.shadowRoot;
+        }
+        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, scope);
         const initialUrl = location.href;
         // Each write dispatches synchronous events that can change the next target's role.
         const writable = (input) => input && input.isConnected && !shared.formDetection.isLiveCardField(input, document);
@@ -3474,7 +3478,7 @@
           && !shared.formDetection.isOtpControl(passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
-            const written = fillGeneratedPassword(document, passwordInput, message.password, setNativeValue);
+            const written = fillGeneratedPassword(scope, passwordInput, message.password, setNativeValue);
             wrotePassword = written.includes(passwordInput);
             if (wrotePassword) showSaveHint(passwordInput);
           } else {
@@ -3542,6 +3546,7 @@
           offerPage?.sweep();
         }
         pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value?.[key]);
+        if (!read) pageAutofillSettings.fillOneTimeCodes = false;
         autofillSettingsReady = true;
         attachIcons();
         automaticCodePage.sweep();
