@@ -31,6 +31,7 @@ use crate::storage::{
     REMOTE_CHANGE_DEBOUNCE,
 };
 use crate::vault_files::{file_status, VaultFileStatus};
+use mypass_core::entry_ext::is_sign_in_field;
 use mypass_kdbx::{
     Database, FileIo, FileMeta, KdbxError, KdfLimits, Meta, Timestamp, VaultFile,
     MAX_VAULT_CONTENT_BYTES,
@@ -1407,11 +1408,42 @@ impl VaultSession {
             let entry = db
                 .find_entry_mut(used.entry_id)
                 .ok_or(SessionError::NotFound)?;
-            let changed = used.sign_in.is_some_and(|(method, host)| {
-                settings.get().remember_social_sign_in
-                    && remember_credential_sign_in(entry, method, host, self.wall_now())
+            let sign_in = used
+                .sign_in
+                .filter(|_| settings.get().remember_social_sign_in);
+            let previous_fields = sign_in.map(|_| {
+                entry
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, field)| is_sign_in_field(&field.key))
+                    .map(|(index, field)| (index, field.clone()))
+                    .collect::<Vec<_>>()
             });
+            let changed = sign_in.is_some_and(|(method, host)| {
+                remember_credential_sign_in(entry, method, host, self.wall_now())
+            });
+            let (accessed, usage_count) = (entry.accessed, entry.usage_count);
             entry.mark_accessed(now);
+            // Access time uses a fixed-width encoding. The decimal usage counter can grow.
+            let grew = entry.usage_count.checked_ilog10().unwrap_or(0)
+                > usage_count.checked_ilog10().unwrap_or(0);
+            if (changed || grew) && self.check_size(db).is_err() {
+                // Remembering is optional. Restore just the state this read touched and still
+                // return the credential the caller selected.
+                let entry = db
+                    .find_entry_mut(used.entry_id)
+                    .ok_or(SessionError::NotFound)?;
+                if let Some(fields) = previous_fields.filter(|_| changed) {
+                    entry.fields.retain(|field| !is_sign_in_field(&field.key));
+                    for (index, field) in fields {
+                        entry.fields.insert(index, field);
+                    }
+                }
+                entry.accessed = accessed;
+                entry.usage_count = usage_count;
+                return Ok((Ok(used.result), false));
+            }
             Ok((Ok(used.result), changed))
         })?
         .ok_or(SessionError::NotFound)
@@ -1920,6 +1952,47 @@ mod tests {
         assert_eq!(s.save.state, SaveState::Idle);
         assert!(!f.session.is_unlocked());
         assert_eq!(f.session.vault_id(), None);
+    }
+
+    #[test]
+    fn credential_use_does_not_dirty_a_vault_at_the_size_limit() {
+        let f = fx();
+        f.created();
+        let (id, limit) = f
+            .session
+            .with_db(|db| {
+                let mut low = 0;
+                let mut high = 16_384;
+                assert!(db.check_size_within(high).is_ok());
+                while high - low > 1 {
+                    let mid = low + (high - low) / 2;
+                    if db.check_size_within(mid).is_ok() {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                (db.root.entries[0].uuid, high)
+            })
+            .unwrap();
+        f.session.set_size_limit(limit);
+
+        assert_eq!(
+            f.session
+                .use_credential(&f.settings, |_| Ok::<_, ()>(CredentialUse {
+                    result: "available",
+                    entry_id: id,
+                    sign_in: Some((SignInProvider::Password, "example.org")),
+                })),
+            Ok(Ok("available"))
+        );
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        f.session
+            .with_db(|db| {
+                assert!(crate::sign_in::sign_in_of(db.find_entry(id).unwrap()).is_none());
+                assert_eq!(db.check_size_within(limit), Ok(()));
+            })
+            .unwrap();
     }
 
     #[test]
