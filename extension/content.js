@@ -164,7 +164,7 @@
     const fields = findFillableFields(scope);
     return {
       usernameInput: fields.find(({ kind }) => kind === 'username')?.input || null,
-      passwordInput: fields.find(({ kind }) => kind === 'password')?.input || null,
+      passwordInput: fields.find(({ kind, isNewPassword }) => kind === 'password' && !isNewPassword)?.input || null,
       otpInput: fields.find(({ kind }) => kind === 'otp')?.input || null,
     };
   }
@@ -3481,7 +3481,8 @@
         }
         let wrotePassword = false;
         if (message.password && writable(passwordInput) && location.href === initialUrl
-          && !shared.formDetection.isOtpControl(passwordInput)) {
+          && !shared.formDetection.isOtpControl(passwordInput)
+          && (message.fillTarget === 'newPassword' || shared.formDetection.loginGroup(passwordInput).current === passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
             const written = fillGeneratedPassword(scope, passwordInput, message.password, setNativeValue);
