@@ -107,5 +107,3 @@ Last updated: 2026-11-20
   fictitious cards and a controlled https test shop.
 - [ ] Payment cards stage 3: fill and capture in cross-origin payment iframes (hosted card fields).
   The current card path is https top frame only, so such checkouts get no icon and no save card.
-- [ ] A gift-card or loyalty card-number field in a checkout counts as a second card number, so
-  detection rejects the checkout and the real card number gets no icon.

@@ -518,7 +518,7 @@ fn sg11_checks_the_google_ring_before_approving_the_passkey() {
 #[test]
 fn run_md_pins_autofill_offer_checks() {
     let run = read("RUN.md");
-    let range = "(AF1\u{2013}AF8)";
+    let range = "(AF1\u{2013}AF9)";
     assert_eq!(
         run.matches(range).count(),
         1,
@@ -531,7 +531,7 @@ fn run_md_pins_autofill_offer_checks() {
         !sections.next().unwrap().trim().is_empty(),
         "{range} needs setup instructions"
     );
-    for number in 1..=8 {
+    for number in 1..=9 {
         let marker = format!("\n### AF{number} ");
         assert_eq!(
             run.matches(&marker).count(),
@@ -553,7 +553,7 @@ fn run_md_pins_autofill_offer_checks() {
     let agents = read("AGENTS.md");
     assert!(agents
         .lines()
-        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("AF1 to AF8")));
+        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("AF1 to AF9")));
 }
 
 #[test]

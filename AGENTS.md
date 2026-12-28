@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 69 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 72 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -59,7 +59,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF8), the payment card checks (PC1 to PC8), and the login checks (LG1 to LG4) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF9), the payment card checks (PC1 to PC8), and the login checks (LG1 to LG4) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -640,6 +640,66 @@ change is done.
     Update and no prompt. Browser internals and a compromised extension context can see captured
     submissions. The existing autofill offer can reveal a site's matching Login before interaction.
 
+- **Automatic one-time codes.** After the user explicitly filled a login with a TOTP secret, MyPass
+  fills the code of the next step without another click. The setting `fillOneTimeCodes` ("Fill
+  one-time codes automatically", default on) is in the extension's autofill options. A failed
+  settings read counts as off. `shared/automatic-code.js` holds both sides, the worker's store and
+  the page's finder and writer. `shared/otp-boxes.js` recognizes and fills codes split over 4 to 8
+  single-character boxes. Boxes need positive evidence (a `one-time-code` token or words that name
+  a one-time code). Card numbers, card codes, dates, postcodes and PINs in boxes are never a code.
+
+  A `fillCredential` reply for an https page and a Login with a live TOTP carries `totpHandle`, an
+  opaque reference bound to the bridge instance, the vault incarnation and the entry. The worker
+  takes it out of the reply before anything else sees it and keeps it in memory for that tab. It
+  never keeps the code or the secret, and a worker restart forgets the handle. The wait lasts
+  120 s, enough for a password submit plus a captcha or a slow redirect, while a sign-in left alone
+  is not filled when somebody returns to it. It serves one claim, successful or not. A newer login fill in the tab
+  replaces it. A login chosen in the inline menu of a code field ends it, because that field got its code.
+  Any of these also ends it: an observed lock, a pairing change or refusal, a failed native request, the
+  setting turning off, closing or replacing the tab, and a top-level navigation to plain http or to
+  a host that does not share the last two labels.
+
+  The content script claims a code only in a visible https document that is the top frame or shares
+  the origin of the top document (the worker checks both itself), for the page's only empty field
+  that certainly takes an authenticator code and is really on the page (`isControlOnPage`: shown,
+  at least 2 by 2 px, inside the scrollable area; every box of a split code). A code sent by SMS,
+  email or phone, a backup, recovery, promo or gift code, a masked single field and a field the
+  user edited are left alone, as is a page where the user is typing elsewhere. The finder runs again
+  before the write. The bridge request `getAutomaticTotp` accepts only such a handle, never an entry
+  id. It requires pairing and the same unlocked vault incarnation, and matches the same Login to the
+  full https URL of the asking document through the Public Suffix List. It records no use and does
+  not reset the idle timer, because no user action stands behind it. MyPass never submits the form
+  after an automatic code and never writes the clipboard. Without a certain field, the inline icon
+  and menu work as before.
+
+  - **Threat model.** This is a secret written without a click, so the click it relies on is the
+    login fill before it. A page can gain at most one current code per explicit login fill, within
+    two minutes, in the same tab, on a site the same Login matches. A code alone does not sign in,
+    and that site already received the password. Another site, tab, foreign frame, vault or plain http
+    page gets nothing.
+  - **Residual risks.**
+    - The page reads the code as soon as it is written, and its own script may submit after the last
+      digit. MyPass cannot prevent that submission.
+    - Any page of a matching site can ask by showing a convincing field, so another host of the same
+      registrable domain (or a compromised page there) can take the code of a login filled on its
+      sibling. An explicit password fill has the same reach.
+    - The on-page check does not see a cover, a `clip-path` or a field far down a long page.
+    - The worker compares only the last two host labels, so a hop between sites that share a public
+      suffix such as `co.uk` does not end the wait. The bridge refuses the code there. A
+      navigation through an off-site identity provider ends the wait and needs a second choice.
+    - The app does not push locks to the extension. A lock and unlock the worker never observed is
+      refused by the bridge through the incarnation. A lock after the bridge answered cannot recall
+      the code.
+
+- **Address sections and phones.** `shared/form-sections.js` groups the fields of one form into
+  sections: autocomplete `section-*`, `shipping` and `billing` tokens first, then the field's own
+  name and label, then the fieldset legend, group label, heading or container around it, then
+  container boundaries and repetition. A person or address fill writes only the section of the
+  clicked field, checks the section again before every write, and never touches a "billing same as
+  shipping" checkbox. `shared/phone-field.js` pairs a dialling-code control with its number field.
+  It selects the code only when one option matches (the entry's country decides between countries
+  that share +1 or +7) and otherwise leaves it blank. The number field then gets the national part
+  without a trunk 0. A single phone field gets the full number.
 - **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
   mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text
   rules. The brand prefix table lives only in Rust, so every brand the extension shows comes from
@@ -661,8 +721,11 @@ change is done.
   controls it calls card fields, and each fill target is rechecked right before its write. Form
   reads go past controls that shadow form properties by name. A checkout group is one native card
   number field with an optional holder, expiry (combined or a month and year pair) and CVC in the
-  same form or, without a form, in a nearby container; split or duplicated number fields form no
-  group. A number known only from its label or name (no `cc-*` token) beside a password that is
+  same form or, without a form, in a nearby container. Four adjacent four-digit fields, or three of
+  4, 6 and 5 digits, are one split number: the icon sits on the first, a fill writes one part per
+  field (a number of another length writes none) and a capture reads the joined digits. Two whole
+  number fields, or a split number beside a whole one, form no group. A number field whose label or
+  name says gift, loyalty or membership card is no payment card and does not stop the group. A number known only from its label or name (no `cc-*` token) beside a password that is
   not itself a card field is the login of a card portal unless the scope also holds a `cc-*` peer,
   an expiry (a bare Month and Year pair included) or a card code. A masked field labelled with a
   card code word ("CVV (3 digits)") is a card field even without a number field and with conflicting
