@@ -271,9 +271,6 @@ impl Drop for InFlight<'_> {
         let session = self.session;
         let mut inner = lock(&session.0.inner);
         self.restore(&mut inner);
-        if inner.save_job.is_some() {
-            return;
-        }
         // Unwinding from a bug: keep the edits on the slow retry timer, not the 1 s debounce.
         let panicking = std::thread::panicking();
         let mut out = Outbox::default();
@@ -281,19 +278,23 @@ impl Drop for InFlight<'_> {
             let delay = if panicking {
                 PENDING_RETRY
             } else {
-                // The operation gave up without writing (a failed open of another vault): an
-                // edit made meanwhile was not announced and its autosave found the slot taken.
+                // Edits during a failed open were not announced. Their timer might still be
+                // armed, or it might already have found the write slot taken.
                 if inner.save == SaveStatus::idle() {
                     out.save = inner.set_save(SaveStatus::pending());
                 }
                 AUTOSAVE_DEBOUNCE
             };
-            session.schedule_job(&mut inner, delay, false);
-        } else if inner.db.is_none() && inner.pending_bytes.is_some() {
+            if inner.save_job.is_none() {
+                session.schedule_job(&mut inner, delay, false);
+            }
+        } else if inner.db.is_none() && inner.pending_bytes.is_some() && inner.save_job.is_none() {
             session.schedule_job(&mut inner, PENDING_RETRY, true);
         }
         drop(inner);
-        session.emit(out);
+        if out.save.is_some() {
+            session.emit(out);
+        }
     }
 }
 
@@ -1629,6 +1630,24 @@ mod tests {
         f.add("meanwhile").unwrap();
         f.clock.advance(AUTOSAVE_DEBOUNCE);
         assert_eq!(f.disk(), v(&["first"]), "the write slot is taken");
+        io.release();
+        assert_eq!(open.join().unwrap(), Err(SessionError::WrongPassword));
+        assert_eq!(f.state(), SaveState::Pending);
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first", "meanwhile"]));
+        assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
+    fn a_failed_open_reports_unsaved_edits_before_the_original_debounce() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        let other = another_vault(&f);
+        io.arm_on(GateOp::Read);
+        let opening = f.session.clone();
+        let open = std::thread::spawn(move || opening.open_vault(&other, pw("wrong")));
+        io.wait_entered();
+        f.add("meanwhile").unwrap();
         io.release();
         assert_eq!(open.join().unwrap(), Err(SessionError::WrongPassword));
         assert_eq!(f.state(), SaveState::Pending);
