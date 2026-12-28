@@ -201,6 +201,8 @@ pub struct SyncEngine {
     /// [`KdfCost::AUTOMATIC`] in production; the engine's own tests lower it so the budget can
     /// be exercised without gigabytes of Argon2.
     ceiling: KdfCost,
+    #[cfg(test)]
+    displaced_size_limit: u64,
 }
 
 impl fmt::Debug for SyncEngine {
@@ -289,6 +291,8 @@ impl SyncEngine {
             gate: Mutex::new(()),
             verified: Mutex::new(None),
             ceiling: KdfCost::AUTOMATIC,
+            #[cfg(test)]
+            displaced_size_limit: mypass_kdbx::MAX_VAULT_CONTENT_BYTES,
         }
     }
 
@@ -548,7 +552,11 @@ impl SyncEngine {
                 }
                 *verified = verified.max(KdfCost::of(&theirs.settings.kdf));
                 let merged = merge(write.content, &theirs);
-                if merged.check_size().is_err() {
+                #[cfg(test)]
+                let size = merged.check_size_within(self.displaced_size_limit);
+                #[cfg(not(test))]
+                let size = merged.check_size();
+                if size.is_err() {
                     // The next attempt could not write it: point at the kept copy instead.
                     return Err(kept_or_displaced(hidden));
                 }
