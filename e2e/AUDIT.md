@@ -59,6 +59,10 @@ failure in the suite.
 | `otp-automatic-after-choice` | Pass | A code chosen by hand did not lead to another one on the next page. |
 | `otp-automatic-same-page` | Pass | The code step of the same document was filled. |
 | `otp-automatic-split` | Pass | Six boxes on the next page received the code. |
+| `otp-shadow-split` | Pass | An inline selection filled the six boxes inside an open shadow root. |
+| `otp-shadow-popup` | Pass | The toolbar filled the six compact boxes inside an open shadow root. |
+| `otp-automatic-shadow` | Pass | The next step in an open shadow root received the code. |
+| `otp-automatic-same-frame` | Pass | The login frame received its code. Another frame of the same origin stayed empty. |
 | `otp-automatic-subdomain` | Pass | Another host of the site received the code. |
 | `otp-automatic-wrong-site` | Pass | Another site and plain HTTP got none and ended the wait. |
 | `otp-automatic-other-tab` | Pass | Another tab got none. The tab of the login got its code. |
@@ -79,6 +83,7 @@ failure in the suite.
 | `card-mask` | Pass | The page reformatted the number and expiry after fill. The masked values survived. |
 | `card-save` | Pass | Saved card reappeared and filled its details. CVC stayed empty on the captured card. |
 | `card-save-split` | Pass | A number typed into four fields was saved whole and filled again. |
+| `card-split-shadow` | Pass | A number typed into a split shadow-root checkout was saved and filled there again. |
 | `card-cross-origin-frame` | Fail | No card icon or fill appeared in the embedded processor form. |
 | `identity-basic` | Pass | Filled given, family and full names, organization, both address lines, city, state select, postcode, ISO country select, whole phone, email and birthday. |
 | `identity-multiline` | Pass | One textarea received both street lines. The country select matched United States. |
@@ -89,6 +94,7 @@ failure in the suite.
 | `identity-sections-billing-first` | Pass | The same with billing before shipping. |
 | `identity-sections-labels` | Pass | The same with fieldset legends as the only evidence. |
 | `identity-sections-labels-billing-first` | Pass | The same with legends only and billing first. |
+| `identity-sections-shadow` | Pass | Shipping and billing inside an open shadow root filled independently. |
 | `identity-german` | Pass | A German address filled German labels. Selects without a matching option stayed blank. |
 | `identity-labels-uk` | Pass | Filled given name, family name, city and phone from Ukrainian labels without tokens. |
 | `identity-labels-ru` | Pass | Filled given name, family name, city and phone from Russian labels without tokens. |

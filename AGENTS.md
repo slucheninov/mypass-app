@@ -688,7 +688,7 @@ change is done.
   checkbox. A country change can populate region and dialling-code menus before they are filled.
   `shared/phone-field.js` needs a unique option for the dialling code and uses the entry country
   to distinguish shared options. A valid +1 territory number works with its specific prefix or
-  the general +1. A conflicting selected code leaves the phone field alone. A blank dial field
+  the general +1. A conflicting selected code leaves the phone field alone. Beside a blank dial field, the phone field
   can receive the separately formatted national number. The national number drops a domestic
   trunk prefix and preserves significant zeros such as Italy's. A single phone field gets the
   full stored number.
