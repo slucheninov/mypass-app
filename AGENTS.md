@@ -257,7 +257,8 @@ change is done.
   and then written. The remote save settings are kept, along with remote metadata unless edited
   locally. An over-budget replacement produces a dedicated error and leaves the live contents
   and any pending edits intact. On explicit unlock, reconciliation uses the local-open limits.
-  An edit that would nest the XML deeper than the reader accepts is refused when it is made.
+  An edit that would nest the XML deeper than the reader accepts is refused when it is made, and
+  so is a merge into the live vault, which keeps both versions.
   `flush` is `Ok` only when every edit is on disk. `lock` saves first and keeps the encrypted bytes when that
   save fails: a timer writes them over an unchanged file, otherwise the next unlock merges them,
   and switching vaults first writes them as an `unsaved-*` copy into the backup folder (the

@@ -634,7 +634,7 @@ impl VaultSession {
     /// [`reconcile`]s and stays dirty only when the result differs from the disk. Returns
     /// whether the live content changed.
     ///
-    /// `VaultTooLarge` when the merge could not be opened again after a save. Nothing changes
+    /// An error when the merge is too large or too deep to be saved and opened again. Nothing changes
     /// then: the live vault keeps its unsaved edits, and the file goes back to its stamp from
     /// before the reload (`known`), so no later save overwrites the remote content.
     fn apply_remote(
@@ -650,7 +650,7 @@ impl VaultSession {
         let dirty = inner.is_dirty();
         let (next, changed, on_disk) = if dirty {
             let merged = reconcile(live, remote, inner.disk_meta.as_ref());
-            if let Err(e) = self.check_size(&merged) {
+            if let Err(e) = self.check_merged(&merged, live) {
                 inner.file = Some(known);
                 return Err(e);
             }
@@ -2160,6 +2160,65 @@ mod tests {
         f.session.set_size_limit(u64::MAX);
         f.session.flush().unwrap();
         assert_eq!(disk_titles(&f.path, "pw"), ["first", "mine", "theirs"]);
+    }
+
+    /// This session moves a group to the deepest allowed level while another device adds an entry
+    /// whose history has custom data to it. Each side can be read back, their merge nests one
+    /// element too deep (the merge itself caps only the groups).
+    #[test]
+    fn a_merge_too_deep_to_be_saved_is_refused_and_keeps_both_versions() {
+        fn chain(db: &mut Database, mut parent: uuid::Uuid, levels: usize) -> uuid::Uuid {
+            for _ in 0..levels {
+                let group = mypass_kdbx::Group::new("g", Timestamp(T0));
+                let id = group.uuid;
+                db.add_group(parent, group, Timestamp(T0)).unwrap();
+                parent = id;
+            }
+            parent
+        }
+        let f = setup();
+        let (bottom, moved) = f
+            .session
+            .mutate(|db, _| {
+                let root = db.root_id();
+                Ok((chain(db, root, 91), chain(db, root, 1)))
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        let (mut file, mut db) = VaultFile::open(&f.path, &pw("pw")).unwrap();
+        let mut entry = Entry::new(Timestamp(T0));
+        let mut old = entry.clone();
+        old.custom_data.push(mypass_kdbx::CustomDataItem {
+            key: "k".into(),
+            value: "v".into(),
+            last_modified: None,
+        });
+        entry.history.push(old);
+        db.add_entry(moved, entry, Timestamp(T0)).unwrap();
+        assert_eq!(file.save(&db, &pw("pw")).unwrap(), SaveOutcome::Saved);
+        let disk = fs::read(&f.path).unwrap();
+        f.session
+            .mutate(|db, now| Ok(db.move_group(moved, bottom, now)?))
+            .unwrap();
+
+        assert!(f.session.flush().is_err());
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        let encodes = || f.session.with_db(|db| db.save(&pw("pw")).is_ok()).unwrap();
+        assert!(encodes(), "the live vault still saves and locks");
+        f.session.lock(LockReason::Manual);
+        assert!(!f.session.is_unlocked());
+        f.session.unlock(pw("pw")).unwrap();
+        assert!(encodes(), "the kept edits are live again");
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Moving the group back up lets both sides merge.
+        f.session
+            .mutate(|db, now| {
+                let root = db.root_id();
+                Ok(db.move_group(moved, root, now)?)
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        assert_ne!(fs::read(&f.path).unwrap(), disk);
     }
 
     #[test]
