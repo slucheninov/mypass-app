@@ -580,7 +580,10 @@ mod tests {
     fn pairing_required_for_all_but_the_two_handshake_requests() {
         let no = names_where(|r| !r.requires_pairing());
         assert_eq!(no, vec!["completePairing", "startPairing"]);
-        assert_eq!(names_where(Request::requires_pairing).len(), 39);
+        assert_eq!(
+            names_where(Request::requires_pairing).len(),
+            REQUEST_TYPES.len() - no.len()
+        );
     }
 
     #[test]

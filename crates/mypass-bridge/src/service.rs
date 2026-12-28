@@ -884,7 +884,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 78);
+        assert_eq!(n, 2 * (REQUEST_TYPES.len() - 2));
     }
 
     #[test]
