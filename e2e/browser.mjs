@@ -338,11 +338,15 @@ export async function shadowClick(browser, scope, label, { stableVisibility = fa
   const button = await until(`shadow control ${label}`, async () =>
     (await closedButtons(browser.pageCdp, scope)).find(button =>
       !button.disabled && (label.test(button.label) || label.test(button.text) || label.test(button.className))));
-  const point = stableVisibility ? await waitForVisibleApproval(browser.pageCdp, button, Math.max(0, deadline - Date.now())) : button;
-  await browser.page.mouse.click(point.x, point.y);
+  if (!stableVisibility) {
+    await browser.page.mouse.click(button.x, button.y);
+    return;
+  }
+  await browser.page.mouse.move(button.x, button.y);
+  await clickVisibleApproval(browser.pageCdp, button, Math.max(0, deadline - Date.now()));
 }
 
-async function waitForVisibleApproval(cdp, button, timeoutMs) {
+async function clickVisibleApproval(cdp, button, timeoutMs) {
   // A mounted guard may still refuse consent. Observe the actual button in the renderer,
   // since gaps between animation frames can reset the 500 ms stability window.
   const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: button.backendNodeId });
@@ -354,10 +358,13 @@ async function waitForVisibleApproval(cdp, button, timeoutMs) {
         const host = node.getRootNode().host;
         return new Promise(resolve => {
           let visible = false, stableSince, lastFrame, geometry, animation;
+          const observerDelay = 100;
+          // The extension's observer can report visibility one delivery interval later.
+          const stableFor = 500 + observerDelay;
           const observer = new IntersectionObserver(([entry]) => {
             visible = entry.isVisible === true;
             if (!visible) stableSince = undefined;
-          }, { trackVisibility: true, delay: 100 });
+          }, { trackVisibility: true, delay: observerDelay });
           observer.observe(node);
           const finish = point => {
             clearTimeout(timeout);
@@ -366,7 +373,8 @@ async function waitForVisibleApproval(cdp, button, timeoutMs) {
             resolve(point);
           };
           const timeout = setTimeout(() => finish(null), timeoutMs);
-          function sample(at) {
+          function sample() {
+            const at = performance.now();
             if (!node.isConnected) { finish(null); return; }
             const rect = node.getBoundingClientRect();
             const sheet = host.getBoundingClientRect();
@@ -376,7 +384,7 @@ async function waitForVisibleApproval(cdp, button, timeoutMs) {
                 next.some((value, i) => Math.abs(value - geometry[i]) > 1)) {
               geometry = next;
               stableSince = at;
-            } else if (at - stableSince >= 500) {
+            } else if (at - stableSince >= stableFor) {
               const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
               if (document.elementFromPoint(x, y) === host && node.contains(node.getRootNode().elementFromPoint(x, y))) {
                 finish({ x, y });
@@ -394,7 +402,11 @@ async function waitForVisibleApproval(cdp, button, timeoutMs) {
       awaitPromise: true,
     });
     if (!result.value) throw new Error('Timed out waiting for a stably visible passkey approval control');
-    return result.value;
+    const event = { ...result.value, button: 'left', clickCount: 1 };
+    await Promise.all([
+      cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...event }),
+      cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...event }),
+    ]);
   } finally {
     await cdp.send('Runtime.releaseObject', { objectId: object.objectId });
   }
