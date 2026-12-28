@@ -348,7 +348,8 @@ test('a toolbar fill keeps its original tab through a transient window focus los
     f.restore();
   });
   const popup = { id: 'mypass', url: chrome.runtime.getURL('popup.html') };
-  const request = { type: 'fillCredential', id: 'ordinary', url: f.sender.url, popupTabId: f.tab.id };
+  const request = { type: 'fillCredential', id: 'ordinary', url: f.sender.url,
+    popupTabId: f.tab.id, popupDocumentId: 'live-doc' };
   f.activate(null);
   let active = true;
   chrome.tabs.get = async id => id === f.tab.id ? { ...f.tab, active } : null;
@@ -365,7 +366,7 @@ test('a toolbar fill keeps its original tab through a transient window focus los
   active = false;
   assert.equal((await f.invoke(request, popup)).type, 'error');
   active = true;
-  f.page.url = f.sender.url + '/changed';
+  f.page.url = 'https://other.example/login';
   assert.equal((await f.invoke(request, popup)).type, 'error');
   assert.equal(f.native.length, 1, 'inactive and navigated targets must be rejected before native fill');
 
@@ -398,15 +399,16 @@ test('a toolbar fill follows its document through an SPA route change', async (t
     'the bridge matches the entry against the live URL');
   assert.deepEqual(f.delivered.map(({ options }) => options), [{ frameId: 0, documentId: 'live-doc' }]);
   assert.equal(f.delivered[0].message.url, routed);
+  assert.equal(f.delivered[0].message.exactPageUrl, true);
 
-  // The route may also change while the bridge is answering.
+  // The reply only authorizes the route sent to the bridge.
   f.state.fill = (reply) => {
     f.page.url = f.sender.url + '/later';
     reply({ type: 'credential', username: 'alice', password: 'private' });
   };
   assert.equal((await f.invoke(request, popup)).type, 'ok');
   await new Promise(setImmediate);
-  assert.equal(f.delivered.length, 2);
+  assert.equal(f.delivered.length, 1);
 
   for (const change of [
     { documentId: 'replacement' }, { url: 'https://other.example/login' }, { url: 'http://example.com/login' },
@@ -418,6 +420,24 @@ test('a toolbar fill follows its document through an SPA route change', async (t
     Object.assign(f.page, before);
   }
   assert.equal(f.native.length, 2);
+});
+
+test('a toolbar fill needs the opening document even at the same URL', async (t) => {
+  const f = offerFixture();
+  t.after(f.restore);
+  const originalGet = chrome.tabs.get;
+  chrome.tabs.get = async id => id === f.tab.id ? { ...f.tab, active: true } : null;
+  t.after(() => { chrome.tabs.get = originalGet; });
+  const popup = { id: 'mypass', url: chrome.runtime.getURL('popup.html') };
+  const request = { type: 'fillCredential', id: 'ordinary', url: f.sender.url,
+    popupTabId: f.tab.id, popupDocumentId: 'live-doc' };
+  f.page.documentId = 'replacement';
+  assert.equal((await f.invoke(request, popup)).type, 'error', 'reloaded at the same URL');
+  f.page.documentId = 'live-doc';
+  assert.equal((await f.invoke({ ...request, popupDocumentId: undefined }, popup)).type, 'error', 'no document captured');
+  assert.equal((await f.invoke({ ...request, popupTabId: f.tab.id + 1 }, popup)).type, 'error', 'different tab');
+  assert.deepEqual(f.native, []);
+  assert.deepEqual(f.delivered, []);
 });
 
 test('offer authorization binds browser sender and the chosen selection before one scoped fill', async (t) => {

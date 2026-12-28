@@ -359,11 +359,7 @@ function buildApplyFillMessage(credentialResponse, requestUrl) {
 // pending fill target, and falls through to findLoginForm()/findOtpField(), writing the
 // password into a field the user never chose. frameId: 0 keeps the credential in the one
 // document the popup was actually acting on.
-function sendApplyFill(tabId, credentialResponse, requestUrl, source) {
-  if (source) {
-    sendApplyFillToSender(tabId, source, credentialResponse, requestUrl);
-    return;
-  }
+function sendApplyFill(tabId, credentialResponse, requestUrl) {
   chrome.tabs.sendMessage(
     tabId,
     buildApplyFillMessage(credentialResponse, requestUrl),
@@ -628,8 +624,8 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequ
   if (inlineRequestId !== undefined) return;
   if (popupTarget) {
     void popupCodeTarget(popupTarget.url, popupTarget.tab.id, popupTarget.documentId).then((current) => {
-      if (current?.documentId === popupTarget.documentId) {
-        sendApplyFill(popupTarget.tab.id, credentialResponse, current.url, current);
+      if (current?.url === popupTarget.url) {
+        sendApplyFillToSender(popupTarget.tab.id, current, credentialResponse, popupTarget.url, { exactPageUrl: true });
       }
     });
     return;
@@ -1827,12 +1823,12 @@ async function currentCodeDocument(sender) {
 // A single-page app may rewrite its URL while the popup is open. The document the popup opened on
 // is still the right target then, as long as its origin is the same.
 async function popupCodeTarget(url, tabId, documentId) {
-  if (!Number.isInteger(tabId) || !urlMatch.isHttpsAddressPage(url)) return null;
+  if (!Number.isInteger(tabId) || typeof documentId !== "string" || !documentId || !urlMatch.isHttpsAddressPage(url)) return null;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (tab?.active !== true) return null;
   const frame = await chrome.webNavigation?.getFrame?.({ tabId, frameId: 0 }).catch(() => null);
-  const live = frame?.url === url || (typeof documentId === "string" && frame?.documentId === documentId && sameOrigin(frame.url, url));
-  if (!frame?.documentId || !live || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return null;
+  if (frame?.documentId !== documentId || !sameOrigin(frame.url, url)
+    || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return null;
   return { tab, frameId: 0, documentId: frame.documentId, url: frame.url };
 }
 

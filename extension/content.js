@@ -3538,6 +3538,7 @@
       }
       if (message.type === 'applyFill') {
         if (_sender?.id !== chrome.runtime.id) return;
+        if (message.exactPageUrl === true && message.url !== location.href) return;
         offerPage?.retire();
         const target = inlineFill.take(message, location.href, document, Date.now());
 
@@ -3597,7 +3598,8 @@
             wrotePassword = passwordInput.value === message.password;
           }
         }
-        if (!wrotePassword && !wroteUsername && message.totp && writable(otpInput)) {
+        if (!wrotePassword && !wroteUsername && message.totp && writable(otpInput)
+          && (message.exactPageUrl !== true || location.href === initialUrl)) {
           const filledPage = location.href;
           void writeOneTimeCode(otpInput, message.totp, () => location.href === filledPage);
         }
