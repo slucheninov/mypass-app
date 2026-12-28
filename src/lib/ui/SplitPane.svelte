@@ -136,7 +136,8 @@
       onkeydown={(e) => key(0, e)}
     ></div>
   {/if}
-  <div class="pane" style="width: {widths[1]}px">{@render second()}</div>
+  <!-- In a window too small for the chosen widths the list gives way first, so the last pane keeps its minimum. -->
+  <div class="pane list" style="width: {widths[1]}px; min-width: {min[1]}px">{@render second()}</div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="handle"
@@ -149,7 +150,7 @@
     onpointerdown={(e) => down(1, e)}
     onkeydown={(e) => key(1, e)}
   ></div>
-  <div class="pane rest">{@render third()}</div>
+  <div class="pane rest" style="min-width: {min[2]}px">{@render third()}</div>
 </div>
 
 <style>
@@ -163,8 +164,11 @@
     min-width: 0;
     overflow: hidden;
   }
+  .list {
+    flex: 0 1 auto;
+  }
   .rest {
-    flex: 1;
+    flex: 1 1 0;
   }
   /* Collapse and expand animate briefly; reduced motion turns transitions off globally (app.css). */
   .first {

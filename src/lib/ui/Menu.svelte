@@ -9,6 +9,7 @@
     trigger,
     label,
     align = "start",
+    compact = false,
   }: {
     items: MenuEntry[];
     onselect: (id: string) => void;
@@ -17,6 +18,8 @@
     label?: string;
     /** Which edge of the trigger the popup lines up with: `end` for a trigger at the right of a pane. */
     align?: "start" | "end";
+    /** A square trigger for one icon, the size of an `IconButton`. */
+    compact?: boolean;
   } = $props();
 
   let open = $state(false);
@@ -42,6 +45,7 @@
   <button
     type="button"
     class="trigger"
+    class:compact
     aria-haspopup="menu"
     aria-expanded={open}
     aria-label={label}
@@ -77,20 +81,33 @@
 <style>
   .menu-root {
     position: relative;
-    display: inline-block;
+    display: inline-flex;
+    flex: none;
   }
   .trigger {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    min-height: 26px;
+    min-height: 28px;
     padding: 2px 8px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
+    transition: background var(--motion-fast), color var(--motion-fast);
   }
-  .trigger:hover {
+  .trigger:hover,
+  .trigger[aria-expanded="true"] {
     background: var(--hover);
+  }
+  .compact {
+    justify-content: center;
+    width: 28px;
+    padding: 0;
+    color: var(--text-2);
+  }
+  .compact:hover,
+  .compact[aria-expanded="true"] {
+    color: var(--text);
   }
   .popup {
     position: absolute;

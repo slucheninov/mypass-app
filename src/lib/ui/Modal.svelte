@@ -124,6 +124,12 @@
     align-items: center;
     justify-content: center;
     background: var(--overlay);
+    animation: appear var(--motion);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
   .dialog {
     min-width: 320px;
@@ -131,15 +137,19 @@
     max-height: calc(100vh - 48px);
     display: flex;
     flex-direction: column;
-    background: var(--bg);
-    border-radius: 10px;
+    background: var(--popover);
+    border-radius: var(--radius-sheet);
     box-shadow: var(--shadow);
+  }
+  /* The dialog itself takes the focus only when nothing inside does; it is not a control. */
+  .dialog:focus {
+    outline: none;
   }
   .header {
     display: flex;
     align-items: center;
     gap: var(--space-6);
-    padding: 16px 20px 8px;
+    padding: 18px 20px 8px;
   }
   .header-icon {
     display: flex;
@@ -171,8 +181,7 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-4);
-    padding: 12px 20px;
-    border-top: var(--sep);
+    padding: 12px 20px 16px;
   }
   .roomy .header {
     padding: var(--space-8) var(--space-8) var(--space-6);

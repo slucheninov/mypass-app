@@ -11,6 +11,7 @@
     autocomplete = "off",
     inputmode,
     error = null,
+    bare = false,
     input = $bindable(),
   }: {
     label: string;
@@ -20,13 +21,15 @@
     autocomplete?: FullAutoFill;
     inputmode?: "numeric" | "text" | "tel" | "email";
     error?: string | null;
+    /** A row of a `Card`: the label sits above an input without a box, and the row shows the focus. */
+    bare?: boolean;
     input?: HTMLInputElement | undefined;
   } = $props();
 
   const uid = $props.id();
 </script>
 
-<div class="text-field">
+<div class="text-field" class:bare>
   <label>
     <span class="label">{label}</span>
     <input
@@ -70,6 +73,31 @@
   }
   input[aria-invalid="true"] {
     border-color: var(--danger);
+  }
+  .bare {
+    position: relative;
+    gap: 0;
+    padding: 8px 14px;
+  }
+  .bare label {
+    gap: 0;
+  }
+  .bare .label {
+    font-size: var(--font-size-xs);
+    line-height: 1.35;
+  }
+  .bare input {
+    min-height: 22px;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font-size: var(--font-size-value);
+  }
+  .bare:focus-within {
+    border-radius: var(--radius-card);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .error {
     margin: 0;

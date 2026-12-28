@@ -104,7 +104,7 @@
   }
   input {
     width: 52px;
-    min-height: 26px;
+    min-height: 28px;
     padding: 2px 6px;
     border: 1px solid var(--control-border);
     border-radius: var(--radius);
@@ -112,8 +112,8 @@
     text-align: right;
   }
   button {
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     border: 1px solid var(--control-border);
     border-radius: var(--radius);

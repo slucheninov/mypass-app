@@ -14,7 +14,8 @@
   .host {
     position: fixed;
     right: 16px;
-    bottom: 16px;
+    /* A window with a bar at its bottom edge raises the toasts above it. */
+    bottom: calc(16px + var(--toast-bottom, 0px));
     z-index: 200;
     display: flex;
     flex-direction: column;

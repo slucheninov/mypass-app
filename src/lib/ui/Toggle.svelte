@@ -29,7 +29,7 @@
     border: 0;
     border-radius: 10px;
     background: var(--control-border);
-    transition: background 0.12s;
+    transition: background var(--motion-fast);
   }
   .toggle[aria-checked="true"] {
     background: var(--accent);
@@ -46,7 +46,7 @@
     border-radius: 50%;
     background: #ffffff;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    transition: transform 0.12s;
+    transition: transform var(--motion-fast);
   }
   .toggle[aria-checked="true"] .thumb {
     transform: translateX(14px);

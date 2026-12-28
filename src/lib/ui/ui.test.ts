@@ -13,12 +13,16 @@ import { contrast } from "../../test/contrast";
 import { clampToViewport } from "./menu";
 import { AVATAR_PALETTE, avatarColor, avatarLetter } from "./avatar";
 import Avatar from "./Avatar.svelte";
+import Banner from "./Banner.svelte";
 import Button from "./Button.svelte";
+import Card from "./Card.svelte";
 import ContextMenu from "./ContextMenu.svelte";
+import EmptyState from "./EmptyState.svelte";
 import FieldRow from "./FieldRow.svelte";
 import Icon from "./Icon.svelte";
 import { ICON_NAMES, ICON_PATHS } from "./icons";
 import Modal from "./Modal.svelte";
+import PaneHeader from "./PaneHeader.svelte";
 import Segmented from "./Segmented.svelte";
 import Select from "./Select.svelte";
 import SplitPane from "./SplitPane.svelte";
@@ -264,6 +268,19 @@ describe("Avatar", () => {
   });
 });
 
+describe("Avatar with an icon", () => {
+  it("draws_the_type_icon_in_the_colour_of_the_title", () => {
+    const { container } = render(Avatar, { props: { text: "Visa", icon: "card" } });
+    const tile = container.querySelector("span")!;
+    expect(tile.querySelector("svg")).not.toBeNull();
+    expect(tile.textContent).toBe("");
+    expect(tile.getAttribute("aria-hidden")).toBe("true");
+    const probe = document.createElement("span");
+    probe.style.background = avatarColor("Visa");
+    expect(tile.style.background).toBe(probe.style.background);
+  });
+});
+
 describe("Stepper", () => {
   const props = (over: Record<string, unknown> = {}) => ({
     value: 30, min: 10, max: 120, step: 5, label: "Clear after", unit: "s", onchange: vi.fn(), ...over,
@@ -322,6 +339,71 @@ describe("FieldRow", () => {
     expect(screen.getByText("alice")).toBeTruthy();
     expect(screen.getByText("ACT")).toBeTruthy();
   });
+
+  it("a_control_id_makes_the_label_belong_to_the_control", async () => {
+    render(KitHarness);
+    const input = screen.getByLabelText("Inline");
+    expect(input.id).toBe("kit-inline");
+    await userEvent.setup().click(screen.getByText("Inline"));
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("quiet_actions_stay_in_the_tab_order_and_status_is_never_quiet", () => {
+    const { container } = render(FieldRow, {
+      props: { label: "Password", children: textSnippet("v"), actions: textSnippet("ACT"), status: textSnippet("STATUS"), quietActions: true },
+    });
+    expect(container.querySelector(".field-row.quiet .actions")?.textContent).toBe("ACT");
+    expect(container.querySelector(".actions [tabindex='-1'], .actions [aria-hidden], .actions[inert]")).toBeNull();
+    expect(container.querySelector(".status")?.textContent).toBe("STATUS");
+  });
+});
+
+describe("Card", () => {
+  it("a_heading_names_the_group_and_the_note_follows_the_card", () => {
+    render(Card, { props: { heading: "Sign-in", actions: textSnippet("ADD"), note: "Why", children: textSnippet("rows") } });
+    const group = screen.getByRole("group", { name: "Sign-in" });
+    expect(screen.getByRole("heading", { level: 3, name: "Sign-in" })).toBeTruthy();
+    expect(group.textContent).toMatch(/ADD.*rows.*Why/);
+  });
+
+  it("a_label_names_a_card_without_a_heading_and_an_unnamed_card_is_no_group", () => {
+    const named = render(Card, { props: { label: "Custom fields", children: textSnippet("rows") } });
+    expect(screen.getByRole("group", { name: "Custom fields" })).toBeTruthy();
+    expect(screen.queryByRole("heading")).toBeNull();
+    named.unmount();
+    render(Card, { props: { children: textSnippet("rows") } });
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+});
+
+describe("PaneHeader", () => {
+  it("empty_space_drags_the_window", () => {
+    const { container } = render(PaneHeader, { props: { children: textSnippet("title") } });
+    expect(container.querySelector(".pane-header")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+  });
+});
+
+describe("EmptyState", () => {
+  it("shows_one_sentence_and_at_most_one_action", async () => {
+    const onaction = vi.fn();
+    const a = render(EmptyState, { props: { icon: "login", text: "No logins", action: "New Login", onaction } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "New Login" }));
+    expect(onaction).toHaveBeenCalledTimes(1);
+    a.unmount();
+    render(EmptyState, { props: { icon: "login", text: "No logins" } });
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("Banner", () => {
+  it("only_a_warning_carries_the_glyph_and_a_role_is_opt_in", () => {
+    const warning = render(Banner, { props: { children: textSnippet("Careful") } });
+    expect(screen.getByTestId("banner").querySelector("svg")).not.toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    warning.unmount();
+    render(Banner, { props: { tone: "info", role: "status", children: textSnippet("Note") } });
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
 });
 
 describe("WindowControls", () => {
@@ -329,7 +411,7 @@ describe("WindowControls", () => {
     render(WindowControls, { props: { os: "macos" } });
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     const inset = screen.getByTestId("titlebar-inset");
-    expect(inset.style.width).toBe("72px");
+    expect(inset.style.width).toBe("80px");
   });
 
   it("window_controls_windows_close_button_labelled", async () => {

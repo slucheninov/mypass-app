@@ -40,8 +40,8 @@
 <svelte:window onresize={() => (os !== "macos" ? void refresh() : undefined)} />
 
 {#if os === "macos"}
-  <!-- Native traffic lights sit on the left; this spacer keeps toolbar content clear of them. -->
-  <div class="inset" data-testid="titlebar-inset" style="width: 72px"></div>
+  <!-- The native traffic lights sit over this strip; around them it drags the window. -->
+  <div class="inset" data-testid="titlebar-inset" data-tauri-drag-region style="width: 80px"></div>
 {:else}
   <div class="bar" class:windows={os === "windows"} data-tauri-drag-region>
     <button type="button" aria-label={t("Minimize")} title={t("Minimize")} onclick={() => run(() => getCurrentWindow().minimize())}>
@@ -69,8 +69,6 @@
 
 <style>
   .inset {
-    flex: none;
-    order: -1; /* the shell puts the controls last in the DOM; the inset belongs on the left */
     height: 100%;
   }
   .bar {

@@ -31,7 +31,7 @@ it("window_controls_windows_close_hover_and_sizes", () => {
   // jsdom does not lay out components; native geometry remains a desktop check.
   expect(controlsSource).toMatch(/width: 46px/);
   expect(controlsSource).toMatch(/\.windows button\s*\{\s*height: 32px/);
-  expect(shellSource).toMatch(/\.titlebar.windows\s*\{\s*height: 32px/);
+  expect(shellSource).toMatch(/\.windows \.controls\s*\{[^}]*height: 32px/);
   expect(controlsSource).toMatch(/\.close:hover\s*\{\s*background: var\(--danger-hover\)/);
   expect(css).toContain("--danger-hover: #e81123");
 });
