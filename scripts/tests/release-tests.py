@@ -29,7 +29,9 @@ class Fixture(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for name in ('scripts', 'src-tauri', 'extension'):
             shutil.copytree(ROOT / name, self.root / name,
-                            ignore=shutil.ignore_patterns('binaries', 'gen', 'icons', '__pycache__'))
+                            ignore=shutil.ignore_patterns('binaries', 'gen', 'icons', '__pycache__',
+                                                          # The screenshot lab's browsers and output.
+                                                          'node_modules', 'out'))
         for name in ('Cargo.toml', 'Cargo.lock', 'package.json'):
             shutil.copy2(ROOT / name, self.root / name)
         self.version = tomllib.loads((self.root / 'src-tauri/Cargo.toml').read_text())['package']['version']
