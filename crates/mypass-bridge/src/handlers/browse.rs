@@ -297,7 +297,7 @@ mod tests {
                 .categories
                 .into_iter()
                 .find(|c| c.category == Category::Passkeys)
-                .and_then(|c| c.count);
+                .map(|c| c.count);
             let all = EntryQuery {
                 scope: Scope::Category {
                     category: Category::All,

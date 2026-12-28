@@ -126,6 +126,7 @@ export const api = {
   draftClear: wrap(commands.draftClear),
   draftSave: wrap(commands.draftSave),
   draftVersions: wrap(commands.draftVersions),
+  entryClone: wrap(commands.entryClone),
   entryCopy: wrap(commands.entryCopy),
   entryDelete: wrap(commands.entryDelete),
   entryDuplicates: wrap(commands.entryDuplicates),

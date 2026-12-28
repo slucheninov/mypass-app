@@ -4,9 +4,10 @@ import type {
   AddressDto,
   PersonDto,
   AttachmentMeta,
+  CardDto_Serialize,
   CardEdit,
   Category,
-  CategoryCount_Serialize,
+  CategoryCount,
   CustomFieldEdit,
   EntryDetailDto_Serialize,
   EntryEditModel_Serialize,
@@ -130,6 +131,38 @@ export interface EntrySpec {
   signIn?: SignInDto_Serialize;
 }
 
+/** The card facts a row and the detail show (`queries::card_of`): last four digits, never the number or the CVV. */
+export function cardDto(card: CardEdit): CardDto_Serialize {
+  const digits = card.number.replace(/\D/g, "");
+  const brand = /^4/.test(digits) ? "Visa" : /^5[1-5]/.test(digits) ? "Mastercard" : /^3[47]/.test(digits) ? "American Express" : null;
+  const expiry = /^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/.exec(card.expiry.trim());
+  return {
+    holder: card.holder,
+    numberLast4: digits.slice(-4),
+    brand,
+    expiry: card.expiry,
+    expires: expiry ? { month: Number(expiry[1]), year: Number(expiry[2]) + (expiry[2]!.length === 2 ? 2000 : 0) } : null,
+    hasNumber: card.number !== "",
+    hasCvv: card.cvv !== "",
+  };
+}
+
+/** The formatted lines of an address or a person (`queries::text_block`). */
+export function blockOf({ entryType, address: a, person: p }: EntryEditModel_Serialize): string[] {
+  const join = (parts: string[], separator: string) => parts.filter((part) => part.trim() !== "").join(separator);
+  let lines: string[] = [];
+  if (entryType === "address" && a) {
+    const locality = ["US", "CA", "AU"].includes(a.countryCode.toUpperCase())
+      ? [join([a.city, join([a.region, a.postalCode], " ")], ", ")]
+      : [join([a.postalCode, a.city], " "), a.region];
+    const name = a.fullName || join([a.givenName, a.familyName], " ");
+    lines = [name, a.organization, a.addressLine1, a.addressLine2, ...locality, a.countryName || a.countryCode];
+  } else if (entryType === "person" && p) {
+    lines = [join([p.givenName, p.familyName], " "), p.email, p.birthDate];
+  }
+  return lines.filter((line) => line.trim() !== "");
+}
+
 /** One entry of the fake vault; the summary and the edit model are kept consistent. */
 export function makeEntry(spec: EntrySpec): FixtureEntry {
   const entryType = spec.entryType ?? "login";
@@ -155,11 +188,14 @@ export function makeEntry(spec: EntrySpec): FixtureEntry {
       // Like the one predicate: a damaged passkey (`usable: false`) carries no badge.
       hasPasskey: (spec.hasPasskey ?? false) || spec.passkey?.usable === true,
       attachmentCount: spec.attachments?.length ?? 0,
+      created: spec.created ?? spec.modified,
       modified: spec.modified,
+      accessed: spec.accessed ?? spec.modified,
       groupId,
       inRecycleBin: spec.inRecycleBin ?? false,
       flags: spec.flags ?? [],
       ...(spec.signIn ? { signInProvider: spec.signIn.provider } : {}),
+      ...(spec.card ? { card: cardDto(spec.card) } : {}),
     },
     model: {
       id: spec.id,
@@ -249,6 +285,7 @@ export function fixtureEntries(): FixtureEntry[] {
 }
 
 const TYPE_OF: Partial<Record<Category, EntrySummary_Serialize["entryType"]>> = {
+  logins: "login",
   addresses: "address",
   people: "person",
   cards: "card",
@@ -370,13 +407,14 @@ const CATEGORIES: Category[] = [
   "favorites",
   "codes",
   "passkeys",
-  "signIn",
-  "addresses",
-  "people",
+  "security",
+  "logins",
   "cards",
+  "people",
+  "addresses",
   "notes",
   "files",
-  "security",
+  "signIn",
   "deleted",
 ];
 
@@ -414,9 +452,9 @@ export function fixtureSidebar(
   recycleBinEnabled = true,
 ): Sidebar_Serialize {
   const summaries = entries.map((e) => e.summary);
-  const categories: CategoryCount_Serialize[] = CATEGORIES.map((category) => ({
+  const categories: CategoryCount[] = CATEGORIES.map((category) => ({
     category,
-    count: category === "security" ? null : summaries.filter((e) => inScope(e, { kind: "category", category })).length,
+    count: summaries.filter((e) => inScope(e, { kind: "category", category })).length,
   }));
   return { categories, rootGroupId: ROOT_GROUP_ID, groups: counted(groups, summaries).nodes, recycleBinEnabled };
 }
@@ -451,20 +489,21 @@ export function detailOf(e: FixtureEntry, all: FixtureEntry[] = []): EntryDetail
     address: model.address,
     person: summary.entryType === "person" ? model.person : null,
     personAddresses: summary.entryType === "person" ? linkedAddresses(e, all) : [],
-    card: model.card
-      ? {
-          holder: model.card.holder,
-          numberLast4: model.card.number.slice(-4),
-          expiry: model.card.expiry,
-          hasCvv: model.card.cvv !== "",
-        }
-      : null,
+    block: blockOf(model),
+    card: model.card ? cardDto(model.card) : null,
     hasNotes: model.notes !== "",
     // A protected field's value never travels in the detail.
     customFields: model.customFields.map((f) => ({ key: f.key, protected: f.protected, value: f.protected ? null : f.value })),
     attachments: structuredClone(model.attachments),
     historyCount: e.history.length,
     inRecycleBin: summary.inRecycleBin,
+    flags: summary.inRecycleBin ? [] : [...summary.flags],
+    reusedWith: summary.flags.includes("reused")
+      ? all
+          .filter((x) => x !== e && !x.summary.inRecycleBin && x.model.password === model.password)
+          .map((x) => x.summary.title)
+          .sort()
+      : [],
     ...(model.signInProvider
       ? {
           signIn: {

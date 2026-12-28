@@ -8,10 +8,10 @@
 //! password is read in memory for the security audit (compared by SHA-256) and dropped.
 
 use crate::dto::{
-    timestamp_ms, AddressDto, AttachmentMeta, CardDto, Category, CategoryCount, CustomFieldDto,
-    DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto,
-    GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag,
-    Sidebar, SignInDto, SortKey, SortOrder, TotpDto,
+    timestamp_ms, AddressDto, AttachmentMeta, CardDto, CardExpiryDto, Category, CategoryCount,
+    CustomFieldDto, DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery,
+    EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta,
+    PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey, SortOrder, TextBlock, TotpDto,
 };
 use crate::editing::revision_of;
 use crate::fields::{
@@ -22,6 +22,7 @@ use crate::fields::{
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
+use mypass_core::card::{card_brand, card_digits, parse_card_expiry};
 use mypass_core::duplicates::{duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
@@ -32,18 +33,19 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The sidebar order of the smart categories.
-const CATEGORY_ORDER: [Category; 12] = [
+const CATEGORY_ORDER: [Category; 13] = [
     Category::All,
     Category::Favorites,
     Category::Codes,
     Category::Passkeys,
-    Category::SignIn,
-    Category::Addresses,
-    Category::People,
+    Category::Security,
+    Category::Logins,
     Category::Cards,
+    Category::People,
+    Category::Addresses,
     Category::Notes,
     Category::Files,
-    Category::Security,
+    Category::SignIn,
     Category::Deleted,
 ];
 
@@ -209,6 +211,7 @@ fn in_category(category: Category, item: &Item<'_>, audit: &Audit) -> bool {
         Category::Favorites => e.is_favorite(),
         Category::Codes => e.otp_source().is_some(),
         Category::Passkeys => e.has_passkey(),
+        Category::Logins => e.entry_type() == EntryType::Login,
         Category::SignIn => e.entry_type() == EntryType::Login && sign_in_of(e).is_some(),
         Category::Addresses => e.entry_type() == EntryType::Address,
         Category::People => e.entry_type() == EntryType::Person,
@@ -441,11 +444,14 @@ fn summary(item: &Item<'_>, audit: &Audit) -> EntrySummary {
         has_totp: e.otp_source().is_some(),
         has_passkey: e.has_passkey(),
         attachment_count: count_u32(e.attachments.len()),
+        created: timestamp_ms(e.created),
         modified: timestamp_ms(e.modified),
+        accessed: timestamp_ms(e.accessed),
         group_id: item.group_id.simple().to_string(),
         in_recycle_bin: item.in_bin,
         flags: audit.flags(e),
         sign_in_provider: sign_in_of(e).map(|s| s.provider),
+        card: card_of(e),
     }
 }
 
@@ -563,8 +569,7 @@ fn group_node(group: &Group, bin: Option<Uuid>) -> GroupNode {
     }
 }
 
-/// The category counts and the group tree (the children of the root, recycle bin last). The
-/// `Security` count is `None`: the sidebar shows an em dash.
+/// The category counts and the group tree (the children of the root, recycle bin last).
 pub fn sidebar(db: &Database) -> Sidebar {
     let walked = walk(db);
     let audit = Audit::new(&walked.items);
@@ -572,15 +577,13 @@ pub fn sidebar(db: &Database) -> Sidebar {
         .into_iter()
         .map(|category| CategoryCount {
             category,
-            count: (category != Category::Security).then(|| {
-                count_u32(
-                    walked
-                        .items
-                        .iter()
-                        .filter(|i| in_category(category, i, &audit))
-                        .count(),
-                )
-            }),
+            count: count_u32(
+                walked
+                    .items
+                    .iter()
+                    .filter(|i| in_category(category, i, &audit))
+                    .count(),
+            ),
         })
         .collect();
     let bin = bin_id(db);
@@ -613,6 +616,98 @@ fn last_digits(number: &str) -> String {
     digits().skip(count - CARD_LAST_DIGITS).collect()
 }
 
+/// What a row and the detail show of a card: never the full number or the CVV.
+fn card_of(entry: &Entry) -> Option<CardDto> {
+    if entry.entry_type() != EntryType::Card {
+        return None;
+    }
+    let number = entry.field(CARD_NUMBER).unwrap_or("");
+    let expiry = entry.field(CARD_EXPIRY).unwrap_or("");
+    Some(CardDto {
+        holder: entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
+        number_last4: last_digits(number),
+        brand: card_digits(number)
+            .and_then(|digits| card_brand(&digits))
+            .map(|brand| brand.name().to_owned()),
+        expiry: expiry.to_owned(),
+        expires: parse_card_expiry(expiry).map(|e| CardExpiryDto {
+            month: e.month,
+            year: e.year,
+        }),
+        has_number: !number.is_empty(),
+        has_cvv: entry.field(CARD_CVV).is_some_and(|v| !v.is_empty()),
+    })
+}
+
+/// The flags of a live login and the titles of the other live logins with the same password.
+fn warnings(db: &Database, entry: &Entry) -> (Vec<SecurityFlag>, Vec<String>) {
+    let walked = walk(db);
+    let flags = Audit::new(&walked.items).flags(entry);
+    let password = entry.field("Password").unwrap_or("");
+    let mut titles: Vec<String> = if flags.contains(&SecurityFlag::Reused) {
+        walked
+            .items
+            .iter()
+            .filter(|i| !i.in_bin && i.entry.uuid != entry.uuid)
+            .filter(|i| i.entry.field("Password") == Some(password))
+            .map(|i| i.entry.title().to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    titles.sort_by_cached_key(|t| t.to_lowercase());
+    (flags, titles)
+}
+
+/// Countries that write the region and the postal code after the city on one line.
+const CITY_REGION_POSTAL: [&str; 3] = ["US", "CA", "AU"];
+
+/// The address or person of `entry` as the lines the detail shows and `FieldRef::Block` copies.
+/// Empty parts leave no blank lines or stray punctuation.
+pub(crate) fn text_block(entry: &Entry) -> TextBlock {
+    let join = |parts: &[&str], separator: &str| {
+        parts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    let mut lines = match entry.entry_type() {
+        EntryType::Address => {
+            let a = address_of(entry);
+            let code = a.country_code.trim().to_ascii_uppercase();
+            let locality = if CITY_REGION_POSTAL.contains(&code.as_str()) {
+                let tail = join(&[&a.region, &a.postal_code], " ");
+                vec![join(&[&a.city, &tail], ", ")]
+            } else {
+                vec![join(&[&a.postal_code, &a.city], " "), a.region.clone()]
+            };
+            let country = if a.country_name.trim().is_empty() {
+                &a.country_code
+            } else {
+                &a.country_name
+            };
+            let mut lines = vec![
+                a.full_name.clone(),
+                a.organization.clone(),
+                a.address_line1.clone(),
+                a.address_line2.clone(),
+            ];
+            lines.extend(locality);
+            lines.push(country.clone());
+            lines
+        }
+        EntryType::Person => {
+            let p = person_of(entry);
+            vec![p.full_name(), p.email.clone(), p.birth_date.clone()]
+        }
+        _ => Vec::new(),
+    };
+    lines.retain(|line| !line.trim().is_empty());
+    TextBlock(lines)
+}
+
 /// The secret-free detail of one entry (also for an entry in the bin, flagged `in_recycle_bin`).
 /// Protected custom values, the password, TOTP secret, notes body, card number and CVV are never
 /// included; only whether they exist.
@@ -627,12 +722,12 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
     let urls = entry.urls();
     let totp = entry.totp();
     let passkey = passkey_meta(entry);
-    let card = (entry_type == EntryType::Card).then(|| CardDto {
-        holder: entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
-        number_last4: last_digits(entry.field(CARD_NUMBER).unwrap_or("")),
-        expiry: entry.field(CARD_EXPIRY).unwrap_or("").to_owned(),
-        has_cvv: entry.field(CARD_CVV).is_some_and(|v| !v.is_empty()),
-    });
+    let in_recycle_bin = db.is_in_recycle_bin(id);
+    let (flags, reused_with) = if in_recycle_bin || entry_type != EntryType::Login {
+        (Vec::new(), Vec::new())
+    } else {
+        warnings(db, entry)
+    };
     let has_notes = ["Notes", NOTES_BODY]
         .into_iter()
         .any(|k| entry.field(k).is_some_and(|v| !v.is_empty()));
@@ -677,7 +772,8 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
         } else {
             Vec::new()
         },
-        card,
+        block: text_block(entry),
+        card: card_of(entry),
         has_notes,
         custom_fields,
         attachments: entry
@@ -689,7 +785,9 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
             })
             .collect(),
         history_count: count_u32(entry.history.len()),
-        in_recycle_bin: db.is_in_recycle_bin(id),
+        in_recycle_bin,
+        flags,
+        reused_with,
         sign_in: sign_in_of(entry).map(|s| SignInDto {
             provider: s.provider,
             last_used: s.last_used.map(timestamp_ms),
@@ -937,19 +1035,146 @@ mod tests {
         let s = sample_database();
         let counts = sidebar(&s.db).categories;
         let get = |c: Category| counts.iter().find(|x| x.category == c).unwrap().count;
-        assert_eq!(get(Category::All), Some(6));
-        assert_eq!(get(Category::Favorites), Some(1));
-        assert_eq!(get(Category::Codes), Some(1));
-        assert_eq!(get(Category::Passkeys), Some(1));
-        assert_eq!(get(Category::SignIn), Some(0));
-        assert_eq!(get(Category::Addresses), Some(1));
-        assert_eq!(get(Category::Cards), Some(1));
-        assert_eq!(get(Category::Notes), Some(1));
-        assert_eq!(get(Category::Files), Some(1));
-        assert_eq!(get(Category::Deleted), Some(1));
-        assert_eq!(get(Category::Security), None);
-        assert_eq!(get(Category::People), Some(0));
-        assert_eq!(counts.len(), 12);
+        assert_eq!(get(Category::All), 6);
+        assert_eq!(get(Category::Favorites), 1);
+        assert_eq!(get(Category::Codes), 1);
+        assert_eq!(get(Category::Passkeys), 1);
+        assert_eq!(get(Category::SignIn), 0);
+        assert_eq!(get(Category::Addresses), 1);
+        assert_eq!(get(Category::Cards), 1);
+        assert_eq!(get(Category::Notes), 1);
+        assert_eq!(get(Category::Files), 1);
+        assert_eq!(get(Category::Deleted), 1);
+        // GitHub has a weak password; the passkey-only login has an empty one.
+        assert_eq!(get(Category::Security), 2);
+        assert_eq!(get(Category::Logins), 2);
+        assert_eq!(get(Category::People), 0);
+        assert_eq!(counts.len(), 13);
+    }
+
+    #[test]
+    fn card_rows_show_last4_brand_and_expiry_but_never_the_number() {
+        let s = sample_database();
+        let list = list_entries(&s.db, &cat(Category::All, ""), SearchScope::App);
+        let row = |id: Uuid| list.iter().find(|r| r.id == simple(id)).unwrap();
+        let card = row(s.d).card.as_ref().unwrap();
+        assert_eq!(card.number_last4, "1111");
+        assert_eq!(card.brand.as_deref(), Some("Visa"));
+        assert_eq!(card.expiry, "12/30");
+        assert_eq!(
+            card.expires,
+            Some(CardExpiryDto {
+                month: 12,
+                year: 2030
+            })
+        );
+        assert!(card.has_cvv && card.has_number);
+        assert!(row(s.a).card.is_none());
+        let json = serde_json::to_string(&list).unwrap();
+        for secret in ["4111", "7391", "hunter2", "JBSWY3", "secret note"] {
+            assert!(!json.contains(secret), "{secret}");
+        }
+        assert_eq!(entry_detail(&s.db, s.d).unwrap().card.as_ref(), Some(card));
+    }
+
+    #[test]
+    fn a_card_without_a_number_or_with_a_free_text_expiry_says_so() {
+        let mut e = typed(entry("Gift"), "Card");
+        e.set_field("MyPass.ExpiryDate", "never", false);
+        let card = card_of(&e).unwrap();
+        assert_eq!((card.brand, card.expires), (None, None));
+        assert_eq!(card.expiry, "never");
+        assert!(!card.has_number && !card.has_cvv);
+    }
+
+    #[test]
+    fn summaries_carry_the_dates_the_list_sections_need() {
+        let mut s = sample_database();
+        let e = s.db.find_entry_mut(s.a).unwrap();
+        e.created = Timestamp(10);
+        e.accessed = Timestamp(30);
+        e.modified = Timestamp(20);
+        let list = list_entries(&s.db, &cat(Category::Favorites, ""), SearchScope::App);
+        let row = &list[0];
+        assert_eq!(
+            (row.created, row.modified, row.accessed),
+            (10_000.0, 20_000.0, 30_000.0)
+        );
+    }
+
+    #[test]
+    fn detail_names_the_other_live_logins_with_the_same_password() {
+        let mut db = fast_database("reuse");
+        let root = db.root_id();
+        let shared = "Str0ng!Passw0rd#2";
+        let mut ids = Vec::new();
+        for title in ["GitHub", "zoom", "Dropbox", "Binned"] {
+            let e = login(title, "u", shared, "https://x.test");
+            ids.push(e.uuid);
+            db.add_entry(root, e, NOW).unwrap();
+        }
+        let single = login("Single", "u", "Another!Passw0rd#3", "https://y.test");
+        let single_id = single.uuid;
+        db.add_entry(root, single, NOW).unwrap();
+        db.delete_entry(ids[3], NOW).unwrap();
+        let detail = entry_detail(&db, ids[0]).unwrap();
+        assert_eq!(detail.flags, [SecurityFlag::Reused]);
+        assert_eq!(detail.reused_with, ["Dropbox", "zoom"]);
+        let fine = entry_detail(&db, single_id).unwrap();
+        assert!(fine.flags.is_empty() && fine.reused_with.is_empty());
+        // A deleted login warns about nothing.
+        let binned = entry_detail(&db, ids[3]).unwrap();
+        assert!(binned.flags.is_empty() && binned.reused_with.is_empty());
+        assert!(!serde_json::to_string(&detail).unwrap().contains(shared));
+    }
+
+    #[test]
+    fn text_block_follows_the_country_and_skips_empty_parts() {
+        let block = |fields: &[(&str, &str)]| {
+            let mut e = typed(entry("A"), "Address");
+            for (k, v) in fields {
+                e.set_field(&format!("MyPass.Address.{k}"), v, true);
+            }
+            text_block(&e).0.clone()
+        };
+        assert_eq!(
+            block(&[
+                ("fullName", "Ann Doe"),
+                ("addressLine1", "1 Main St"),
+                ("city", "Springfield"),
+                ("region", "IL"),
+                ("postalCode", "62701"),
+                ("countryCode", "us"),
+                ("countryName", "United States"),
+            ]),
+            [
+                "Ann Doe",
+                "1 Main St",
+                "Springfield, IL 62701",
+                "United States"
+            ]
+        );
+        assert_eq!(
+            block(&[
+                ("givenName", "Ann"),
+                ("familyName", "Doe"),
+                ("city", "Kyiv"),
+                ("postalCode", "01001"),
+                ("countryCode", "UA"),
+            ]),
+            ["Ann Doe", "01001 Kyiv", "UA"]
+        );
+        assert_eq!(
+            block(&[("city", "Austin"), ("countryCode", "US")]),
+            ["Austin", "US"]
+        );
+        assert!(block(&[]).is_empty());
+        let mut p = typed(entry("Me"), "Person");
+        p.set_field("MyPass.Person.givenName", "Ann", true);
+        p.set_field("MyPass.Person.birthDate", "1990-01-02", true);
+        assert_eq!(text_block(&p).0, ["Ann", "1990-01-02"]);
+        assert!(text_block(&login("x", "u", "p", "")).0.is_empty());
+        assert!(!format!("{:?}", text_block(&p)).contains("Ann"));
     }
 
     /// The sample vault plus a person linking, in order: a missing id, the live Home Address, a
@@ -1017,7 +1242,7 @@ mod tests {
             .iter()
             .find(|c| c.category == Category::People)
             .unwrap();
-        assert_eq!(people.count, Some(1));
+        assert_eq!(people.count, 1);
         assert_eq!(search_ids(&s, "example.test"), [simple(id)]);
         assert_eq!(search_ids(&s, "1990-01-02"), [simple(id)]);
         // The link value is never searched.
@@ -1057,7 +1282,7 @@ mod tests {
                 .unwrap()
                 .count
         };
-        assert_eq!(count(Category::Deleted), Some(0));
+        assert_eq!(count(Category::Deleted), 0);
         assert!(sb.groups.iter().all(|g| !g.is_recycle_bin));
     }
 
@@ -1287,7 +1512,7 @@ mod tests {
             .find(|c| c.category == Category::Passkeys)
             .unwrap()
             .count;
-        assert_eq!(count, Some(2));
+        assert_eq!(count, 2);
         // Search narrows the category.
         let only = list_entries(&db, &cat(Category::Passkeys, "only"), SearchScope::App);
         assert_eq!(ids(&only), [simple(expected[0])]);
@@ -1349,8 +1574,10 @@ mod tests {
             .find(|c| c.category == category)
             .unwrap()
             .count;
-        assert_eq!(count, Some(2));
-        assert_eq!(categories[passkeys_index + 1].category, Category::SignIn);
+        assert_eq!(count, 2);
+        assert_eq!(categories[passkeys_index + 1].category, Category::Security);
+        let order: Vec<Category> = categories.iter().map(|c| c.category).collect();
+        assert_eq!(order, CATEGORY_ORDER);
     }
 
     #[test]

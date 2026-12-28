@@ -177,6 +177,13 @@ pub fn entry_set_favorite(
     state.0.entry_set_favorite(&id, favorite)
 }
 
+/// Adds a copy of the entry next to it, without its passkey and history; returns the new id.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_clone(state: State<'_, AppState>, id: String) -> Result<String, ApiError> {
+    state.0.entry_clone(&id)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn entry_move(

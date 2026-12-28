@@ -35,6 +35,7 @@
     "allow-draft-clear",
     "allow-draft-save",
     "allow-draft-versions",
+    "allow-entry-clone",
     "allow-entry-copy",
     "allow-entry-delete",
     "allow-entry-duplicates",

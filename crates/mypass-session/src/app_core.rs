@@ -708,6 +708,13 @@ impl AppCore {
         Ok(id.simple().to_string())
     }
 
+    /// Adds a copy of an entry next to it (without its passkey and history); returns the new id.
+    pub fn entry_clone(&self, id: &str) -> Result<String, ApiError> {
+        self.writable()?;
+        let copy = editing::clone_entry(&self.session, parse_id(id)?)?;
+        Ok(copy.simple().to_string())
+    }
+
     pub fn entry_delete(&self, id: &str) -> Result<(), ApiError> {
         self.writable()?;
         let id = parse_id(id)?;
@@ -1648,6 +1655,7 @@ mod tests {
         call!("entry_purge", c, a => c.entry_purge(&a.entry));
         call!("entry_empty_bin", c, a => c.entry_empty_bin());
         call!("entry_set_favorite", c, a => c.entry_set_favorite(&a.entry, true));
+        call!("entry_clone", c, a => c.entry_clone(&a.entry));
         call!("entry_move", c, a => c.entry_move(&a.entry, &a.root));
         call!("entry_history", c, a => c.entry_history(&a.entry));
         call!("entry_history_restore", c, a => c.entry_history_restore(&a.entry, "rev"));

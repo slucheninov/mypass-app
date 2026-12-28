@@ -72,13 +72,14 @@ pub enum Category {
     Favorites,
     Codes,
     Passkeys,
-    SignIn,
-    Addresses,
-    People,
+    Security,
+    Logins,
     Cards,
+    People,
+    Addresses,
     Notes,
     Files,
-    Security,
+    SignIn,
     Deleted,
 }
 
@@ -172,13 +173,20 @@ pub struct EntrySummary {
     pub has_passkey: bool,
     pub attachment_count: u32,
     /// Unix milliseconds.
+    pub created: f64,
+    /// Unix milliseconds.
     pub modified: f64,
+    /// Unix milliseconds; when a field was last copied or filled.
+    pub accessed: f64,
     pub group_id: String,
     pub in_recycle_bin: bool,
     pub flags: Vec<SecurityFlag>,
     /// The social sign-in method remembered on the entry (a list badge), absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_provider: Option<SignInProvider>,
+    /// What a card row shows, present for Card entries only. Never the full number or the CVV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardDto>,
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
@@ -217,12 +225,12 @@ pub struct EntryMergeRequest {
     pub donor_revision: String,
 }
 
-/// `count` is `None` for `Security`: the sidebar shows an em dash instead of a number.
+/// `count` of `Security` is the number of logins with at least one warning.
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryCount {
     pub category: Category,
-    pub count: Option<u32>,
+    pub count: u32,
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
@@ -408,8 +416,45 @@ pub struct LinkedAddressDto {
 pub struct CardDto {
     pub holder: String,
     pub number_last4: String,
+    /// The payment network by number prefix, absent when the prefix is unknown.
+    pub brand: Option<String>,
+    /// The expiry as stored (free text).
     pub expiry: String,
+    /// The expiry as a month, absent when the text is empty or no expiry date. The card is good
+    /// through the end of that month; the UI compares it with the local date.
+    pub expires: Option<CardExpiryDto>,
+    pub has_number: bool,
     pub has_cvv: bool,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CardExpiryDto {
+    /// 1 to 12.
+    pub month: u8,
+    /// Four digits.
+    pub year: u16,
+}
+
+/// An address or a person as the lines of one text block, the way it is written on an envelope.
+/// `FieldRef::Block` copies exactly these lines. The parts are stored protected, so the lines are
+/// a secret copy: they wipe on drop and `Debug` prints nothing.
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Default)]
+#[serde(transparent)]
+pub struct TextBlock(pub Vec<String>);
+
+impl Drop for TextBlock {
+    fn drop(&mut self) {
+        for line in &mut self.0 {
+            line.zeroize();
+        }
+    }
+}
+
+impl std::fmt::Debug for TextBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TextBlock").finish_non_exhaustive()
+    }
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
@@ -484,12 +529,18 @@ pub struct EntryDetailDto {
     /// The person's linked Address entries that still exist outside the recycle bin, in the
     /// person's order (missing and deleted ones are skipped). Empty for every other type.
     pub person_addresses: Vec<LinkedAddressDto>,
+    /// The formatted address or person; empty for every other type.
+    pub block: TextBlock,
     pub card: Option<CardDto>,
     pub has_notes: bool,
     pub custom_fields: Vec<CustomFieldDto>,
     pub attachments: Vec<AttachmentMeta>,
     pub history_count: u32,
     pub in_recycle_bin: bool,
+    /// The warnings of a live login; empty for a deleted entry.
+    pub flags: Vec<SecurityFlag>,
+    /// The titles of the other live logins with the same password, A to Z.
+    pub reused_with: Vec<String>,
     /// The social sign-in method remembered on the entry, absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInDto>,
@@ -747,14 +798,26 @@ pub enum FieldRef {
     Username,
     Password,
     Url,
-    UrlAt { index: u32 },
+    UrlAt {
+        index: u32,
+    },
     NotesBody,
     CardNumber,
+    CardHolder,
+    CardExpiry,
     CardCvv,
-    Address { name: String },
-    Person { name: String },
+    Address {
+        name: String,
+    },
+    Person {
+        name: String,
+    },
+    /// The whole address or person as formatted lines (`EntryDetailDto::block`).
+    Block,
     Totp,
-    Custom { key: String },
+    Custom {
+        key: String,
+    },
 }
 
 /// One earlier version of an entry. `index` 0 is the newest; `changed_fields` names what the next

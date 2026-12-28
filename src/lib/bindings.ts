@@ -68,6 +68,8 @@ export const commands = {
 	draftClear: (entryId: string) => typedError<null, ApiError>(__TAURI_INVOKE("draft_clear", { entryId })),
 	draftSave: (entryId: string, notes: string) => typedError<boolean, ApiError>(__TAURI_INVOKE("draft_save", { entryId, notes })),
 	draftVersions: (entryId: string) => typedError<DraftVersionDto[], ApiError>(__TAURI_INVOKE("draft_versions", { entryId })),
+	/**  Adds a copy of the entry next to it, without its passkey and history; returns the new id. */
+	entryClone: (id: string) => typedError<string, ApiError>(__TAURI_INVOKE("entry_clone", { id })),
 	entryCopy: (id: string, field: FieldRef) => typedError<null, ApiError>(__TAURI_INVOKE("entry_copy", { id, field })),
 	entryDelete: (id: string) => typedError<null, ApiError>(__TAURI_INVOKE("entry_delete", { id })),
 	entryDuplicates: () => typedError<DuplicateListDto, ApiError>(__TAURI_INVOKE("entry_duplicates")),
@@ -418,10 +420,39 @@ export type BrowserStatus_Serialize = {
 };
 
 /**  Never carries the full number or the CVV. */
-export type CardDto = {
+export type CardDto = CardDto_Serialize | CardDto_Deserialize;
+
+/**  Never carries the full number or the CVV. */
+export type CardDto_Deserialize = {
 	holder: string,
 	numberLast4: string,
+	/**  The payment network by number prefix, absent when the prefix is unknown. */
+	brand?: string | null,
+	/**  The expiry as stored (free text). */
 	expiry: string,
+	/**
+	 *  The expiry as a month, absent when the text is empty or no expiry date. The card is good
+	 *  through the end of that month; the UI compares it with the local date.
+	 */
+	expires?: CardExpiryDto | null,
+	hasNumber: boolean,
+	hasCvv: boolean,
+};
+
+/**  Never carries the full number or the CVV. */
+export type CardDto_Serialize = {
+	holder: string,
+	numberLast4: string,
+	/**  The payment network by number prefix, absent when the prefix is unknown. */
+	brand: string | null,
+	/**  The expiry as stored (free text). */
+	expiry: string,
+	/**
+	 *  The expiry as a month, absent when the text is empty or no expiry date. The card is good
+	 *  through the end of that month; the UI compares it with the local date.
+	 */
+	expires: CardExpiryDto | null,
+	hasNumber: boolean,
 	hasCvv: boolean,
 };
 
@@ -433,21 +464,19 @@ export type CardEdit = {
 	cvv: string,
 };
 
-export type Category = "all" | "favorites" | "codes" | "passkeys" | "signIn" | "addresses" | "people" | "cards" | "notes" | "files" | "security" | "deleted";
-
-/**  `count` is `None` for `Security`: the sidebar shows an em dash instead of a number. */
-export type CategoryCount = CategoryCount_Serialize | CategoryCount_Deserialize;
-
-/**  `count` is `None` for `Security`: the sidebar shows an em dash instead of a number. */
-export type CategoryCount_Deserialize = {
-	category: Category,
-	count?: number | null,
+export type CardExpiryDto = {
+	/**  1 to 12. */
+	month: number,
+	/**  Four digits. */
+	year: number,
 };
 
-/**  `count` is `None` for `Security`: the sidebar shows an em dash instead of a number. */
-export type CategoryCount_Serialize = {
+export type Category = "all" | "favorites" | "codes" | "passkeys" | "security" | "logins" | "cards" | "people" | "addresses" | "notes" | "files" | "signIn" | "deleted";
+
+/**  `count` of `Security` is the number of logins with at least one warning. */
+export type CategoryCount = {
 	category: Category,
-	count: number | null,
+	count: number,
 };
 
 /**  A copied secret was cleared from the clipboard. */
@@ -684,12 +713,18 @@ export type EntryDetailDto_Deserialize = {
 	 *  person's order (missing and deleted ones are skipped). Empty for every other type.
 	 */
 	personAddresses: LinkedAddressDto[],
-	card?: CardDto | null,
+	/**  The formatted address or person; empty for every other type. */
+	block: TextBlock,
+	card?: CardDto_Deserialize | null,
 	hasNotes: boolean,
 	customFields: CustomFieldDto_Deserialize[],
 	attachments: AttachmentMeta[],
 	historyCount: number,
 	inRecycleBin: boolean,
+	/**  The warnings of a live login; empty for a deleted entry. */
+	flags: SecurityFlag[],
+	/**  The titles of the other live logins with the same password, A to Z. */
+	reusedWith: string[],
 	/**  The social sign-in method remembered on the entry, absent when it has none. */
 	signIn?: SignInDto_Deserialize | null,
 };
@@ -720,12 +755,18 @@ export type EntryDetailDto_Serialize = {
 	 *  person's order (missing and deleted ones are skipped). Empty for every other type.
 	 */
 	personAddresses: LinkedAddressDto[],
-	card: CardDto | null,
+	/**  The formatted address or person; empty for every other type. */
+	block: TextBlock,
+	card: CardDto_Serialize | null,
 	hasNotes: boolean,
 	customFields: CustomFieldDto_Serialize[],
 	attachments: AttachmentMeta[],
 	historyCount: number,
 	inRecycleBin: boolean,
+	/**  The warnings of a live login; empty for a deleted entry. */
+	flags: SecurityFlag[],
+	/**  The titles of the other live logins with the same password, A to Z. */
+	reusedWith: string[],
 	/**  The social sign-in method remembered on the entry, absent when it has none. */
 	signIn?: SignInDto_Serialize,
 };
@@ -893,12 +934,18 @@ export type EntrySummary_Deserialize = {
 	hasPasskey: boolean,
 	attachmentCount: number,
 	/**  Unix milliseconds. */
+	created: number | null,
+	/**  Unix milliseconds. */
 	modified: number | null,
+	/**  Unix milliseconds; when a field was last copied or filled. */
+	accessed: number | null,
 	groupId: string,
 	inRecycleBin: boolean,
 	flags: SecurityFlag[],
 	/**  The social sign-in method remembered on the entry (a list badge), absent when it has none. */
 	signInProvider?: SignInProvider | null,
+	/**  What a card row shows, present for Card entries only. Never the full number or the CVV. */
+	card?: CardDto_Deserialize | null,
 };
 
 export type EntrySummary_Serialize = {
@@ -911,12 +958,18 @@ export type EntrySummary_Serialize = {
 	hasPasskey: boolean,
 	attachmentCount: number,
 	/**  Unix milliseconds. */
+	created: number | null,
+	/**  Unix milliseconds. */
 	modified: number | null,
+	/**  Unix milliseconds; when a field was last copied or filled. */
+	accessed: number | null,
 	groupId: string,
 	inRecycleBin: boolean,
 	flags: SecurityFlag[],
 	/**  The social sign-in method remembered on the entry (a list badge), absent when it has none. */
 	signInProvider?: SignInProvider,
+	/**  What a card row shows, present for Card entries only. Never the full number or the CVV. */
+	card?: CardDto_Serialize,
 };
 
 export type EntryTypeDto = "login" | "address" | "person" | "card" | "notes" | "files";
@@ -933,7 +986,9 @@ export type ErrorCode = "locked" | "noVault" | "wrongPassword" | "alreadyExists"
 "csvEmpty" | "cancelled" | "authenticationFailed" | "lockout" | "invalidated" | "notEnrolledOnDevice" | "deviceUnlockUnavailable" | "migrationLocked" | "migrationTargetUnreadable" | "migrationTargetNotAVault" | "migrationTargetPasswordMismatch" | "migrationTargetWriteFailed" | "migrationSourceInvalid" | "migrationSameFile" | "migrationValidationFailed" | "retainedCopyRefused" | "internal";
 
 /**  A single field to reveal or copy. `Totp` resolves to the current code. */
-export type FieldRef = { kind: "username" } | { kind: "password" } | { kind: "url" } | { kind: "urlAt"; index: number } | { kind: "notesBody" } | { kind: "cardNumber" } | { kind: "cardCvv" } | { kind: "address"; name: string } | { kind: "person"; name: string } | { kind: "totp" } | { kind: "custom"; key: string };
+export type FieldRef = { kind: "username" } | { kind: "password" } | { kind: "url" } | { kind: "urlAt"; index: number } | { kind: "notesBody" } | { kind: "cardNumber" } | { kind: "cardHolder" } | { kind: "cardExpiry" } | { kind: "cardCvv" } | { kind: "address"; name: string } | { kind: "person"; name: string } | 
+/**  The whole address or person as formatted lines (`EntryDetailDto::block`). */
+{ kind: "block" } | { kind: "totp" } | { kind: "custom"; key: string };
 
 /**  Probe consumes a grant and returns a fresh grant for the user's strategy decision. */
 export type FolderProbe = FolderProbe_Serialize | FolderProbe_Deserialize;
@@ -1752,7 +1807,7 @@ export type Sidebar = Sidebar_Serialize | Sidebar_Deserialize;
  *  last.
  */
 export type Sidebar_Deserialize = {
-	categories: CategoryCount_Deserialize[],
+	categories: CategoryCount[],
 	rootGroupId: string,
 	groups: GroupNode_Deserialize[],
 	/**  The vault's `RecycleBinEnabled` flag: when false a delete is permanent. */
@@ -1764,7 +1819,7 @@ export type Sidebar_Deserialize = {
  *  last.
  */
 export type Sidebar_Serialize = {
-	categories: CategoryCount_Serialize[],
+	categories: CategoryCount[],
 	rootGroupId: string,
 	groups: GroupNode_Serialize[],
 	/**  The vault's `RecycleBinEnabled` flag: when false a delete is permanent. */
@@ -1897,6 +1952,13 @@ export type TargetProbe_Serialize = {
 	insideIcloud: boolean,
 	sameAsCurrent: boolean,
 };
+
+/**
+ *  An address or a person as the lines of one text block, the way it is written on an envelope.
+ *  `FieldRef::Block` copies exactly these lines. The parts are stored protected, so the lines are
+ *  a secret copy: they wipe on drop and `Debug` prints nothing.
+ */
+export type TextBlock = string[];
 
 export type Theme = "system" | "light" | "dark";
 

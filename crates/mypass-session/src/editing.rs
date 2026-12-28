@@ -20,10 +20,12 @@ use crate::dto::{
 };
 use crate::fields::{
     bin_id, is_valid_birth_date, require_not_history, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
-    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
-    PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
+    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, FAVORITE, GROUP_EMOJI,
+    NOTES_BODY, OTP, PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
-use crate::queries::{live_entries, passkey_fingerprint, passkey_meta, person_of, totp_now};
+use crate::queries::{
+    live_entries, passkey_fingerprint, passkey_meta, person_of, text_block, totp_now,
+};
 use crate::session::{SessionError, VaultSession};
 use crate::sign_in::{set_sign_in_provider, sign_in_of};
 use mypass_core::duplicates::{are_duplicate_logins, merge_login_content};
@@ -758,7 +760,10 @@ fn plain_value(entry: &Entry, field: &FieldRef) -> Result<Zeroizing<String>, Ses
             .ok_or(SessionError::NotFound),
         FieldRef::NotesBody => plain(notes_key(entry.entry_type())),
         FieldRef::CardNumber => plain(CARD_NUMBER),
+        FieldRef::CardHolder => plain(CARD_HOLDER),
+        FieldRef::CardExpiry => plain(CARD_EXPIRY),
         FieldRef::CardCvv => plain(CARD_CVV),
+        FieldRef::Block => Ok(Zeroizing::new(text_block(entry).0.join("\n"))),
         FieldRef::Address { name } => {
             if !ADDRESS_FIELDS.contains(&name.as_str()) {
                 return Err(SessionError::InvalidInput("unknown address field".into()));
@@ -834,6 +839,43 @@ pub fn move_entry(session: &VaultSession, id: Uuid, group: Uuid) -> Result<(), S
         }
         db.move_entry(id, group, now)?;
         Ok(((), true))
+    })
+}
+
+/// A title no entry of `group` has: `title (2)`, `title (3)` and so on.
+fn copy_title(group: &Group, title: &str) -> String {
+    let taken: HashSet<&str> = group.entries.iter().map(Entry::title).collect();
+    (2u32..)
+        .map(|n| format!("{title} ({n})"))
+        .find(|t| !taken.contains(t.as_str()))
+        .unwrap_or_else(|| title.to_owned())
+}
+
+/// Adds a copy of a live entry to the same group and returns its id. The copy starts its own
+/// history, dates and usage, and is no favorite. It carries no passkey: a credential id belongs to
+/// one entry, and a second holder would make the browser offer the same key twice.
+pub fn clone_entry(session: &VaultSession, id: Uuid) -> Result<Uuid, SessionError> {
+    session.mutate(|db, now| {
+        if db.is_in_recycle_bin(id) {
+            return Err(SessionError::InvalidInput(
+                "a deleted entry cannot be duplicated".into(),
+            ));
+        }
+        let mut copy = find_entry(db, id)?.clone();
+        let parent = db.parent_of_entry(id).ok_or(SessionError::NotFound)?;
+        require_not_history(db, parent)?;
+        let title = copy_title(require_group(db, parent)?, copy.title());
+        copy.uuid = Uuid::new_v4();
+        copy.previous_parent = None;
+        copy.history.clear();
+        (copy.created, copy.modified, copy.accessed) = (now, now, now);
+        copy.usage_count = 0;
+        copy.set_field("Title", &title, false);
+        copy.remove_field(FAVORITE);
+        PasskeyRecord::clear(&mut copy);
+        let copy_id = copy.uuid;
+        db.add_entry(parent, copy, now)?;
+        Ok(copy_id)
     })
 }
 
@@ -1501,6 +1543,73 @@ mod tests {
         let _: fn(&Path) -> Read = read_attachment_file;
         let _: fn(&Database, Uuid, &str) -> Bytes = attachment_bytes;
         let _: fn(&Database, Uuid) -> Text = crate::generator_service::history_reveal;
+    }
+
+    #[test]
+    fn a_copy_is_a_fresh_entry_without_passkey_history_or_favorite() {
+        let f = fx();
+        let id = f.create(|m| {
+            m.title = "Bank".into();
+            m.password = "pw1".into();
+            m.favorite = true;
+        });
+        f.edit(id, |m| m.password = "pw2".into());
+        f.session
+            .mutate(|db, _| {
+                add_test_passkey(db.find_entry_mut(id).unwrap(), true);
+                Ok(())
+            })
+            .unwrap();
+        let copy_id = clone_entry(&f.session, id).unwrap();
+        let (source, copy) = (f.entry(id), f.entry(copy_id));
+        assert_ne!(copy_id, id);
+        assert_eq!(copy.title(), "Bank (2)");
+        assert_eq!(copy.field("Password"), Some("pw2"));
+        assert_eq!(protected(&copy, "Password"), Some(true));
+        assert!(copy.history.is_empty() && !source.history.is_empty());
+        assert!(!copy.has_passkey() && source.has_passkey());
+        assert!(!copy.is_favorite() && source.is_favorite());
+        assert_eq!(copy.usage_count, 0);
+        assert_eq!(f.db(|d| d.parent_of_entry(copy_id)), Some(f.root));
+        let third = clone_entry(&f.session, id).unwrap();
+        assert_eq!(f.entry(third).title(), "Bank (3)");
+    }
+
+    #[test]
+    fn a_deleted_or_unknown_entry_cannot_be_copied() {
+        let f = fx();
+        let id = f.create(|m| m.title = "Bank".into());
+        delete_entry(&f.session, id).unwrap();
+        assert!(matches!(
+            clone_entry(&f.session, id),
+            Err(SessionError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            clone_entry(&f.session, Uuid::new_v4()),
+            Err(SessionError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn card_text_and_the_formatted_block_can_be_copied() {
+        let mut card = titled("Card");
+        card.set_field(ENTRY_TYPE_FIELD, "Card", false);
+        card.set_field(CARD_HOLDER, "ANN DOE", true);
+        card.set_field(CARD_EXPIRY, "12/30", true);
+        let (db, id) = db_with(card);
+        let read = |field: &FieldRef| reveal(&db, id, field).unwrap().to_string();
+        assert_eq!(read(&FieldRef::CardHolder), "ANN DOE");
+        assert_eq!(read(&FieldRef::CardExpiry), "12/30");
+        let mut address = titled("Home");
+        address.set_field(ENTRY_TYPE_FIELD, "Address", false);
+        address.set_field("MyPass.Address.city", "Kyiv", true);
+        address.set_field("MyPass.Address.postalCode", "01001", true);
+        address.set_field("MyPass.Address.countryName", "Ukraine", true);
+        let (db, id) = db_with(address);
+        assert_eq!(
+            reveal(&db, id, &FieldRef::Block).unwrap().as_str(),
+            "01001 Kyiv\nUkraine"
+        );
     }
 
     #[test]

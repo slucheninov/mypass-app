@@ -69,6 +69,7 @@ fn main() {
         "draft_clear",
         "draft_save",
         "draft_versions",
+        "entry_clone",
         "entry_copy",
         "entry_delete",
         "entry_duplicates",

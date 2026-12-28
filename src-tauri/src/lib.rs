@@ -76,6 +76,7 @@ pub fn commands() -> Commands<tauri::Wry> {
         draft::draft_clear,
         draft::draft_save,
         draft::draft_versions,
+        entry::entry_clone,
         entry::entry_copy,
         entry::entry_delete,
         entry::entry_duplicates,

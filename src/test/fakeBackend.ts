@@ -48,6 +48,8 @@ import type {
 } from "../lib/bindings";
 import {
   BIN_GROUP_ID,
+  blockOf,
+  cardDto,
   FIXTURE_MASTER_PASSWORD,
   FIXTURE_PASSKEY_CREDENTIAL_ID,
   PERSONAL_GROUP_ID,
@@ -376,6 +378,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         return model.notes;
       case "cardNumber":
         return model.card?.number ?? "";
+      case "cardHolder":
+        return model.card?.holder ?? "";
+      case "cardExpiry":
+        return model.card?.expiry ?? "";
+      case "block":
+        return blockOf(model).join("\n");
       case "cardCvv":
         return model.card?.cvv ?? "";
       case "address":
@@ -616,6 +624,24 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       return structuredClone(state.drafts[entryId] ?? []).reverse();
     },
     // The value goes to the (fake) clipboard inside Rust and never reaches the webview.
+    // Like `editing::clone_entry`: a copy without passkey, history and favorite, in the same group.
+    entryClone: ({ id }) => {
+      requireUnlocked();
+      const source = findEntry(id);
+      if (source.summary.inRecycleBin) throw apiError("invalidInput");
+      const copy = structuredClone(source);
+      const copyId = `e-copy-${++groupSeq}`;
+      const taken = new Set(state.entries.map((e) => e.summary.title));
+      let n = 2;
+      while (taken.has(`${source.summary.title} (${n})`)) n += 1;
+      const title = `${source.summary.title} (${n})`;
+      Object.assign(copy.summary, { id: copyId, title, favorite: false, hasPasskey: false });
+      Object.assign(copy.model, { id: copyId, title, favorite: false, passkey: null, passkeyRef: null });
+      Object.assign(copy, { history: [], passkey: null, usageCount: 0 });
+      state.entries.push(copy);
+      changed();
+      return copyId;
+    },
     entryCopy: ({ id, field }) => {
       requireUnlocked();
       secretOf(findEntry(id), field);
@@ -925,6 +951,8 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         found.summary.inRecycleBin = locate(model.groupId)?.node.isRecycleBin ?? false;
         found.summary.attachmentCount = attachments.length;
         found.summary.hasTotp = model.totp !== "";
+        if (model.card) found.summary.card = cardDto(model.card);
+        else delete found.summary.card;
         // Like `set_sign_in_provider`: another provider drops the recorded last use.
         if ((signInProvider ?? null) !== (storedSignIn ?? null)) found.signInLastUsed = null;
         if (signInProvider) found.summary.signInProvider = signInProvider;
