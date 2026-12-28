@@ -22,7 +22,9 @@ const WORKERS = 5;
 const NOW = Date.UTC(2026, 5, 15, 8, 24, 0);
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml" };
 
-const messages = JSON.parse(await readFile(join(extensionDir, "_locales/en/messages.json"), "utf8"));
+const messages = Object.fromEntries(await Promise.all(["en", "de"].map(async (lang) => [
+  lang, JSON.parse(await readFile(join(extensionDir, `_locales/${lang}/messages.json`), "utf8")),
+])));
 const manifest = JSON.parse(await readFile(join(extensionDir, "manifest.json"), "utf8"));
 const contentScripts = manifest.content_scripts.flatMap((entry) => entry.js);
 
@@ -41,7 +43,7 @@ async function prepareExtension(page, shot) {
   // Extension files, the invented shop, and nothing else: no request may leave the machine.
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
-    if (url.hostname === "shop.oakpine.example") return route.fulfill({ contentType: "text/html", body: SITES[shot.site] });
+    if (shot.site && url.hostname === "shop.oakpine.example") return route.fulfill({ contentType: "text/html", body: SITES[shot.site] });
     const file = normalize(join(extensionDir, decodeURIComponent(url.pathname)));
     if (url.hostname !== "extension.lab" || !file.startsWith(extensionDir)) return route.abort();
     try {
@@ -50,8 +52,12 @@ async function prepareExtension(page, shot) {
       return route.fulfill({ status: 404, body: "" });
     }
   });
-  const tab = { id: 1, url: "https://github.com/login", active: true, title: "Sign in" };
-  await page.addInitScript(installChromeStub, { messages, replies: shot.replies, tab, storage: shot.storage ?? {} });
+  const tab = { id: 1, url: shot.tabUrl ?? "https://github.com/login", active: true, title: "Sign in" };
+  const language = shot.language ?? "en";
+  await page.addInitScript(installChromeStub, {
+    messages: messages[language], language, replies: shot.replies, tab,
+    frames: shot.frames ?? [], storage: shot.storage ?? {},
+  });
   if (shot.page) await page.goto(`https://extension.lab/${shot.page}`);
   else {
     await page.goto("https://shop.oakpine.example/login");
@@ -70,7 +76,7 @@ const contentHeight = (page) => page.evaluate(() => {
 async function capture(browser, engine, shot, theme) {
   const size = shot.size ?? MAIN;
   const file = `${engine === "webkit" ? "webkit/" : ""}${shot.name}--${theme}.png`;
-  const context = await browser.newContext({ viewport: size, deviceScaleFactor: 2, colorScheme: theme, locale: "en-GB", timezoneId: "Europe/Stockholm" });
+  const context = await browser.newContext({ viewport: size, deviceScaleFactor: 2, colorScheme: theme, locale: shot.language === "de" ? "de-DE" : "en-GB", reducedMotion: shot.reducedMotion, timezoneId: "Europe/Stockholm" });
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   const problems = [];

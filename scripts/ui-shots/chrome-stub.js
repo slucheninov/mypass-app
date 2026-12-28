@@ -4,7 +4,12 @@
 export function installChromeStub(lab) {
   const listeners = () => {
     const set = new Set();
-    return { addListener: (fn) => set.add(fn), removeListener: (fn) => set.delete(fn), hasListener: (fn) => set.has(fn) };
+    return {
+      addListener: (fn) => set.add(fn),
+      removeListener: (fn) => set.delete(fn),
+      hasListener: (fn) => set.has(fn),
+      emit: (value) => { for (const fn of [...set]) fn(value); },
+    };
   };
   const settle = (value, callback) => {
     if (typeof callback === "function") setTimeout(() => callback(value), 0);
@@ -23,7 +28,7 @@ export function installChromeStub(lab) {
   });
   // The placeholder expansion Chrome performs (see shared/i18n.js).
   const getMessage = (key, substitutions) => {
-    if (key === "@@ui_locale") return "en";
+    if (key === "@@ui_locale") return lab.language;
     const entry = lab.messages[key];
     if (!entry) return "";
     const list = substitutions == null ? [] : [substitutions].flat();
@@ -35,7 +40,7 @@ export function installChromeStub(lab) {
     });
   };
   window.chrome = {
-    i18n: { getMessage, getUILanguage: () => "en" },
+    i18n: { getMessage, getUILanguage: () => lab.language },
     storage: { local: area(lab.storage?.local ?? {}), session: area(lab.storage?.session ?? {}), onChanged: listeners() },
     runtime: {
       id: "mypass-lab",
@@ -45,10 +50,23 @@ export function installChromeStub(lab) {
       // A native prompt stays open until the user acts, so a device unlock never answers here.
       sendMessage: (message, callback) => message?.type === "unlockWithDevice" ? new Promise(() => {}) : settle(structuredClone(lab.replies?.[message?.type]), callback),
       onMessage: listeners(),
+      connect: () => {
+        const onMessage = listeners();
+        const onDisconnect = listeners();
+        return {
+          onMessage, onDisconnect,
+          disconnect: () => onDisconnect.emit(),
+          postMessage: (message) => queueMicrotask(() => onMessage.emit(structuredClone(lab.replies?.[message.type]))),
+        };
+      },
+    },
+    webNavigation: {
+      getAllFrames: async () => lab.frames,
+      onCommitted: listeners(),
     },
     tabs: {
       query: (_query, callback) => settle([lab.tab ?? { id: 1, url: "https://github.com/login", active: true, title: "Sign in" }], callback),
-      sendMessage: (_id, _message, callback) => settle(undefined, callback),
+      sendMessage: (_id, message, callback) => settle(structuredClone(lab.replies?.[message.type]), callback),
       create: (_options, callback) => settle({ id: 2 }, callback),
     },
     windows: { create: (_options, callback) => settle({ id: 1 }, callback) },

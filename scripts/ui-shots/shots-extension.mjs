@@ -1,6 +1,6 @@
 // The extension's screenshots: its real pages and content scripts on stubbed chrome APIs. `page` is
 // a file of extension/, `site` a page of the invented shop below with the content scripts loaded.
-const POPUP = { width: 400, height: 600 };
+const POPUP = { width: 360, height: 600 };
 const SITE = { width: 1000, height: 680 };
 const row = (id, title, username, url, extra = {}) => ({ id, title, username, url, entryType: "Login", hasTotp: false, hasPasskey: false, ...extra });
 const LOGINS = [
@@ -33,6 +33,15 @@ const READY = {
     { id: "g2", password: "tq8!LmZ2#dKf0", url: "https://shop.oakpine.example", title: "", createdAt: Date.now() - 90_000_000 },
   ] },
 };
+const LONG_TITLE = "Stadtbibliothek Stockholm, internationale Fernleihe und Lesesaalreservierungen";
+const LONG_USER = "nora.lindqvist+international-office-reservations-and-travel@studio-maple.example";
+const LONG_SHOP = "store.long-checkout-name-for-international-orders.orders.oakpine.example:8443";
+const LONG_PROCESSOR = "secure.payments-provider-for-international-credit-card-payments.processor.example:9443";
+const LONG_LOGIN = row("long", LONG_TITLE, LONG_USER, `https://${LONG_SHOP}/login`, { hasTotp: true });
+const MANY_LOGINS = [LONG_LOGIN, ...Array.from({ length: 49 }, (_, i) =>
+  row(`many-${i}`, `Oak & Pine account ${i + 2}`, `studio+${i + 2}@maple.example`, "https://github.com/login"))];
+const CARD_ENTRIES = CARDS.cards.map((card) =>
+  row(card.id, `${card.brand} •••• ${card.last4}`, card.holder, "", { entryType: "Card" }));
 const LOCKED = { ...READY, getCredentials: { type: "locked" }, listEntries: { type: "locked" }, searchEntries: { type: "locked" }, getIdentityList: { type: "locked" }, getIdentitySuggestions: { type: "locked" }, getCardSuggestions: { type: "locked" } };
 const UNPAIRED = { ...READY, getCredentials: { type: "pairingRequired" }, listEntries: { type: "pairingRequired" }, searchEntries: { type: "pairingRequired" } };
 const prompt = (kind, extra) => ({ ...READY, getPrompt: { type: "prompt", prompt: { id: "x1", kind, origin: "https://shop.oakpine.example", state: "ready", expiresAt: Date.now() + 100_000, username: "nora@lindqvist.example", accounts: [], ...extra } } });
@@ -50,11 +59,57 @@ export const SITES = {
 };
 
 const click = (selector) => (page) => page.locator(selector).first().click();
+const category = (index) => async (page) => {
+  await click("#category-btn")(page);
+  await page.locator("#category-menu .category-option").nth(index).click();
+};
+const enterPassword = async (page) => {
+  await page.locator("#unlock-password").fill("a fictitious password");
+  await page.locator("#unlock-password").press("Enter");
+  await page.locator("#unlock-error").waitFor();
+};
+const focusRow = async (page) => {
+  if (await page.locator(":focus").getAttribute("id") !== "vault-search") throw new Error("Vault search did not get focus");
+  for (let n = 0; n < 4; n++) await page.keyboard.press("Tab");
+  if (!(await page.locator(".row-primary:focus-visible").count())) throw new Error("Could not reach Fill from the keyboard");
+  await page.keyboard.press("Tab");
+  const copy = page.locator(".row-copy:focus-visible");
+  if (!(await copy.count()) || await copy.evaluate((node) => getComputedStyle(node).opacity) !== "1") {
+    throw new Error("Copy action did not become visible on keyboard focus");
+  }
+};
+const hosted = (topHost, recipients, cards = CARDS.cards) => ({
+  tabUrl: `https://${topHost}/checkout`,
+  frames: [{ frameId: 0, url: `https://${topHost}/checkout` }, ...recipients.map((recipient, i) => ({
+    frameId: i + 1, url: `https://${recipient}/pay`,
+  }))],
+  replies: { ...READY, prepareHostedCard: {
+    type: "hostedCardChoices", topHost, cards, token: "lab-approval",
+    groups: recipients.map((recipient, i) => ({ id: `group-${i}`, recipient, kinds: ["number", "expiry", "cvc"], frames: recipients.length > 1 ? 1 : 3 })),
+  } },
+});
+const hostedApproval = async (page) => {
+  await click("#hosted-card-open")(page);
+  const choice = page.locator(".hosted-card-choice").first();
+  await choice.waitFor();
+  const panel = page.locator("#hosted-card-panel");
+  const noOverflow = await panel.evaluate((node) => node.scrollWidth <= node.clientWidth);
+  if (!noOverflow) throw new Error("Checkout approval has horizontal overflow");
+  const hosts = page.locator("#hosted-card-hosts");
+  if (await choice.getAttribute("aria-describedby") !== "hosted-card-hosts" || !(await hosts.count())) {
+    throw new Error("The focused choice does not describe the page and recipient");
+  }
+  for (const [selector, port] of [[".hosted-card-top", ":8443"], [".hosted-card-destination", ":9443"]]) {
+    const text = await hosts.locator(selector).textContent();
+    if (!text.endsWith(port)) throw new Error("Checkout approval did not display the full host");
+  }
+};
 /** Clicks the MyPass key inside a field: it sits at the field's right edge in a closed shadow root. */
 const fieldKey = (selector) => async (page) => {
   const input = page.locator(selector);
   const box = await input.boundingBox();
   await page.mouse.click(box.x + box.width - 20, box.y + box.height / 2);
+  await page.locator('[data-mypass-inline-panel]').waitFor();
 };
 /** Mounts one of the page sheets with its real controller, as its content script would. */
 const sheet = (global, model) => (page) => page.evaluate(([name, value]) => {
@@ -65,26 +120,58 @@ const sheet = (global, model) => (page) => page.evaluate(([name, value]) => {
 const SHOP = "https://shop.oakpine.example";
 const passkey = (extra) => ({ kind: "get", requestId: 7, sheetId: "s1", originUrl: SHOP, rpId: "oakpine.example", matches: [{ id: "1", title: "Oak & Pine Store", username: "nora@lindqvist.example" }], ...extra });
 
-export const extensionShots = [
+// Every state is captured in English and German. The long models and 180 px popup viewport
+// additionally exercise the wrapping room available when 360 px of chrome is viewed at 200%.
+const englishShots = [
   { name: "ext-popup-site", page: "popup.html", replies: READY, size: POPUP },
   { name: "ext-popup-category-menu", page: "popup.html", replies: READY, size: POPUP, run: click("#category-btn") },
-  { name: "ext-popup-list-all", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await click("#category-btn")(page); await page.locator("#category-menu >> text=/^All/").first().click(); } },
-  { name: "ext-popup-people", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await click("#category-btn")(page); await page.locator("#category-menu >> text=/address/i").first().click(); } },
+  { name: "ext-popup-list-all", page: "popup.html", replies: READY, size: POPUP, run: category(2) },
+  { name: "ext-popup-people", page: "popup.html", replies: READY, size: POPUP, run: category(7) },
+  { name: "ext-popup-card-list", page: "popup.html", replies: { ...READY, listEntries: list(CARD_ENTRIES) }, size: POPUP, run: category(6) },
+  { name: "ext-popup-single", page: "popup.html", replies: { ...READY, getCredentials: list(LOGINS.slice(0, 1)) }, size: POPUP },
+  { name: "ext-popup-many", page: "popup.html", replies: { ...READY, getCredentials: list(MANY_LOGINS) }, size: POPUP, tabUrl: LONG_LOGIN.url },
+  { name: "ext-popup-many-end", page: "popup.html", replies: { ...READY, getCredentials: list(MANY_LOGINS) }, size: POPUP, tabUrl: LONG_LOGIN.url, run: async (page) => {
+    const list = page.locator("#list");
+    if (await list.locator(".entry-row").count() !== 50) throw new Error("The popup dropped results");
+    await list.locator(".row-primary").last().focus();
+    if (await list.evaluate((node) => node.scrollTop === 0)) throw new Error("The final row is outside the scrollable list");
+  } },
+  { name: "ext-popup-keyboard", page: "popup.html", replies: READY, size: POPUP, run: focusRow },
+  { name: "ext-popup-narrow-totp", page: "popup.html", replies: { ...READY, getCredentials: list([LONG_LOGIN]) }, tabUrl: LONG_LOGIN.url, size: { width: 180, height: 380 }, run: click(".totp-circle") },
+  { name: "ext-popup-search-empty", page: "popup.html", replies: { ...READY, searchEntries: list([]) }, size: POPUP, run: async (page) => { await page.locator("#vault-search").fill("missing"); } },
   { name: "ext-popup-search", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator("#vault-search").fill("no"); } },
   { name: "ext-popup-row-hover", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator(".credential-row").first().hover(); } },
   { name: "ext-popup-totp", page: "popup.html", replies: READY, size: POPUP, run: click(".totp-circle") },
   { name: "ext-popup-add-menu", page: "popup.html", replies: READY, size: POPUP, run: click("#add-entry-btn") },
   { name: "ext-popup-more-menu", page: "popup.html", replies: READY, size: POPUP, run: click("#more-menu-btn") },
   { name: "ext-popup-empty", page: "popup.html", replies: { ...READY, getCredentials: list([]) }, size: POPUP },
-  { name: "ext-popup-social", page: "popup.html", replies: { ...READY, getSocialSignIn: { type: "socialSignIn", enabled: true, provider: null, host: null, unconfirmed: { provider: "google", host: "github.com", at: Date.now() } } }, size: POPUP },
+  { name: "ext-popup-social", page: "popup.html", replies: { ...READY, getSocialSignIn: { type: "socialSignIn", enabled: true, provider: null, host: null, unconfirmed: { provider: "google", host: "github.com", at: Date.now() } } }, size: POPUP, run: async (page) => {
+    await page.locator("#site-social-sign-in-actions").waitFor();
+  } },
   { name: "ext-popup-locked", page: "popup.html", replies: LOCKED, size: POPUP },
   { name: "ext-popup-locked-touch-id", page: "popup.html", replies: { ...LOCKED, getUnlockOptions: { ...READY.getUnlockOptions, deviceUnlock: true, touchId: true } }, size: POPUP },
+  { name: "ext-popup-wrong-password", page: "popup.html", replies: { ...LOCKED, unlockWithPassword: { type: "wrongPassword" } }, size: POPUP, run: enterPassword },
+  { name: "ext-popup-backoff", page: "popup.html", replies: { ...LOCKED, unlockWithPassword: { type: "unlockThrottled", retryAfterSecs: 25 } }, size: POPUP, run: enterPassword },
+  { name: "ext-popup-hosted-approval", page: "popup.html", size: POPUP, ...hosted("shop.oakpine.example:8443", ["pay.processor.example:9443"]), run: hostedApproval },
+  { name: "ext-popup-hosted-approval-long", page: "popup.html", size: POPUP, ...hosted(LONG_SHOP, [LONG_PROCESSOR], [
+    { ...CARDS.cards[0], holder: LONG_USER }, ...CARDS.cards.slice(1),
+  ]), run: hostedApproval },
+  { name: "ext-popup-hosted-narrow", page: "popup.html", size: { width: 180, height: 480 },
+    ...hosted(LONG_SHOP, [LONG_PROCESSOR]), run: hostedApproval },
+  { name: "ext-popup-hosted-recipients", page: "popup.html", size: POPUP, ...hosted(LONG_SHOP, [LONG_PROCESSOR, "backup.processor.example"]), run: async (page) => {
+    await click("#hosted-card-open")(page);
+    await page.locator(".hosted-card-recipient").first().waitFor();
+  } },
+  { name: "ext-popup-save", page: "popup.html", size: POPUP, replies: prompt("saveLogin", { username: LONG_USER, origin: `https://${LONG_SHOP}` }) },
+  { name: "ext-popup-update", page: "popup.html", size: POPUP, replies: prompt("saveLogin", { updatePassword: true, username: LONG_USER, origin: `https://${LONG_SHOP}` }) },
+  { name: "ext-popup-generator-offer", page: "popup.html", size: POPUP, replies: { ...READY, queryNewPasswordField: { hasNewPasswordField: true } } },
   { name: "ext-popup-unpaired", page: "popup.html", replies: UNPAIRED, size: POPUP },
   { name: "ext-popup-app-not-running", page: "popup.html", replies: { ...READY, getCredentials: { type: "error", message: "app_not_running" }, listEntries: { type: "error", message: "app_not_running" }, getUnlockOptions: { type: "error", message: "app_not_running" } }, size: POPUP },
   { name: "ext-create-login", page: "create.html?type=Login", replies: READY, size: { width: 460, height: 640 } },
   { name: "ext-create-card", page: "create.html?type=Card", replies: READY, size: { width: 460, height: 640 } },
   { name: "ext-create-notes", page: "create.html?type=Notes", replies: READY, size: { width: 460, height: 640 } },
   { name: "ext-generator", page: "generator.html", replies: READY, size: { width: 460, height: 720 } },
+  { name: "ext-generator-history", page: "generator.html", replies: READY, size: { width: 460, height: 720 }, run: click(".history-link") },
   { name: "ext-prompt-save-login", page: "prompt.html?prompt=x1", replies: prompt("saveLogin", { label: "Oak & Pine Store", fields: [{ kind: "phone", label: "Mobile", value: "+46 8 555 010 22" }] }), size: { width: 420, height: 560 } },
   { name: "ext-prompt-save-totp", page: "prompt.html?prompt=x1", replies: prompt("saveTotp", { label: "GitHub", accounts: [{ id: "1", title: "GitHub", username: "nora.lindqvist" }, { id: "2", title: "GitHub (studio)", username: "nora@studio-maple.example" }] }), size: { width: 420, height: 560 } },
   { name: "ext-prompt-settings", page: "prompt.html?prompt=x1", replies: prompt("settings", {}), size: { width: 420, height: 560 } },
@@ -106,5 +193,20 @@ export const extensionShots = [
   { name: "ext-sheet-passkey-create", site: "login", replies: READY, size: SITE, run: sheet("mypassPasskeySheet", passkey({ kind: "create", matches: [] })) },
   { name: "ext-sheet-autofill-offer", site: "login", replies: READY, size: SITE, run: sheet("mypassAutofillOfferSheet", { sheetId: "s2", origin: SHOP, pageUrl: `${SHOP}/login`, hostname: "shop.oakpine.example", rows: [{ selectionId: "1", title: "Oak & Pine Store", username: "nora@lindqvist.example" }, { selectionId: "2", title: "oakpine.example", username: "nora.lindqvist@mail.example" }] }) },
   { name: "ext-sheet-card-save", site: "checkout", replies: READY, size: SITE, run: sheet("mypassCardSaveSheet", { cardId: "s3", brand: "Visa", last4: "4242", expiry: "09/28" }) },
+  { name: "ext-menu-login-many", site: "login", replies: { ...READY, getCredentials: list(MANY_LOGINS) }, size: SITE, run: fieldKey("#u") },
+  { name: "ext-sheet-login-save", site: "login", replies: READY, size: SITE, run: sheet("mypassLoginSaveSheet", { sheetId: "login-save", operation: "save", username: LONG_USER, host: LONG_SHOP }) },
+  { name: "ext-sheet-login-update", site: "login", replies: READY, size: SITE, run: sheet("mypassLoginSaveSheet", { sheetId: "login-update", operation: "update", username: LONG_USER, host: LONG_SHOP }) },
+  { name: "ext-sheet-passkey-long", site: "login", replies: READY, size: SITE, reducedMotion: "reduce", run: sheet("mypassPasskeySheet", passkey({
+    matches: [{ id: "1", title: LONG_TITLE, username: LONG_USER }],
+  })) },
+  { name: "ext-sheet-autofill-long", site: "login", replies: READY, size: SITE, run: sheet("mypassAutofillOfferSheet", {
+    sheetId: "offer-long", origin: SHOP, pageUrl: `${SHOP}/login`, hostname: LONG_SHOP,
+    rows: [{ selectionId: "1", title: LONG_TITLE, username: LONG_USER }],
+  }) },
   { name: "ext-sheet-social-save", site: "login", replies: READY, size: SITE, run: sheet("mypassSocialSaveSheet", { cardId: "s4", pageUrl: `${SHOP}/login`, origin: SHOP, host: "shop.oakpine.example", provider: "google" }) },
+];
+
+export const extensionShots = [
+  ...englishShots,
+  ...englishShots.map((shot) => ({ ...shot, name: `${shot.name}-de`, language: "de" })),
 ];
