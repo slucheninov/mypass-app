@@ -1315,7 +1315,13 @@ fn link_failure(e: io::Error) -> KdbxError {
     );
     #[cfg(unix)]
     let capability = capability
-        || matches!(e.raw_os_error(), Some(code) if code == rustix::io::Errno::PERM.raw_os_error());
+        || e.raw_os_error().is_some_and(|code| {
+            use rustix::io::Errno;
+            // Darwin can expose ENOTSUP as Uncategorized through std::io (exFAT hard links).
+            [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP]
+                .iter()
+                .any(|errno| errno.raw_os_error() == code)
+        });
     #[cfg(windows)]
     let capability = capability || matches!(e.raw_os_error(), Some(1 | 17 | 50));
     if capability {
@@ -3354,6 +3360,28 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), b"competitor");
         only_target(&d);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn primary_fallback_recognizes_darwin_hard_link_enotsup() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let unsupported = rustix::io::Errno::NOTSUP.raw_os_error();
+        let mut race = Race::new(false);
+        race.link = Box::new(move |_, _| Err(io::Error::from_raw_os_error(unsupported)));
+        io_kind(
+            race.run(&path, Some(b"old"), b"new"),
+            ErrorKind::Unsupported,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        race.primary_fallback = true;
+        assert_eq!(
+            race.run(&path, Some(b"old"), b"new"),
+            Ok(ReplaceOutcome::Replaced)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
     #[test]
