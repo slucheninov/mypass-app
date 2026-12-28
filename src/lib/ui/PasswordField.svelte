@@ -180,10 +180,10 @@
   .control.with-toggle {
     padding-right: 3px;
   }
-  .control:focus-within {
-    border-color: var(--accent);
+  .control:has(input:focus) {
+    border-color: transparent;
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
   input {
     flex: 1;
@@ -192,7 +192,9 @@
     padding: var(--space-3) var(--space-5);
     border: 0;
     border-radius: var(--radius);
-    outline: none;
     background: transparent;
+  }
+  input:focus {
+    outline: none;
   }
 </style>

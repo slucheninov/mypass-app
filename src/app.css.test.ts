@@ -117,6 +117,16 @@ describe("contrast", () => {
   }
   const THEMES = [["light", light], ["forced dark", dark], ["system dark", media]] as const;
 
+  it("filled danger buttons meet AA at rest, on hover and when pressed", () => {
+    for (const [theme, body] of THEMES) {
+      const foreground = token(body, "--danger-text");
+      const fill = token(body, "--danger");
+      for (const surface of [fill, composite(body, "--hover", fill), composite(body, "--selected", fill)]) {
+        expect(contrast(foreground, surface), theme).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it("text_reaches_aa_on_every_surface_hovered_and_selected_rows_included", () => {
     for (const [theme, body] of THEMES) {
       for (const [where, background] of backgrounds(body)) {

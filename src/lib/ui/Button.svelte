@@ -3,7 +3,7 @@
   import type { HTMLButtonAttributes } from "svelte/elements";
 
   type Props = {
-    variant?: "primary" | "secondary" | "danger" | "plain";
+    variant?: "primary" | "secondary" | "danger" | "danger-quiet" | "plain";
     /** `small` fits inside a field row. */
     size?: "regular" | "small";
     disabled?: boolean;
@@ -57,6 +57,11 @@
     color: var(--accent-text);
   }
   .danger {
+    background: var(--danger);
+    box-shadow: none;
+    color: var(--danger-text);
+  }
+  .danger-quiet {
     color: var(--danger);
   }
   .plain {

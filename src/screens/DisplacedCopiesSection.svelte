@@ -129,7 +129,7 @@
                 </span>
               </div>
               {#if canDelete(copy)}
-                <Button variant="danger" size="small" aria-label={`${t("Delete")}: ${copy.name}`} disabled={busy} onclick={() => (deleting = copy)}>
+                <Button variant="danger-quiet" size="small" aria-label={`${t("Delete")}: ${copy.name}`} disabled={busy} onclick={() => (deleting = copy)}>
                   {t("Delete")}
                 </Button>
               {/if}

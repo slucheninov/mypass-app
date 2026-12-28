@@ -242,7 +242,7 @@
                   <div class="muted small">{t("Connected %@", [formatDate(paired.createdAt, "datetime")])}</div>
                 {/if}
               </div>
-              <Button variant="danger" size="small" aria-label={`${t("Revoke")}: ${paired.label}`} onclick={() => (revoking = paired)}>
+              <Button variant="danger-quiet" size="small" aria-label={`${t("Revoke")}: ${paired.label}`} onclick={() => (revoking = paired)}>
                 {t("Revoke")}
               </Button>
             </div>
@@ -337,7 +337,7 @@
       {/if}
       <div class="line buttons">
         <Button onclick={() => void toasts.guard(() => api.browserShowExtensionFolder())}>{t("Show extension folder")}</Button>
-        {#if platform.os === "windows"}<Button variant="danger" disabled={busy} onclick={() => (removing = true)}>{t("Remove browser integration")}</Button>{/if}
+        {#if platform.os === "windows"}<Button variant="danger-quiet" disabled={busy} onclick={() => (removing = true)}>{t("Remove browser integration")}</Button>{/if}
         {#if status.canReinstallHost}<Button disabled={busy} onclick={() => void repair()}>{t("Repair")}</Button>{/if}
       </div>
     </Card>

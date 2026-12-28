@@ -18,6 +18,15 @@ const bottom = (selector) => (page) => page.locator(selector).first().evaluate((
 });
 const then = (...steps) => async (page) => { for (const step of steps) await step(page); };
 
+const generatorOptionsFit = async (page) => {
+  await page.getByRole("slider", { name: "Length" }).scrollIntoViewIfNeeded();
+  const fits = await page.getByRole("spinbutton", { name: "Length" }).evaluate((input) => {
+    const row = input.closest(".field-row").getBoundingClientRect();
+    return input.getBoundingClientRect().right <= row.right - 12;
+  });
+  if (!fits) throw new Error("Generator options overflow their card");
+};
+
 const detail = [
   ["login-totp-passkey", "GitHub"], ["login-flagged", "Amazon"], ["login-long-title", /Municipal Library/], ["login-empty-fields", "Thermostat"],
   ["login-cyrillic", /\u{0414}\u{0456}\u{044F}/u], ["card", "Nordbank Visa"], ["card-expired", "Amex Travel"], ["person", "Nora Lindqvist"], ["address", "Home"], ["notes", "Home network"], ["files", "Passport scans"],
@@ -53,6 +62,14 @@ export const appShots = [
   { name: "unlock-password", at: "session=locked" },
   { name: "unlock-touch-id", at: "session=locked&device=touchId" },
   { name: "unlock-error", at: "session=locked", run: async (page) => { await page.locator('input[type="password"]').first().fill("wrong password"); await page.keyboard.press("Enter"); await page.getByRole("alert").first().waitFor(); } },
+  { name: "unlock-error-reduced-motion", at: "session=locked", size: { width: 820, height: 520 }, run: async (page) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.getByLabel("Master password").fill("wrong password");
+    await page.keyboard.press("Enter");
+    await page.getByRole("alert").waitFor();
+    const form = page.getByLabel("Master password").locator("xpath=ancestor::form");
+    if (await form.evaluate((node) => getComputedStyle(node).animationName) !== "none") throw new Error("Unlock error animates with reduced motion");
+  } },
   { name: "unlock-touch-id-failed", at: "session=locked&device=failed", run: (page) => page.getByRole("alert").first().waitFor() },
   { name: "unlock-typed", at: "session=locked", run: (page) => page.locator('input[type="password"]').first().fill("correct horse") },
   { name: "unlock-820x520", at: "session=locked", size: { width: 820, height: 520 } },
@@ -62,7 +79,18 @@ export const appShots = [
   { name: "unlock-no-vault", at: "session=noVault" },
   { name: "vault-create", at: "session=noVault", run: async (page) => { await page.getByRole("button", { name: /Create/ }).first().click(); await page.getByRole("dialog").waitFor(); } },
   { name: "vault-find", at: "session=noVault", run: async (page) => { await page.getByRole("button", { name: /Find/ }).first().click(); await page.getByRole("dialog").locator("li").first().waitFor(); } },
-  { name: "vault-open", at: "session=noVault", run: async (page) => { await page.getByRole("button", { name: /Open/ }).first().click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "vault-open", at: "session=noVault", run: async (page) => { await button(page, "Open existing vault").click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "vault-open-error", at: "session=noVault", run: async (page) => {
+    await button(page, "Open existing vault").click();
+    const dialog = page.getByRole("dialog", { name: "Open vault" });
+    await dialog.getByLabel("Master password").fill("wrong password");
+    await dialog.getByRole("button", { name: "Open" }).click();
+    await dialog.getByRole("alert").waitFor();
+  } },
+  { name: "vault-open-warning", at: "session=noVault&openWarning=1", run: async (page) => {
+    await button(page, "Open existing vault").click();
+    await page.getByRole("dialog", { name: "Another copy of MyPass is running" }).waitFor();
+  } },
 
   // The shell.
   { name: "shell-no-selection" },
@@ -114,6 +142,10 @@ export const appShots = [
   { name: "editor-login-scrolled", run: then(edit("GitHub"), bottom("form.editor")) },
   { name: "editor-login-new", run: plus("New Login") },
   { name: "editor-login-generator", run: then(edit("GitHub"), async (page) => { await button(page, "Generate").first().click(); await page.getByTestId("generated-value").waitFor(); }) },
+  { name: "editor-820x520-generator", size: { width: 820, height: 520 }, run: then(edit("GitHub"), async (page) => {
+    await button(page, "Generate").first().click();
+    await generatorOptionsFit(page);
+  }) },
   { name: "editor-login-dirty", run: then(edit("Amazon"), async (page) => { await page.getByLabel("Username").fill("someone.else@example.com"); await button(page, "Add Website").click(); await button(page, "Add field").click(); }) },
   { name: "editor-title-missing", run: then(plus("New Login"), (page) => button(page, "Save").click()) },
   { name: "editor-discard", run: then(edit("GitHub"), async (page) => { await page.getByRole("textbox", { name: "Title" }).fill("GitHub work"); await button(page, "Cancel").click(); await page.getByRole("dialog").waitFor(); }) },
@@ -138,7 +170,7 @@ export const appShots = [
   { name: "group-editor", run: plus("New Group") },
 
   // Tools and dialogs.
-  { name: "generator", run: async (page) => { await plus(/Password Generator/)(page); await button(page, "Generate").last().click(); await page.getByTestId("generated-value").waitFor(); } },
+  { name: "generator", run: async (page) => { await plus(/Password Generator/)(page); await page.getByTestId("generated-value").waitFor(); await generatorOptionsFit(page); } },
   { name: "generator-history", run: async (page) => { await plus(/Password Generator/)(page); await page.getByRole("tab", { name: "Recently generated" }).click(); } },
   { name: "import-csv", run: async (page) => { await plus(/CSV/)(page); await page.getByText("126 items found").waitFor(); } },
   { name: "pairing-code", run: async (page) => { await page.evaluate(() => window.lab.pair()); await page.getByRole("dialog").waitFor(); } },
@@ -161,6 +193,7 @@ export const appShots = [
   { name: "settings-move-vault", at: "window=settings", hash: "#/settings/vault", size: SETTINGS, run: async (page) => { await button(page, "Choose folder…").click(); await page.getByRole("dialog").waitFor(); } },
   { name: "settings-touch-id-confirm", at: "window=settings&device=off", hash: "#/settings/security", size: SETTINGS, run: async (page) => { await page.getByRole("switch", { name: "Unlock using Touch ID" }).click(); await page.getByRole("dialog").waitFor(); } },
   { name: "settings-locked", at: "window=settings&session=locked", size: SETTINGS },
+  { name: "settings-vault-too-large-de", at: "window=settings&lang=de&syncTooLarge=1", hash: "#/settings/vault", size: SETTINGS },
 
   // The tray panel. It has no search: locked and unlocked are its only states.
   { name: "tray-unlocked", at: "window=tray-panel", size: TRAY },

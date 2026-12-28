@@ -447,6 +447,7 @@
   "The passkey is removed when you save. Earlier versions of this item in its history keep the old key.": "Der Passkey wird beim Speichern entfernt. Frühere Versionen dieses Eintrags im Verlauf behalten den alten Schlüssel.",
   "The vault at that location is still downloading from iCloud. Wait until it finishes, then try again.": "Der Tresor an diesem Ort wird noch aus iCloud geladen. Warte, bis der Vorgang abgeschlossen ist, und versuche es dann erneut.",
   "The vault changed on disk": "Der Tresor wurde auf dem Datenträger geändert",
+  "The vault copy or the combined vault is too large to sync. Remove large attachments from the vaults and try again.": "Die Tresorkopie oder der zusammengeführte Tresor ist zu groß für die Synchronisierung. Entferne große Anhänge aus den Tresoren und versuche es erneut.",
   "The vault could not be saved (%@). If you quit anyway, MyPass tries to keep your unsaved changes as a recovery copy in the backups folder.": "Der Tresor konnte nicht gespeichert werden ({0}). Wenn du trotzdem beendest, versucht MyPass, deine ungesicherten Änderungen als Wiederherstellungskopie im Sicherungsordner zu behalten.",
   "The vault file looks damaged": "Die Tresordatei scheint beschädigt zu sein",
   "App icon": "App-Symbol",

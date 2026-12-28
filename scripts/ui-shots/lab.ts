@@ -60,6 +60,7 @@ s.foundFiles = [
   { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/Studio Maple shared.kdbx`, modified: NOW - 4 * DAY, size: 233_000 },
   { path: `${HOME}/Downloads/a very long exported vault name from the previous laptop (copy 2).kdbx`, modified: NOW - 700 * DAY, size: 61_000 },
 ];
+if (query.has("openWarning")) s.openWarnings = [{ kind: "oldAppRunning", executable: "MyPass-Swift" }];
 s.totp = { code: "492817", secondsRemaining: 21, period: 30 };
 s.generatorHistory = [
   { id: "g1", url: "https://github.com", title: "GitHub", created: NOW - 12 * DAY, password: "vK7#mQ2x!tRw9ZpLd4Yc" },
@@ -84,6 +85,7 @@ s.browser = {
   ],
 };
 s.sync = { state: "idle", lastSync: NOW - 5 * 60_000 };
+if (query.has("syncTooLarge")) s.sync = { state: "error", code: "tooLarge" };
 if (query.get("update")) s.update = { status: { state: "available", version: "0.8.0", url: "https://example.test" }, banner: { version: "0.8.0", url: "https://example.test" } };
 
 // Everything a settings pane can complain about at once.

@@ -4,7 +4,9 @@
   import { errorMessage } from "../lib/api";
   import { t } from "../lib/i18n/index.svelte";
   import { session } from "../lib/stores/session.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Modal from "../lib/ui/Modal.svelte";
   import PasswordField from "../lib/ui/PasswordField.svelte";
@@ -41,25 +43,31 @@
   }
 </script>
 
-<Modal open={true} title={t("Open vault")} subtitle={fileName} {onclose}>
+<Modal open={true} title={t("Open vault")} subtitle={fileName} width={420} {onclose}>
   {#snippet icon()}<span class="tile"><Icon name="lock" size={22} /></span>{/snippet}
   <form id={formId} onsubmit={submit} aria-busy={busy}>
-    {#if folder}
-      <!-- One line, cut at the end; the full path is in the tooltip. -->
-      <span class="folder"><Icon name="folder" size={13} /><span class="path"><VaultLocation {path} /></span></span>
-    {/if}
-    <PasswordField
-      bind:this={field}
-      label={t("Master password")}
-      toggle
-      large
-      oninput={(length) => {
-        hasPassword = length > 0;
-        error = null;
-      }}
-    />
+    <Card>
+      {#if folder}
+        <!-- One line, cut at the end; the full path is in the tooltip. -->
+        <div class="folder"><Icon name="folder" size={14} /><span class="path"><VaultLocation {path} /></span></div>
+      {/if}
+      <div class="password">
+        <PasswordField
+          bind:this={field}
+          label={t("Master password")}
+          toggle
+          large
+          invalid={error !== null}
+          describedby={error ? `${formId}-error` : undefined}
+          oninput={(length) => {
+            hasPassword = length > 0;
+            error = null;
+          }}
+        />
+      </div>
+    </Card>
     {#if error}
-      <p class="error" role="alert"><Icon name="warning" size={14} /><span>{error}</span></p>
+      <Banner role="alert"><p id="{formId}-error">{error}</p></Banner>
     {/if}
   </form>
   {#snippet footer()}
@@ -74,8 +82,11 @@
   form {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
-    width: min(400px, calc(100vw - 96px));
+    gap: var(--space-5);
+  }
+  form > :global(.group),
+  form > :global(.banner) {
+    margin-bottom: 0;
   }
   .tile {
     display: inline-flex;
@@ -91,11 +102,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    align-self: flex-start;
-    max-width: 100%;
-    padding: var(--space-1) var(--space-4);
-    border-radius: 999px;
-    background: var(--hover);
+    padding: var(--space-4) var(--space-5);
     color: var(--text-2);
     font-size: var(--font-size-sm);
   }
@@ -108,16 +115,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .error {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-3);
-    margin: 0;
-    color: var(--danger);
-  }
-  .error :global(svg) {
-    flex: none;
-    margin-top: 2px;
+  .password {
+    padding: var(--space-5);
   }
   .spinner {
     width: 12px;

@@ -32,6 +32,7 @@
   --warning: #9a5b00;
   --warning-bg: #fff4dc;
   --danger: #c42f29;
+  --danger-text: #ffffff;
   --danger-hover: #e81123;
   --danger-hover-text: #ffffff;
   --favorite: #9a5b00;
@@ -99,6 +100,7 @@
     --warning: #ffc53d;
     --warning-bg: #3a2f16;
     --danger: #ff7b73;
+    --danger-text: #251010;
     --favorite: #ffc53d;
     --digit: #7db4ff;
     --symbol: #ff9a92;
@@ -128,6 +130,7 @@
   --warning: #ffc53d;
   --warning-bg: #3a2f16;
   --danger: #ff7b73;
+  --danger-text: #251010;
   --favorite: #ffc53d;
   --digit: #7db4ff;
   --symbol: #ff9a92;

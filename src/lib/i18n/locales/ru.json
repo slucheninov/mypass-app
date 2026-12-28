@@ -447,6 +447,7 @@
   "The passkey is removed when you save. Earlier versions of this item in its history keep the old key.": "Ключ доступа будет удалён при сохранении. Предыдущие версии этой записи в истории сохраняют старый ключ.",
   "The vault at that location is still downloading from iCloud. Wait until it finishes, then try again.": "Хранилище в этом расположении ещё загружается из iCloud. Дождитесь завершения и повторите попытку.",
   "The vault changed on disk": "Хранилище изменилось на диске",
+  "The vault copy or the combined vault is too large to sync. Remove large attachments from the vaults and try again.": "Копия хранилища или объединённое хранилище слишком велики для синхронизации. Удалите крупные вложения из хранилищ и попробуйте снова.",
   "The vault could not be saved (%@). If you quit anyway, MyPass tries to keep your unsaved changes as a recovery copy in the backups folder.": "Не удалось сохранить хранилище ({0}). Если выйти сейчас, MyPass попытается сохранить несохранённые изменения как копию для восстановления в папке резервных копий.",
   "The vault file looks damaged": "Файл хранилища, похоже, повреждён",
   "App icon": "Значок приложения",

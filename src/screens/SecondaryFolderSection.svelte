@@ -18,7 +18,8 @@
     wrongPassword: t("Wrong master password for the vault in that folder"), notAVault: t("That file is not a vault"),
     unsupported: t("Not supported on this system"), corrupt: t("The vault file looks damaged"), differentVault: t("That folder contains a different vault"),
     syncKdfLimitExceeded: errorMessage(new ApiFailure("syncKdfLimitExceeded")),
-    tooLarge: t("Limit reached"), notRegularFile: t("That file is not a vault"), remoteBusy: t("The vault changed on disk"), io: t("Something went wrong"), watchFailed: t("Folder changes cannot be watched. Try syncing again."),
+    tooLarge: t("The vault copy or the combined vault is too large to sync. Remove large attachments from the vaults and try again."),
+    notRegularFile: t("That file is not a vault"), remoteBusy: t("The vault changed on disk"), io: t("Something went wrong"), watchFailed: t("Folder changes cannot be watched. Try syncing again."),
   });
   const unavailable = $derived<Record<SecondaryUnavailable, string>>({ folderMissing: t("Folder not available"), timedOut: t("Folder not available"), readOnly: t("Folder is read-only"), invalidFolder: t("Folder not available"), unsupportedFolder: t("Not supported on this system") });
   async function run(action: () => Promise<unknown>) {
