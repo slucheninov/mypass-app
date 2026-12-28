@@ -85,6 +85,22 @@ test('the popup offers each section of a form on its own', () => {
   assert.equal(doc.getElementById('b-city').value, 'Berlin');
 });
 
+test('a billing fieldset cannot inherit the shipping autocomplete section', () => {
+  const doc = parseHtml(`<form><fieldset><legend>Shipping</legend>${block('s-', 'section-order shipping')}</fieldset>
+    <fieldset><legend>Billing address</legend>${block('b-')}</fieldset></form>`);
+  const groups = addressForm.collect(doc);
+  assert.deepEqual(groups.map(({ purpose }) => purpose), ['shipping', 'billing']);
+  assert.equal(addressForm.apply(doc, groups, '0', german, write).type, 'addressFilled');
+  assert.equal(doc.getElementById('b-city').value, '');
+});
+
+test('an unmarked column inherits the section of nearby explicit controls', () => {
+  const markup = `<form><div>${field('ship', 'Street address', 'section-shipping address-line1')}${field('s-city', 'City')}</div>
+    <div>${field('bill', 'Street address', 'section-billing address-line1')}${field('b-city', 'City')}</div></form>`;
+  assert.deepEqual(filledBy(markup, 's-city'), ['ship', 's-city']);
+  assert.deepEqual(filledBy(markup, 'b-city'), ['bill', 'b-city']);
+});
+
 const dialMenu = (options, attrs = 'autocomplete="tel-country-code"') => `<select id="dial" ${attrs}>${options.map(([value, text, extra = '']) =>
   `<option value="${value}" ${extra}>${text}</option>`).join('')}</select>`;
 const phoneForm = (menu, tel = 'tel-national') => `<form>${field('given', 'First name')}${field('family', 'Last name')}${menu}${field('phone', 'Phone', tel, 'type="tel"')}</form>`;

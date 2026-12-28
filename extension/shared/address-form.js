@@ -40,7 +40,7 @@ var mypassAddressForm = (() => {
     const tag = control.tagName.toLowerCase();
     if (!['input', 'textarea', 'select'].includes(tag)) return false;
     if (tag === 'input' && !['text', 'email', 'tel'].includes(control.type)
-      && !(control.type === 'number' && token === 'postal-code')) return false;
+      && !(control.type === 'number' && ['postal-code', 'tel-country-code'].includes(token))) return false;
     const view = control.ownerDocument.defaultView;
     for (let ancestor = control; ancestor; ancestor = ancestor.parentElement) {
       const style = view.getComputedStyle(ancestor);
@@ -112,24 +112,9 @@ var mypassAddressForm = (() => {
   function addressGroups(owner, controls) {
     const scopes = new Map();
     const sections = formSections.assign(controls.map(({ node, token }) => ({ node, kind: token })));
-    const explicitScopes = controls.filter((item) => item.explicit);
-    const purposes = new Set(controls.map((item) => item.purpose).filter(Boolean));
     for (const item of controls) {
-      let { section, purpose } = item;
-      // A hint can join a single compatible explicit scope. When shipping and
-      // billing compete, a field with no purpose stays in its own default scope.
-      if (!item.explicit && (purpose || purposes.size <= 1)) {
-        const compatible = explicitScopes.filter((other) => !purpose || purpose === other.purpose);
-        const keys = new Set(compatible.map((other) => other.section + '|' + other.purpose));
-        if (keys.size === 1) ({ section, purpose } = compatible[0]);
-      }
-      // Legends, headings and containers tell apart the fields no token or hint assigned.
-      let key = section + '|' + purpose;
-      if (!section && !purpose) {
-        const assigned = sections.get(item.node);
-        purpose = /\|(shipping|billing)(?:#|$)/.exec(assigned)?.[1] || '';
-        if (assigned) key = assigned.replace(/^#/, '|#');
-      }
+      const key = sections.get(item.node) || '|';
+      const purpose = /\|(shipping|billing)(?:#|$)/.exec(key)?.[1] || '';
       if (!scopes.has(key)) scopes.set(key, { owner, key, purpose, controls: [] });
       scopes.get(key).controls.push(item);
     }

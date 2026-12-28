@@ -60,7 +60,7 @@ var mypassFormSections = (() => {
     const legend = container.tagName === 'FIELDSET' && Array.from(container.children).find((child) => child.tagName === 'LEGEND');
     const texts = [legend ? legend.textContent : '', attr(container, 'aria-label')];
     for (const id of attr(container, 'aria-labelledby').split(/\s+/).filter(Boolean)) {
-      texts.push(container.ownerDocument.getElementById(id)?.textContent);
+      texts.push((container.getRootNode?.() || container.ownerDocument).getElementById(id)?.textContent);
     }
     texts.push(attr(container, 'id'));
     return texts.map(purposeOfText).find(Boolean) || '';
@@ -141,12 +141,26 @@ var mypassFormSections = (() => {
     return repeats(tail, head) >= 2 ? [head, ...split(tail)] : [fields];
   }
 
+  // An unmarked field can share a wrapper with explicitly grouped neighbours. Stop
+  // before the form itself, where a mixed checkout no longer provides local evidence.
+  function nearbyKey(node, labelled) {
+    for (let parent = node.parentElement, level = 0; parent && level < MAX_LEVELS; parent = parent.parentElement, level += 1) {
+      if (['FORM', 'BODY', 'HTML'].includes(parent.tagName)) break;
+      const keys = new Set(labelled.filter((field) => formDetection().nodeContains(parent, field.node)).map(({ key }) => key));
+      if (keys.size > 1) return '';
+      if (keys.size === 1) return keys.values().next().value;
+    }
+    return '';
+  }
+
   // `fields` is one form's `[{ node, kind }]` in document order. Returns a Map from each node to its
   // section key. Keys of named sections are stable; a "#n" suffix numbers unnamed repetitions.
   function assign(fields) {
     const named = new Map();
-    for (const field of fields) {
-      const key = label(field.node);
+    const labelled = fields.map((field) => ({ ...field, key: label(field.node) }));
+    const known = labelled.filter(({ key }) => key);
+    for (const field of labelled) {
+      const key = field.key || nearbyKey(field.node, known);
       if (!named.has(key)) named.set(key, []);
       named.get(key).push(field);
     }
