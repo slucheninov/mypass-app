@@ -56,6 +56,7 @@
     "allow-entry-save",
     "allow-entry-set-favorite",
     "allow-entry-totp",
+    "allow-entry-totps",
     "allow-generator-copy",
     "allow-generator-generate",
     "allow-generator-history-copy",

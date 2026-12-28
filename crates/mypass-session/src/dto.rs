@@ -558,11 +558,13 @@ pub struct SignInDto {
 }
 
 /// A TOTP display value (the code is meant to be shown, the secret never leaves Rust).
-#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TotpDto {
     pub code: String,
-    pub seconds_remaining: u32,
+    /// The moment the code stops being the current one, Unix milliseconds.
+    pub expires_at: f64,
+    /// Seconds.
     pub period: u32,
 }
 
@@ -570,7 +572,7 @@ impl std::fmt::Debug for TotpDto {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TotpDto")
             .field("code", &"<redacted>")
-            .field("seconds_remaining", &self.seconds_remaining)
+            .field("expires_at", &self.expires_at)
             .field("period", &self.period)
             .finish()
     }
@@ -1052,12 +1054,12 @@ mod tests {
     fn wipe_clears_the_totp_code() {
         let mut t = TotpDto {
             code: "123456".into(),
-            seconds_remaining: 12,
+            expires_at: 12_000.0,
             period: 30,
         };
         t.wipe();
         assert!(t.code.is_empty());
-        assert_eq!((t.seconds_remaining, t.period), (12, 30));
+        assert_eq!((t.expires_at, t.period), (12_000.0, 30));
     }
 
     #[test]
@@ -1081,7 +1083,7 @@ mod tests {
         address.address_line1 = "221B Baker Street".into();
         let totp = TotpDto {
             code: "482913".into(),
-            seconds_remaining: 12,
+            expires_at: 12_000.0,
             period: 30,
         };
         let secret_text = SecretText::new(Zeroizing::new("reveal-me-pw".to_owned()));

@@ -370,8 +370,10 @@ change is done.
   `VaultFooter` (Deleted, Lock, Settings) sits under the sidebar, or under the list while the sidebar is
   hidden. Below 900 px the sidebar hides by itself without changing the stored choice.
   List rows carry only what `EntrySummary` holds: for a card the last four digits, brand, expiry and holder,
-  never the number or the CVV. Live codes in the Codes view come from `entry_totp`, the command the detail
-  uses, so the TOTP secret stays in Rust. The Security badge counts the flagged logins.
+  never the number or the CVV. Live codes in the Codes view come from
+  `entry_totps`, one request for the visible rows (the detail uses `entry_totp`), so the TOTP secret stays
+  in Rust. Polling stops while the window is hidden and a code goes at the expiry the backend names.
+  The Security badge counts the flagged logins.
   Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
   controls); colours, radii and spacing come only from the tokens in `src/app.css`.
   `browser_proposal_take` is the one command that hands a browser's proposed password to the webview, once, after

@@ -16,6 +16,7 @@
   import { entries } from "../lib/stores/entries.svelte";
   import { navigation } from "../lib/stores/navigation.svelte";
   import { session } from "../lib/stores/session.svelte";
+  import { createLiveCodes } from "../lib/totp.svelte";
   import { webUrl } from "../lib/web-url";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Avatar from "../lib/ui/Avatar.svelte";
@@ -39,7 +40,11 @@
   const query = $derived(entries.query);
   const searching = $derived(query.search !== "");
   const inDeletedScope = $derived(query.scope.kind === "category" && query.scope.category === "deleted");
-  const inCodesScope = $derived(query.scope.kind === "category" && query.scope.category === "codes");
+  // Both the view the user is in and the one the rows came from: until the new list arrives the
+  // rows are still those of the previous view, which can be Deleted.
+  const isCodes = (scope: typeof query.scope | null) => scope?.kind === "category" && scope.category === "codes";
+  const showCodes = $derived(isCodes(query.scope) && isCodes(entries.itemsScope));
+  const codes = createLiveCodes((ids) => api.entryTotps(ids));
   const inSecurityScope = $derived(navigation.scope.kind === "category" && navigation.scope.category === "security");
   const selectedId = $derived(navigation.selectedId);
 
@@ -453,8 +458,8 @@
       <span class="subtitle" data-part="subtitle">{subtitleOf(entry)}</span>
     </span>
     {@render warning(entry)}
-    {#if inCodesScope && entry.hasTotp}
-      <RowCode entryId={entry.id} oncopy={() => void copy(entry.id, { kind: "totp" })} />
+    {#if showCodes && entry.hasTotp}
+      <RowCode entryId={entry.id} {codes} oncopy={() => void copy(entry.id, { kind: "totp" })} />
     {:else}
       {@render capability(entry)}
     {/if}

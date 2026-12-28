@@ -14,6 +14,8 @@ export function defaultOrder(sort: SortKey): SortOrder {
 
 class EntriesStore {
   items = $state<EntrySummary_Serialize[]>([]);
+  /** The scope `items` were returned for. It trails `query.scope` while the next list is on its way. */
+  itemsScope = $state<EntryQuery["scope"] | null>(null);
   sidebar = $state<Sidebar_Serialize | null>(null);
   loading = $state(false);
   /** True once a list answer has been applied since the last `clear()`; an empty list before that is "not yet known". */
@@ -93,9 +95,11 @@ class EntriesStore {
     const generation = ++this.#generation;
     this.loading = true;
     try {
-      const rows = await api.entryList(this.query);
+      const query = this.query;
+      const rows = await api.entryList(query);
       if (generation === this.#generation) {
         this.items = rows;
+        this.itemsScope = query.scope;
         this.loaded = true;
       }
     } catch (e) {
@@ -128,6 +132,7 @@ class EntriesStore {
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = null;
     this.items = [];
+    this.itemsScope = null;
     this.sidebar = null;
     this.loading = false;
     this.loaded = false;

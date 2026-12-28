@@ -97,6 +97,7 @@ pub fn commands() -> Commands<tauri::Wry> {
         entry::entry_save,
         entry::entry_set_favorite,
         entry::entry_totp,
+        entry::entry_totps,
         generator::generator_copy,
         generator::generator_use,
         generator::generator_generate,

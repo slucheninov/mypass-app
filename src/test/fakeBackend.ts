@@ -162,8 +162,8 @@ export interface FakeState {
   recycleBinEnabled: boolean;
   /** Refuse a merge when the vault cannot retain the pre-merge snapshot. */
   historyCannotRetain: boolean;
-  /** What `entry_totp` answers (and `entry_reveal`/`entry_copy` resolve a `totp` field to). */
-  totp: TotpDto;
+  /** What `entry_totp` answers, valid for `secondsRemaining` from the call on (and what `entry_reveal`/`entry_copy` resolve a `totp` field to). */
+  totp: { code: string; secondsRemaining: number; period: number };
   /** Makes `attachment_export` answer `false`, like a cancelled save dialog. */
   exportCancelled: boolean;
   /** What the window plugin's `is_minimized` answers (only reachable after `mockWindows`). */
@@ -283,6 +283,10 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
   let csvRemembered: CsvPreview | null = null;
   // The real backend emits its events as a side effect of a command; so does the fake.
   const publish = (event: EventName, payload: unknown) => void emit(kebab(event), payload ?? null);
+  const currentTotp = (): TotpDto => {
+    const { code, secondsRemaining, period } = state.totp;
+    return { code, period, expiresAt: Date.now() + secondsRemaining * 1000 };
+  };
   const requireUnlocked = () => {
     if (state.session.state !== "unlocked") throw apiError("locked");
   };
@@ -992,7 +996,14 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     entryTotp: ({ id }) => {
       requireUnlocked();
       if (!findEntry(id).summary.hasTotp) throw apiError("invalidInput");
-      return { ...state.totp };
+      return currentTotp();
+    },
+    entryTotps: ({ ids }) => {
+      requireUnlocked();
+      return ids.map((id: string) => {
+        const summary = state.entries.find((e) => e.summary.id === id)?.summary;
+        return summary?.hasTotp && !summary.inRecycleBin ? currentTotp() : null;
+      });
     },
     // The value goes to the (fake) clipboard inside Rust; with a record URL the history is written first.
     generatorCopy: ({ value, recordUrl }) => {

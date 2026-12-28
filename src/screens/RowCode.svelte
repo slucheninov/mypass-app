@@ -1,42 +1,20 @@
 <script lang="ts">
-  // The live code of one list row in the Codes view, fetched only while the row is on screen. The
-  // row is an option of a listbox, so this is a pointer shortcut, not a nested control; the
-  // keyboard copies the code through the row's menu.
+  // The live code of one list row in the Codes view; the list owns the poll behind it. The row is
+  // an option of a listbox, so this is a pointer shortcut, not a nested control; the keyboard
+  // copies the code through the row's menu.
   import { t } from "../lib/i18n/index.svelte";
-  import { createLiveCode, groupedCode } from "../lib/totp.svelte";
+  import { groupedCode, type LiveCodes } from "../lib/totp.svelte";
   import TotpRing from "./TotpRing.svelte";
 
-  let { entryId, oncopy }: { entryId: string; oncopy: () => void } = $props();
+  let { entryId, codes, oncopy }: { entryId: string; codes: LiveCodes; oncopy: () => void } = $props();
 
   // A row whose secret is damaged just shows no code; the detail pane reports the error.
-  const live = createLiveCode(() => entryId);
-
-  function whileVisible(node: HTMLElement) {
-    if (typeof IntersectionObserver === "undefined") {
-      live.start();
-      return { destroy: live.stop };
-    }
-    let visible = false;
-    const observer = new IntersectionObserver((records) => {
-      const now = records[records.length - 1]?.isIntersecting ?? false;
-      if (now === visible) return;
-      visible = now;
-      if (now) live.start();
-      else live.stop();
-    });
-    observer.observe(node);
-    return {
-      destroy() {
-        observer.disconnect();
-        live.stop();
-      },
-    };
-  }
+  const live = $derived(codes.get(entryId));
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<span class="code" data-testid="row-code" title={t("Click to copy")} use:whileVisible onclick={() => live.code !== null && oncopy()}>
-  {#if live.code !== null}
+<span class="code" data-testid="row-code" title={t("Click to copy")} use:codes.whileVisible={entryId} onclick={() => live && oncopy()}>
+  {#if live}
     {groupedCode(live.code)}<TotpRing remaining={live.remaining} period={live.period} size={16} decorative />
   {/if}
 </span>
@@ -47,7 +25,9 @@
     flex: none;
     align-items: center;
     gap: 7px;
-    min-width: 24px;
+    justify-content: flex-end;
+    /* The room of six digits and the ring, so the title does not move while a code is replaced. */
+    min-width: 100px;
     min-height: 28px;
     padding: 0 7px;
     border-radius: var(--radius);

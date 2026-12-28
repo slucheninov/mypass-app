@@ -149,6 +149,7 @@ export const api = {
   entrySave: wrap(commands.entrySave),
   entrySetFavorite: wrap(commands.entrySetFavorite),
   entryTotp: wrap(commands.entryTotp),
+  entryTotps: wrap(commands.entryTotps),
   generatorCopy: wrap(commands.generatorCopy),
   generatorUse: wrap(commands.generatorUse),
   generatorGenerate: wrap(commands.generatorGenerate),

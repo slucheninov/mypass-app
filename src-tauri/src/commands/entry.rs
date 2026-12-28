@@ -2,7 +2,7 @@
 //!
 //! Secrets leave Rust only through the commands that say so: `entry_reveal` and
 //! `entry_history_reveal` (one value after an explicit click), `entry_edit_model` (the editor, dropped by the UI on close, save and lock)
-//! and `entry_totp` (a display code). `entry_passkey_details` adds only the public credential id
+//! and `entry_totp` and `entry_totps` (display codes). `entry_passkey_details` adds only the public credential id
 //! to the passkey metadata.
 
 use super::{blocking, ensure_unlocked};
@@ -57,6 +57,16 @@ pub fn entry_passkey_details(
 #[specta::specta]
 pub fn entry_totp(state: State<'_, AppState>, id: String) -> Result<TotpDto, ApiError> {
     state.0.entry_totp(&id)
+}
+
+/// The codes of the visible rows of the Codes view, `null` where a row has none to show.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_totps(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<Option<TotpDto>>, ApiError> {
+    state.0.entry_totps(&ids)
 }
 
 /// Reveal command: returns one secret value after the user's explicit click.

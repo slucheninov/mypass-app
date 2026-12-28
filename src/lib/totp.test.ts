@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiError, createFakeBackend } from "../test/fakeBackend";
-import { calls } from "../test/mainApp";
-import { createLiveCode, groupedCode } from "./totp.svelte";
+import type { TotpDto } from "./bindings";
+import { createLiveCodes, groupedCode } from "./totp.svelte";
 
 describe("groupedCode", () => {
   it("splits_six_and_eight_digits_in_halves_and_leaves_the_rest", () => {
@@ -11,62 +10,104 @@ describe("groupedCode", () => {
   });
 });
 
-describe("createLiveCode", () => {
-  beforeEach(() => void vi.useFakeTimers({ now: 1_000_000 }));
+describe("createLiveCodes", () => {
+  // Not on a whole second, as in life.
+  beforeEach(() => void vi.useFakeTimers({ now: 1_000_250 }));
   afterEach(() => void vi.useRealTimers());
 
-  function setup(replies: { code: string; secondsRemaining: number }[]) {
-    const fake = createFakeBackend({ session: "unlocked" });
-    let n = 0;
-    fake.handlers.entryTotp = () => ({ period: 30, ...replies[Math.min(n++, replies.length - 1)]! });
-    fake.install();
-    return fake;
-  }
+  const dto = (code: string, expiresAt: number): TotpDto => ({ code, expiresAt, period: 30 });
+  const flush = () => vi.advanceTimersByTimeAsync(0);
 
-  it("fetches_again_at_the_period_boundary_and_not_before", async () => {
-    const fake = setup([{ code: "111111", secondsRemaining: 5 }, { code: "222222", secondsRemaining: 30 }]);
-    const live = createLiveCode(() => "e-github");
-    live.start();
-    await vi.advanceTimersByTimeAsync(4_900);
-    expect(live.code).toBe("111111");
-    expect(live.remaining).toBe(1);
-    expect(calls(fake, "entryTotp")).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(live.code).toBe("222222");
-    live.stop();
+  it("asks_again_at_the_expiry_the_backend_names_and_not_before", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce([dto("111111", 1_005_000)]).mockResolvedValue([dto("222222", 1_035_000)]);
+    const codes = createLiveCodes(fetch);
+    const stop = codes.watch("a");
+    await vi.advanceTimersByTimeAsync(4_749);
+    expect(codes.get("a")).toEqual({ code: "111111", remaining: 1, period: 30 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(codes.get("a")).toEqual({ code: "222222", remaining: 30, period: 30 });
+    stop();
   });
 
-  it("a_backend_answering_zero_seconds_left_cannot_spin", async () => {
-    const fake = setup([{ code: "111111", secondsRemaining: 0 }]);
-    const live = createLiveCode(() => "e-github");
-    live.start();
-    await vi.advanceTimersByTimeAsync(3_100);
-    expect(calls(fake, "entryTotp").length).toBeLessThanOrEqual(4);
-    live.stop();
-  });
-
-  it("stop_drops_the_code_and_ends_the_refetching", async () => {
-    const fake = setup([{ code: "111111", secondsRemaining: 2 }]);
-    const live = createLiveCode(() => "e-github");
-    live.start();
-    await vi.advanceTimersByTimeAsync(10);
-    live.stop();
-    expect(live.code).toBeNull();
+  it("an_expired_code_is_gone_while_its_replacement_is_on_the_way", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce([dto("111111", 1_002_000)]).mockReturnValue(new Promise(() => {}));
+    const codes = createLiveCodes(fetch);
+    const stop = codes.watch("a");
+    await vi.advanceTimersByTimeAsync(1_750);
+    expect(codes.get("a")).toBeNull();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(calls(fake, "entryTotp")).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    stop();
   });
 
-  it("a_failure_clears_the_code_and_reports_once", async () => {
-    const fake = createFakeBackend({ session: "unlocked" });
-    fake.handlers.entryTotp = () => {
-      throw apiError("notFound");
-    };
-    fake.install();
+  it("all_watched_entries_share_one_request_and_one_timer", async () => {
+    const fetch = vi.fn((ids: string[]) => Promise.resolve(ids.map((id) => (id === "c" ? null : dto(id, Math.ceil((Date.now() + 1) / 30_000) * 30_000)))));
+    const codes = createLiveCodes(fetch);
+    const stops = ["a", "b", "c"].map((id) => codes.watch(id));
+    await flush();
+    expect(fetch.mock.calls).toEqual([[["a", "b", "c"]]]);
+    expect(codes.get("b")?.code).toBe("b");
+    expect(codes.get("c")).toBeNull();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const stop of stops) stop();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(codes.get("a")).toBeNull();
+  });
+
+  it("an_answer_that_is_already_too_old_is_not_shown_and_cannot_spin", async () => {
+    const fetch = vi.fn(() => Promise.resolve([dto("111111", Date.now())]));
+    const codes = createLiveCodes(fetch);
+    const stop = codes.watch("a");
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(codes.get("a")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    stop();
+  });
+
+  it("a_code_lives_as_long_as_its_last_holder", async () => {
+    const fetch = vi.fn(() => Promise.resolve([dto("111111", 1_030_000)]));
+    const codes = createLiveCodes(fetch);
+    const [first, second] = [codes.watch("a"), codes.watch("a")];
+    await flush();
+    first();
+    first();
+    expect(codes.get("a")?.code).toBe("111111");
+    second();
+    expect(codes.get("a")).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("an_answer_that_arrives_while_hidden_is_dropped", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    let answer!: (codes: TotpDto[]) => void;
+    const fetch = vi.fn().mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockResolvedValue([dto("222222", 1_030_000)]);
+    const codes = createLiveCodes(fetch);
+    const stop = codes.watch("a");
+    await flush();
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    answer([dto("111111", 1_030_000)]);
+    await flush();
+    expect(codes.get("a")).toBeNull();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(codes.get("a")?.code).toBe("222222");
+    stop();
+    visibility.mockRestore();
+  });
+
+  it("a_failure_is_reported_once", async () => {
     const onerror = vi.fn();
-    const live = createLiveCode(() => "e-github", onerror);
-    live.start();
+    const codes = createLiveCodes(() => Promise.reject(new Error("no")), onerror);
+    const stop = codes.watch("a");
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(live.code).toBeNull();
+    expect(codes.get("a")).toBeNull();
     expect(onerror).toHaveBeenCalledTimes(1);
+    stop();
   });
 });

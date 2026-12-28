@@ -90,6 +90,7 @@ fn main() {
         "entry_save",
         "entry_set_favorite",
         "entry_totp",
+        "entry_totps",
         "generator_copy",
         "generator_generate",
         "generator_history_copy",

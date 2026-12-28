@@ -3,6 +3,7 @@ import { mockWindows } from "@tauri-apps/api/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TotpDto } from "../lib/bindings";
 import { formatDate } from "../lib/i18n/format";
 import { setLanguage, t } from "../lib/i18n/index.svelte";
 import { startStores } from "../lib/stores";
@@ -253,7 +254,7 @@ describe("totp", () => {
   it("totp_has_no_copy_button_while_loading_or_after_a_failed_load", async () => {
     const fake = backend();
     let rejectCode!: (reason: unknown) => void;
-    const pending = new Promise<typeof fake.state.totp>((_, reject) => { rejectCode = reject; });
+    const pending = new Promise<TotpDto>((_, reject) => { rejectCode = reject; });
     fake.handlers.entryTotp = () => pending;
     await open(fake, github);
     const codeRow = within(row(t("One-time code")));

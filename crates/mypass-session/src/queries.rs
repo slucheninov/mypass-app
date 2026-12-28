@@ -852,9 +852,25 @@ pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
     let code = config.code_at(unix_secs).ok()?;
     Some(TotpDto {
         code,
-        seconds_remaining: config.seconds_remaining(unix_secs),
+        expires_at: unix_secs
+            .saturating_add(u64::from(config.seconds_remaining(unix_secs)))
+            .saturating_mul(1000) as f64,
         period: config.period,
     })
+}
+
+/// The current codes of list rows, in the order of `ids`. `None` for an entry that has no code to
+/// show in a list: unknown, without a usable secret, or in the recycle bin.
+pub fn totps_now(db: &Database, ids: &[String], unix_secs: u64) -> Vec<Option<TotpDto>> {
+    ids.iter()
+        .map(|id| {
+            let id = Uuid::parse_str(id).ok()?;
+            if db.is_in_recycle_bin(id) {
+                return None;
+            }
+            totp_now(db, id, unix_secs)
+        })
+        .collect()
 }
 
 // ---- tests ----
@@ -2101,7 +2117,10 @@ mod tests {
         let t = totp_now(&db, id, 1_700_000_000).unwrap();
         assert_eq!(t.period, 60);
         assert_eq!(t.code.len(), 8);
-        assert_eq!(t.seconds_remaining, 60 - (1_700_000_000 % 60) as u32);
+        assert_eq!(
+            t.expires_at,
+            ((1_700_000_000_u64 / 60 + 1) * 60 * 1000) as f64
+        );
         let detail = entry_detail(&db, id).unwrap();
         assert_eq!(
             (detail.totp_period, detail.totp_digits),

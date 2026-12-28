@@ -100,6 +100,8 @@ export const commands = {
 	entrySave: (model: EntryEditModel_Deserialize) => typedError<string, ApiError>(__TAURI_INVOKE("entry_save", { model })),
 	entrySetFavorite: (id: string, favorite: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("entry_set_favorite", { id, favorite })),
 	entryTotp: (id: string) => typedError<TotpDto, ApiError>(__TAURI_INVOKE("entry_totp", { id })),
+	/**  The codes of the visible rows of the Codes view, `null` where a row has none to show. */
+	entryTotps: (ids: string[]) => typedError<(TotpDto | null)[], ApiError>(__TAURI_INVOKE("entry_totps", { ids })),
 	generatorCopy: (value: string, recordUrl: string | null) => typedError<null, ApiError>(__TAURI_INVOKE("generator_copy", { value, recordUrl })),
 	/**
 	 *  Records a password the form took with "Use" in the generator history (the website is
@@ -1973,7 +1975,9 @@ export type Theme = "system" | "light" | "dark";
 /**  A TOTP display value (the code is meant to be shown, the secret never leaves Rust). */
 export type TotpDto = {
 	code: string,
-	secondsRemaining: number,
+	/**  The moment the code stops being the current one, Unix milliseconds. */
+	expiresAt: number | null,
+	/**  Seconds. */
 	period: number,
 };
 

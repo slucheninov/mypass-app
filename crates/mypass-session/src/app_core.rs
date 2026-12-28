@@ -623,6 +623,12 @@ impl AppCore {
         })
     }
 
+    /// The codes of the rows a list shows, in one request (see [`queries::totps_now`]).
+    pub fn entry_totps(&self, ids: &[String]) -> Result<Vec<Option<TotpDto>>, ApiError> {
+        let now = self.now_secs();
+        self.read(|db| Ok(queries::totps_now(db, ids, now)))
+    }
+
     /// One plain value, after an explicit click.
     pub fn entry_reveal(&self, id: &str, field: FieldRef) -> Result<SecretText, ApiError> {
         let now = self.now_secs();
@@ -1650,6 +1656,7 @@ mod tests {
         }));
         call!("entry_get", c, a => c.entry_get(&a.entry));
         call!("entry_totp", c, a => c.entry_totp(&a.entry));
+        call!("entry_totps", c, a => c.entry_totps(std::slice::from_ref(&a.entry)));
         call!("entry_passkey_details", c, a => c.entry_passkey_details(&a.entry));
         call!("entry_reveal", c, a => c.entry_reveal(&a.entry, FieldRef::Password));
         call!("entry_copy", c, a => c.entry_copy(&a.entry, FieldRef::Password));
@@ -2261,6 +2268,18 @@ mod tests {
         // An entry without a TOTP is not found as one.
         let plain = f.login("Plain", "x");
         assert_eq!(code(f.core.entry_totp(&plain)), ErrorCode::InvalidInput);
+        // A list asks for all its rows at once; what has no code to show is a gap, not an error.
+        let ask = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+            f.core.entry_totps(&ids).unwrap()
+        };
+        assert_eq!(
+            ask(&["junk", &plain, &id]),
+            [None, None, Some(shown.clone())]
+        );
+        assert!(shown.expires_at > (T0 * 1000) as f64);
+        f.core.entry_delete(&id).unwrap();
+        assert_eq!(ask(&[&id]), [None], "a deleted entry shows no code");
     }
 
     #[test]

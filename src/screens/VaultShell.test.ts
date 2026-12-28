@@ -2,13 +2,13 @@
 // and the live codes, sections, subtitles and warning glyphs of the list.
 import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ENTRY_MIME } from "../lib/dnd";
 import { navigation } from "../lib/stores/navigation.svelte";
 import { expectNoAxeViolations } from "../test/axe";
 import { dropPayload } from "../test/dnd";
 import { createFakeBackend, type FakeBackend } from "../test/fakeBackend";
-import { FIXTURE_CARD_CVV, FIXTURE_CARD_NUMBER, makeEntry, type EntrySpec } from "../test/fixtures";
+import { BIN_GROUP_ID, FIXTURE_CARD_CVV, FIXTURE_CARD_NUMBER, makeEntry, type EntrySpec } from "../test/fixtures";
 import { calls, renderMainApp } from "../test/mainApp";
 
 const WIDE = window.innerWidth;
@@ -19,6 +19,8 @@ async function setWidth(width: number) {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   localStorage.clear();
   await setWidth(WIDE);
 });
@@ -109,11 +111,13 @@ describe("narrow window", () => {
 
 describe("codes view", () => {
   const codes = { kind: "category", category: "codes" } as const;
+  /** Every request for a live code, whichever command carries it. */
+  const asked = (fake: FakeBackend) => fake.calls.filter((c) => c.command.startsWith("entryTotp"));
 
   it("shows_a_live_code_only_there_and_copies_it_on_click", async () => {
     const { user, fake } = await open();
     expect(screen.queryByTestId("row-code")).toBeNull();
-    expect(calls(fake, "entryTotp")).toHaveLength(0);
+    expect(asked(fake)).toHaveLength(0);
     navigation.setScope(codes);
     const code = await screen.findByTestId("row-code");
     await waitFor(() => expect(code.textContent?.trim()).toBe("123 456"));
@@ -133,13 +137,11 @@ describe("codes view", () => {
 
   it("a_code_that_cannot_be_made_leaves_the_row_without_one_and_without_a_toast", async () => {
     const fake = backend();
-    fake.handlers.entryTotp = () => {
-      throw new Error("bad secret");
-    };
+    fake.handlers.entryTotps = ({ ids }) => ids.map(() => null);
     await open(fake);
     navigation.setScope(codes);
     const code = await screen.findByTestId("row-code");
-    await waitFor(() => expect(calls(fake, "entryTotp")).toHaveLength(1));
+    await waitFor(() => expect(asked(fake)).toHaveLength(1));
     expect(code.textContent?.trim()).toBe("");
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -151,6 +153,61 @@ describe("codes view", () => {
     await fake.emit("sessionChanged", { ...fake.state.session, state: "locked" });
     await waitFor(() => expect(screen.queryByTestId("row-code")).toBeNull());
     expect(document.body.textContent).not.toContain("123 456");
+  });
+
+  const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  async function setHidden(hidden: boolean) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: hidden ? "hidden" : "visible" });
+    await fireEvent(document, new Event("visibilitychange"));
+  }
+
+  it("a_deleted_row_never_asks_for_its_code_while_the_codes_are_loading", async () => {
+    const { fake } = await open(backend([{ id: "e-bin", title: "Old bank", modified: 1, hasTotp: true, groupId: BIN_GROUP_ID, inRecycleBin: true }]));
+    navigation.setScope({ kind: "category", category: "deleted" });
+    await waitFor(() => expect(option(/Old bank/)).toBeTruthy());
+    const answer = fake.handlers.entryList;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    fake.handlers.entryList = async (args) => {
+      await gate;
+      return answer(args);
+    };
+    navigation.setScope(codes);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(option(/Old bank/)).toBeTruthy();
+    expect(screen.queryByTestId("row-code")).toBeNull();
+    expect(asked(fake)).toHaveLength(0);
+    release();
+    await waitFor(() => expect(screen.getByTestId("row-code").textContent).toContain("123 456"));
+    expect(screen.queryByRole("option", { name: /Old bank/ })).toBeNull();
+    expect(JSON.stringify(asked(fake).map((c) => c.args))).not.toContain("e-bin");
+  });
+
+  it("codes_stop_and_go_while_the_window_is_hidden_and_come_back_with_it", async () => {
+    fakeTime();
+    const { fake } = await open();
+    navigation.setScope(codes);
+    await waitFor(() => expect(screen.getByTestId("row-code").textContent).toContain("123 456"));
+    const before = asked(fake).length;
+    await setHidden(true);
+    expect(screen.getByTestId("row-code").textContent?.trim()).toBe("");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(asked(fake)).toHaveLength(before);
+    await setHidden(false);
+    await waitFor(() => expect(screen.getByTestId("row-code").textContent).toContain("123 456"));
+    expect(asked(fake)).toHaveLength(before + 1);
+  });
+
+  it("an_expired_code_goes_before_its_replacement_arrives", async () => {
+    fakeTime();
+    const { fake } = await open();
+    navigation.setScope(codes);
+    await waitFor(() => expect(screen.getByTestId("row-code").textContent).toContain("123 456"));
+    const never = new Promise<never>(() => {});
+    fake.handlers.entryTotps = () => never;
+    await vi.advanceTimersByTimeAsync(12_000);
+    await waitFor(() => expect(asked(fake)).toHaveLength(2));
+    expect(screen.getByTestId("row-code").textContent?.trim()).toBe("");
   });
 
   it("passes_axe", async () => {
