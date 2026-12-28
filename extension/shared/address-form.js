@@ -3,12 +3,14 @@
 // chosen again so a delayed native reply cannot fill a replacement or new scope.
 var mypassAddressForm = (() => {
   const formDetection = typeof require === 'function' ? require('./form-detection.js') : mypassFormDetection;
+  const formSections = typeof require === 'function' ? require('./form-sections.js') : mypassFormSections;
+  const phoneField = typeof require === 'function' ? require('./phone-field.js') : mypassPhoneField;
   const fields = {
     name: 'fullName', 'given-name': 'givenName', 'family-name': 'familyName',
     organization: 'organization', 'address-line1': 'addressLine1',
     'address-line2': 'addressLine2', 'address-level2': 'city',
     'address-level1': 'region', 'postal-code': 'postalCode',
-    country: 'countryCode', 'country-name': 'countryName', tel: 'phone', email: 'email'
+    country: 'countryCode', 'country-name': 'countryName', tel: 'phone', 'tel-national': 'phone', 'tel-country-code': 'phone', email: 'email'
   };
   const streetTokens = new Set(['street-address', 'address-line1', 'address-line2']);
   const placeTokens = new Set(['address-level2', 'address-level1', 'postal-code']);
@@ -18,7 +20,8 @@ var mypassAddressForm = (() => {
 
   function parse(autocomplete, control) {
     if (['', 'on', 'off'].includes(autocomplete)) {
-      const hint = formDetection.addressFieldHint(control);
+      const hint = phoneField.isDialControl(control) ? { token: 'tel-country-code', purpose: '' }
+        : formDetection.addressFieldHint(control);
       return hint && { ...hint, section: '', explicit: false };
     }
     const tokens = autocomplete.split(/\s+/);
@@ -26,7 +29,7 @@ var mypassAddressForm = (() => {
     if (/^section-\S+$/.test(tokens[0])) section = tokens.shift();
     if (tokens[0] === 'shipping' || tokens[0] === 'billing') purpose = tokens.shift();
     if (['home', 'work', 'mobile', 'fax', 'pager'].includes(tokens[0])
-      && ['tel', 'email'].includes(tokens[1])) tokens.shift();
+      && ['tel', 'tel-national', 'tel-country-code', 'email'].includes(tokens[1])) tokens.shift();
     if (tokens.length !== 1 || !(Object.hasOwn(fields, tokens[0]) || tokens[0] === 'street-address')) return null;
     return { token: tokens[0], section, purpose, explicit: true };
   }
@@ -108,6 +111,7 @@ var mypassAddressForm = (() => {
 
   function addressGroups(owner, controls) {
     const scopes = new Map();
+    const sections = formSections.assign(controls.map(({ node, token }) => ({ node, kind: token })));
     const explicitScopes = controls.filter((item) => item.explicit);
     const purposes = new Set(controls.map((item) => item.purpose).filter(Boolean));
     for (const item of controls) {
@@ -119,7 +123,13 @@ var mypassAddressForm = (() => {
         const keys = new Set(compatible.map((other) => other.section + '|' + other.purpose));
         if (keys.size === 1) ({ section, purpose } = compatible[0]);
       }
-      const key = section + '|' + purpose;
+      // Legends, headings and containers tell apart the fields no token or hint assigned.
+      let key = section + '|' + purpose;
+      if (!section && !purpose) {
+        const assigned = sections.get(item.node);
+        purpose = /\|(shipping|billing)(?:#|$)/.exec(assigned)?.[1] || '';
+        if (assigned) key = assigned.replace(/^#/, '|#');
+      }
       if (!scopes.has(key)) scopes.set(key, { owner, key, purpose, controls: [] });
       scopes.get(key).controls.push(item);
     }
@@ -179,7 +189,10 @@ var mypassAddressForm = (() => {
     return selected === defaultOption;
   }
 
+  const phoneTokens = new Set(['tel', 'tel-national']);
+
   function valueFor(control, address) {
+    if (control.token === 'tel-country-code') return phoneField.dialValue(control.node, address.phone, address);
     let value = control.token === 'street-address'
       ? [address.addressLine1, address.addressLine2].filter((part) => typeof part === 'string' && part.trim()).join(control.node.tagName.toLowerCase() === 'textarea' ? '\n' : ', ')
       : address[fields[control.token]];
@@ -236,9 +249,14 @@ var mypassAddressForm = (() => {
     // A country change can synchronously populate a region select. Defer
     // that select until after the country regardless of their DOM order.
     const dependentRegion = (control) => control.token === 'address-level1' && control.node.tagName === 'SELECT';
-    const fillOrder = chosen.controls.some((control) => countryTokens.has(control.token))
+    const byCountry = chosen.controls.some((control) => countryTokens.has(control.token))
       ? [...chosen.controls.filter((control) => !dependentRegion(control)), ...chosen.controls.filter(dependentRegion)]
       : chosen.controls;
+    // The number beside a dialling code depends on what that control shows, so the code goes first.
+    const isDial = (control) => control.token === 'tel-country-code';
+    const fillOrder = [...byCountry.filter(isDial), ...byCountry.filter((control) => !isDial(control))];
+    const phoneParts = chosen.controls.map((control) => ({
+      node: control.node, dial: isDial(control), phone: phoneTokens.has(control.token) }));
     let filled = 0;
     for (const control of fillOrder) {
       // input/change handlers may synchronously replace other controls. Recheck
@@ -248,7 +266,9 @@ var mypassAddressForm = (() => {
       // Earlier change handlers can repopulate a dependent select without
       // replacing its node. Match the current options now, never a cached value
       // that could clear the select after its option was removed.
-      const value = valueFor(control, profile);
+      let value = valueFor(control, profile);
+      const dial = value !== null && phoneTokens.has(control.token) ? phoneField.dialFor(control.node, phoneParts) : null;
+      if (dial) value = phoneField.numberValue(dial, value, profile);
       if (value === null || value === control.node.value) continue;
       setValue(control.node, value);
       filled += 1;

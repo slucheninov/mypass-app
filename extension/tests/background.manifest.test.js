@@ -80,6 +80,8 @@ assert.deepStrictEqual(
     'shared/page-identifier.js',
     'shared/security-watch.js',
     'shared/autofill-settings.js',
+    'shared/form-sections.js',
+    'shared/phone-field.js',
     'shared/address-form.js',
     'shared/registration-form.js',
     'shared/payment-card.js',
