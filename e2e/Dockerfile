@@ -1,11 +1,14 @@
 FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS rust
 WORKDIR /src
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY src-tauri/ src-tauri/
 COPY e2e/bridge.rs e2e/
+# Cargo compares source mtimes. A shared BuildKit target can contain newer files from a different worktree.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
+    find crates src-tauri e2e -type f -exec touch {} + && \
     cargo build --locked -p mypass-host --bin mypass-host && \
     cargo build --locked -p mypass-bridge --example browser-lab && \
     cargo clippy --locked -p mypass-bridge --example browser-lab -- -D warnings && \

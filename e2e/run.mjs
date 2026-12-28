@@ -62,6 +62,14 @@ try {
   await browser.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://otp.test:8443' });
   await browser.page.goto('https://shop.example.test:8443/plain');
   await pair();
+  const protocol = await browser.worker.evaluate(async () => {
+    const url = 'https://lab-preflight.test/';
+    const login = await sendNativeMessageWithPairing({ type: 'checkSubmittedLogin', url, username: '', password: '' });
+    const code = await sendNativeMessageWithPairing({ type: 'getAutomaticTotp', url, id: '' });
+    return [login?.message, code?.message];
+  });
+  assert.deepEqual(protocol, ['invalid request', 'entry not found or domain mismatch'],
+    'The lab bridge must recognize checkSubmittedLogin and getAutomaticTotp before scenarios run');
 
   // An optional prefix filter is for iterating on individual fixtures. Passkey get and picker
   // require passkey-create in the same run because the vault is always new.
