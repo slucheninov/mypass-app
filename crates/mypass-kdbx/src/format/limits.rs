@@ -145,8 +145,7 @@ pub const MAX_VAULT_FILE_BYTES: u64 = MAX_DECOMPRESSED_LEN + 64 * 1024 * 1024;
 /// Deepest accepted XML element nesting.
 pub(crate) const MAX_XML_DEPTH: usize = 100;
 
-/// Maximum serializable group chain depth, including the root group.
-/// Deliberately stricter than opening shallow-content chains at depths 94..97:
-/// future entries/history must remain serializable at every accepted group.
+/// Maximum group chain depth that edits and merges may create, including the root group.
+/// A pre-existing group chain can be saved if its actual XML depth fits.
 /// Reserves KeePassFile/Root and Entry/History/Entry/String/Value XML nesting.
 pub const MAX_GROUP_DEPTH: usize = MAX_XML_DEPTH - 7;

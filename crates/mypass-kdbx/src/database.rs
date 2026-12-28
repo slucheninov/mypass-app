@@ -213,7 +213,9 @@ fn check_field_len(len: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 fn validate_model(g: &Group, depth: usize, limit: usize) -> Result<()> {
-    if depth.saturating_sub(2) > crate::format::limits::MAX_GROUP_DEPTH {
+    // Imported groups can be deeper than the editing policy allows. The XML parser's cap
+    // applies to their actual serialized elements, including the Times children.
+    if depth.saturating_add(2) > crate::format::limits::MAX_XML_DEPTH {
         return Err(KdbxError::InvalidOperation("XML depth".into()));
     }
     crate::format::xml::validate_extras(&g.extra, depth, crate::format::xml::ParentKind::Group)?;
@@ -802,6 +804,31 @@ mod save_tests {
         assert_eq!(Database::open(&wire, &p).unwrap(), db);
         db.root = make_chain(94);
         assert!(matches!(db.save(&p),Err(KdbxError::InvalidOperation(ref s)) if s=="XML depth"));
+    }
+
+    #[test]
+    fn a_deep_group_tree_that_fits_the_xml_depth_can_be_resaved() {
+        let password = SecretString::from("p");
+        let mut db = make_db();
+        let mut group = Group::new("leaf", Timestamp(0));
+        for _ in 1..96 {
+            let mut parent = Group::new("parent", Timestamp(0));
+            parent.groups.push(group);
+            group = parent;
+        }
+        db.root = group;
+        // A 96-group document with normal group times reaches the XML reader's depth limit.
+        let plain = db
+            .payload(Zeroizing::new(vec![0; 64]), MAX_VAULT_CONTENT_BYTES)
+            .unwrap();
+        let (header, offset) = InnerHeader::parse(&plain).unwrap();
+        let decoded = decode::decode(&plain[offset..], &header.binaries, &mut |_| {}).unwrap();
+        assert_eq!(decoded.root, db.root);
+
+        assert_eq!(
+            Database::open(&db.save(&password).unwrap(), &password),
+            Ok(db)
+        );
     }
     #[test]
     fn unsafe_raw_extras_are_rejected_before_encoding() {
