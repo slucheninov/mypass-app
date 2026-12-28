@@ -57,8 +57,14 @@ export function scenarios(browser, bridge, artifact) {
     await field.scrollIntoViewIfNeeded();
     await field.focus();
     let icon;
+    let previous;
     try {
-      icon = await until(`inline icon for #${id}`, () => inlineIcon(scope, field), 2200);
+      icon = await until(`inline icon for #${id}`, async () => {
+        const point = await inlineIcon(scope, field);
+        const stable = point && previous && Math.abs(point.x - previous.x) <= 1 && Math.abs(point.y - previous.y) <= 1;
+        previous = point;
+        return stable ? point : null;
+      }, 2200);
     } catch (error) {
       if (!error.message.startsWith('Timed out waiting for inline icon')) throw error;
       throw new Observation(`No inline icon appeared at #${id}`);
