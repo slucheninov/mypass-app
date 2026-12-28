@@ -257,6 +257,7 @@ change is done.
   and then written. The remote save settings are kept, along with remote metadata unless edited
   locally. An over-budget replacement produces a dedicated error and leaves the live contents
   and any pending edits intact. On explicit unlock, reconciliation uses the local-open limits.
+  An edit that would nest the XML deeper than the reader accepts is refused when it is made.
   `flush` is `Ok` only when every edit is on disk. `lock` saves first and keeps the encrypted bytes when that
   save fails: a timer writes them over an unchanged file, otherwise the next unlock merges them,
   and switching vaults first writes them as an `unsaved-*` copy into the backup folder (the
@@ -275,6 +276,8 @@ change is done.
   (idle time is the larger of the wall-clock and the monotonic measure, so neither a sleep nor a
   clock set back defeats it); platform event sinks only hand events to the scheduler (`AutoLock::event_sink`),
   because a sink must never block and `lock` waits for an in-flight save.
+  A lock the session refuses (edits that cannot be encoded for recovery) is retried every 30 s
+  until it succeeds or the user is active again.
   `mypass_session::clipboard_service::ClipboardService` always schedules the clear and clears
   only through `clear_if_unchanged`, so a later copy by the user is never wiped.
 - **Platform seam.** Everything OS-specific goes through `mypass_platform::Platform` (trait objects,
