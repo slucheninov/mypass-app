@@ -247,7 +247,8 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/otp-shadow': return html('Verification in an open shadow root', '<div id="shadow"></div>', `
       document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(
         '<style>input{width:' + (searchParams.has('narrow') ? '3em' : '5em') + ';height:32px;margin:6px}</style>'
-          + form(codeBoxes, 'Verify'))};`);
+          + form(boxes('digit', 6, single, 'aria-describedby="otp-help"'), 'Verify')
+          + '<p id="otp-help">Enter the code from your authenticator app</p>')};`);
     case '/otp-in-frames': return html('Verification in two frames',
       '<iframe title="Login frame" src="/otp-next?to=/otp-token"></iframe>'
       + '<iframe title="Other frame" src="/otp-token"></iframe>');

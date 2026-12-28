@@ -93,10 +93,10 @@ var mypassOtpBoxes = (() => {
 
   function referencedTexts(node) {
     const texts = [node.getAttribute('aria-label')];
-    const doc = node.ownerDocument;
+    const scope = node.getRootNode?.() || node.ownerDocument;
     for (const name of ['aria-labelledby', 'aria-describedby']) {
       for (const id of String(node.getAttribute(name) || '').split(/\s+/).filter(Boolean)) {
-        texts.push(doc.getElementById?.(id)?.textContent);
+        texts.push(scope.getElementById?.(id)?.textContent);
       }
     }
     return texts;
