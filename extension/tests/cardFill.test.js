@@ -565,7 +565,7 @@ test("login, password and code writes skip a target that became a card field aft
   assert.equal(iconKindFits("password", el("password"), new Set(), checkoutCardNodes(doc)), false);
 });
 
-test("a popup fill rechecks the password and OTP after writing the username", () => {
+test("a popup username write cannot arm a code or fill the newly classified card fields", () => {
   const { readFileSync } = require("node:fs");
   const { createContext, runInContext } = require("node:vm");
   const { parseHtml } = require("./miniDom.js");
@@ -598,8 +598,11 @@ test("a popup fill rechecks the password and OTP after writing the username", ()
     const path = require.resolve("../" + script);
     runInContext(readFileSync(path, "utf8"), context, { filename: path });
   }
-  onMessage({ type: "applyFill", url, username: "test-user", password: "test-password", totp: "123456" }, { id: "test" });
+  let reply;
+  onMessage({ type: "applyFill", url, username: "test-user", password: "test-password", totp: "123456" },
+    { id: "test" }, (value) => { reply = value; });
 
+  assert.equal(reply?.passwordWritten, false);
   assert.equal(user.value, "test-user");
   assert.deepEqual([password.value, otp.value], ["", ""]);
 });
