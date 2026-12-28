@@ -1042,6 +1042,15 @@
   "promptAutofillSettings": {
     "message": "MyPass autofill settings"
   },
+  "promptUpdatePassword": {
+    "message": "Update password?"
+  },
+  "updatePassword": {
+    "message": "Update password"
+  },
+  "promptNeverSaveSite": {
+    "message": "Never for this site"
+  },
   "promptSavePassword": {
     "message": "Save password?"
   },
@@ -1284,7 +1293,7 @@
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt, offer and card exceptions"
+    "message": "Clear sign-in, autofill, password save and card exceptions"
   },
   "socialSignInExceptionsCleared": {
     "message": "Sign-in prompt, offer and card exceptions cleared."

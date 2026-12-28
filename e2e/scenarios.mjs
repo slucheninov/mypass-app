@@ -108,13 +108,13 @@ export function scenarios(browser, bridge, artifact) {
       (await closedButtons(browser.pageCdp, menu)).some(button => button.text.includes('Lab alice')));
     await page.screenshot({path: artifact('login-inline-menu.png')});
     await shadowClick(browser, menu, /Lab alice/);
-    return values(page, { user: '', pass: credentials.pass });
+    return values(page, credentials);
   });
   test('login-inline-full-form', 'One inline choice fills both login fields', async () => {
     await go('/tokens');
     await inline('pass');
     return values(page, credentials);
-  }, gap(/^user=""[,]/, 'The inline action writes only the selected control by design.'));
+  });
   test('login-popup', 'Visible toolbar popup fills login', async () => {
     await go('/tokens');
     const popup = await browser.popup();
@@ -124,7 +124,8 @@ export function scenarios(browser, bridge, artifact) {
     return values(page, credentials);
   });
   test('login-shortcut', 'Browser keyboard shortcut opens popup and fills', async () => {
-    await go('/tokens');
+    // Use a GET form so the page's proactive sign-in sheet does not compete with the toolbar.
+    await go('/tokens-get');
     await fillPopup('Lab alice', { viaKeyboard: true });
     return values(page, credentials);
   });
@@ -132,7 +133,7 @@ export function scenarios(browser, bridge, artifact) {
   test('login-subdomain', 'PSL match on a different subdomain', async () => {
     await go('/tokens', 'auth.example.test');
     await inline('pass');
-    await values(page, { user: '', pass: credentials.pass });
+    await values(page, credentials);
     return 'A Login stored for example.test filled the password on auth.example.test';
   });
   test('login-http-refused', 'HTTP page refused', async () => {
@@ -160,8 +161,6 @@ export function scenarios(browser, bridge, artifact) {
   test('login-token', 'Autocomplete username/current-password tokens', async () => {
     await go('/tokens');
     await inline('user');
-    await values(page, { user: credentials.user, pass: '' });
-    await inline('pass');
     return values(page, credentials);
   });
   test('login-steps-inline', 'Username-first on the same document', async () => {
@@ -180,6 +179,50 @@ export function scenarios(browser, bridge, artifact) {
     await page.waitForURL('**/steps-password');
     await inline('pass');
     return values(page, { pass: credentials.pass });
+  });
+  test('login-continuation-order', 'Selected account is first on the same-site password step', async () => {
+    await go('/steps-user', 'shop.multi.test');
+    await inline('user', /Lab bob/);
+    await values(page, { user: 'bob' });
+    await go('/steps-password', 'auth.multi.test');
+    await openInline('pass');
+    const rows = await until('two candidate rows', async () => {
+      const buttons = (await closedButtons(browser.pageCdp, menu)).filter(button => button.text.includes('Lab '));
+      return buttons.length === 2 ? buttons : false;
+    });
+    assert.match(rows[0].text, /Lab bob/);
+    await values(page, { pass: '' });
+    await shadowClick(browser, menu, /Lab bob/);
+    return values(page, { pass: 'bob-lab-password' });
+  });
+  test('login-continuation-wrong-host', 'Another matching site keeps its normal account order', async () => {
+    await go('/steps-user', 'multi.test');
+    await inline('user', /Lab bob/);
+    await values(page, { user: 'bob' });
+    await go('/steps-password', 'other-login.test');
+    await openInline('pass');
+    const rows = await until('two candidate rows', async () => {
+      const buttons = (await closedButtons(browser.pageCdp, menu)).filter(button => button.text.includes('Lab '));
+      return buttons.length === 2 ? buttons : false;
+    });
+    assert.match(rows[0].text, /Lab alice/);
+    return values(page, { pass: '' });
+  });
+  test('login-edited-fields', 'Preserve an edited companion and isolate two native forms', async () => {
+    await go('/two-login-forms');
+    await page.locator('#user').fill('typed-account');
+    await inline('pass');
+    await values(page, { user: 'typed-account', pass: credentials.pass, 'other-user': '', 'other-pass': '' });
+    await page.locator('#other-pass').fill('typed-password');
+    await inline('other-user');
+    await values(page, { user: 'typed-account', pass: credentials.pass, 'other-user': 'alice', 'other-pass': 'typed-password' });
+    await inline('other-pass');
+    return values(page, { user: 'typed-account', pass: credentials.pass, 'other-user': 'alice', 'other-pass': credentials.pass });
+  });
+  test('login-revalidate-companion', 'An input event can invalidate the companion before its write', async () => {
+    await go('/replace-login-companion');
+    await inline('user');
+    return values(page, { user: 'alice', pass: '' });
   });
   test('login-late', 'SPA inserts its form after load', async () => {
     await go('/late');
@@ -201,19 +244,16 @@ export function scenarios(browser, bridge, artifact) {
   test('login-loose', 'Login controls outside a form', async () => {
     await go('/loose');
     await inline('user');
-    await inline('pass');
     return values(page, credentials);
   });
   test('login-shadow', 'Login in open shadow DOM', async () => {
     await go('/shadow');
-    try {
-      await inline('pass');
-    } catch (error) {
-      if (error instanceof Observation) await values(page, { user: '', pass: '' });
-      throw error;
-    }
-    return values(page, { pass: credentials.pass });
-  }, gap(/^No inline icon appeared at #pass$/, 'Document-level discovery omits controls inside the open shadow root.'));
+    await inline('pass');
+    await values(page, credentials);
+    await page.locator('#insert-shadow').click();
+    await inline('late-pass');
+    return values(page, { 'late-user': 'alice', 'late-pass': credentials.pass });
+  });
   test('login-frame', 'Login in a same-origin iframe', async () => {
     await go('/frame');
     const frame = page.frameLocator('iframe');
@@ -229,12 +269,12 @@ export function scenarios(browser, bridge, artifact) {
       return ['alice', 'bob'].every(name => buttons.some(button => button.text.includes('Lab ' + name)));
     });
     await shadowClick(browser, menu, /Lab bob/);
-    return values(page, { user: '', pass: 'bob-lab-password' });
+    return values(page, { user: 'bob', pass: 'bob-lab-password' });
   });
   test('login-change', 'Current password fill preserves new and confirm', async () => {
     await go('/change', 'change.test');
     await inline('pass');
-    return values(page, { user: '', pass: credentials.pass, new: '', confirm: '' });
+    return values(page, { ...credentials, new: '', confirm: '' });
   });
   test('login-generated', 'Registration fills generated and confirmation passwords', async () => {
     await go('/signup', 'register.test');
@@ -245,22 +285,35 @@ export function scenarios(browser, bridge, artifact) {
     return `Generated ${password.length} characters and filled both password controls`;
   });
 
-  async function submitLogin(host, password, expectedPrompt = true) {
-    await go('/save-inline', host);
+  let lastLoginSubmit = 0;
+  async function submitLogin(host, password, expectedPrompt = true, path = '/save-inline', username = 'alice') {
+    await go(path, host);
     await page.locator('#pass').focus();
     await until('the extension initialized on the password control', () => inlineIcon(page, page.locator('#pass')));
-    await page.locator('#user').fill('alice');
-    await page.locator('#pass').fill(password);
+    await page.locator('#user').fill(username);
+    if (path === '/change-inline') {
+      await page.locator('#new').fill(password);
+      await page.locator('#confirm').fill(password);
+    }
+    await page.locator('#pass').fill(path === '/change-inline' ? credentials.pass : password);
+    // Independent cases share a tab. Exercise each outside the compare throttle, except the
+    // repeated-submission tests which explicitly issue multiple attempts from one gesture.
+    await sleep(Math.max(0, 2550 - (Date.now() - lastLoginSubmit)));
+    lastLoginSubmit = Date.now();
+    const previous = await browser.worker.evaluate(async () => {
+      const records = (await chrome.storage.session.get('pendingPrompts')).pendingPrompts || [];
+      return records.filter(record => record.kind === 'saveLogin').map(record => record.id);
+    });
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.locator('#submitted').waitFor();
     let pending;
     try {
       pending = await until('a save record for this form', () =>
-        browser.worker.evaluate(async url => {
+        browser.worker.evaluate(async ids => {
           const records = (await chrome.storage.session.get('pendingPrompts')).pendingPrompts || [];
-          const record = records.find(record => record.kind === 'saveLogin' && record.pageUrl === url);
+          const record = records.find(record => record.kind === 'saveLogin' && !ids.includes(record.id));
           return record?.id;
-        }, page.url()), expectedPrompt ? 3500 : 1600);
+        }, previous), expectedPrompt ? 3500 : 1600);
     } catch (error) {
       if (!error.message.startsWith('Timed out waiting for a save record')) throw error;
       throw new Observation('Submitted login completed without a visible save/update prompt');
@@ -271,7 +324,7 @@ export function scenarios(browser, bridge, artifact) {
     if (window || toolbar) {
       const popup = await browser.popup({ open: false, prompt: !!window });
       try {
-        await popup.locate('.pc-card h1', 'Save');
+        await popup.locate('.pc-card h1');
         return popup;
       } catch (error) {
         if (!error.message.startsWith('Timed out waiting for popup control')) throw error;
@@ -287,7 +340,7 @@ export function scenarios(browser, bridge, artifact) {
     }), pending);
     browser.warnings.push('Lab opened the real prompt-window fallback for the submitted login.');
     const popup = await browser.popup({ open: false, prompt: true });
-    await popup.locate('.pc-card h1', 'Save');
+    await popup.locate('.pc-card h1');
     return popup;
   }
 
@@ -302,21 +355,57 @@ export function scenarios(browser, bridge, artifact) {
   test('login-update', 'Changed password offers updating an existing Login', async () => {
     const popup = await submitLogin('change.test', 'changed-fixture-password');
     await popup.locate('.pc-card button', 'Update');
-    return 'An Update action was offered';
-  }, gap(/Submitted login completed without a visible save\/update prompt/, 'Ordinary form submission only offers a save when no Login matches.'));
-  test('login-never-save', 'Never save choice on login prompt', async () => {
-    const popup = await submitLogin('never.test', 'never-fixture-password');
-    const buttons = await popup.evaluate('[...document.querySelectorAll(".pc-card button")].map(b => b.textContent.trim())');
-    if (!buttons.some(button => /never/i.test(button))) throw new Observation(`Login prompt actions: ${buttons.join(', ')}`);
-    await popup.click('.pc-card button', 'Never');
+    const cursor = bridge.events.length;
+    await popup.click('.pc-card button', 'Update password');
+    await bridge.event('loginProposal', cursor);
+    return 'Update password reached the desktop review';
+  });
+  test('login-update-post', 'A same-origin form POST still offers an update after navigation', async () => {
+    const popup = await submitLogin('change.test', 'posted-new-password', true, '/plain');
+    await popup.locate('.pc-card button', 'Update password');
+    await popup.click('.pc-card button', 'Not now');
+    return 'The password update survived the same-origin landing';
+  });
+  test('login-update-new-password', 'Password change compares the new password', async () => {
+    const popup = await submitLogin('change.test', 'different-new-password', true, '/change-inline');
+    await popup.click('.pc-card button', 'Not now');
+    return 'An unchanged current password and changed new password offered an update';
+  });
+  for (const [id, label, password, path] of [
+    ['unchanged', 'Unchanged password', credentials.pass, '/save-inline'],
+    ['rejected', 'Visibly rejected password', 'wrong-guess', '/rejected-login'],
+    ['repeated', 'A script-driven repeated submit', 'different-guess', '/repeated-login'],
+  ]) {
+    test('login-update-' + id, label + ' offers no prompt', async () => {
+      await assert.rejects(submitLogin('change.test', password, false, path), Observation);
+      return 'No prompt was created';
+    });
+  }
+  test('login-update-locked', 'A locked vault refuses login evaluation', async () => {
+    await bridge.command('lock');
     try {
-      await submitLogin('never.test', 'another-fixture-password', false);
-    } catch (error) {
-      if (error instanceof Observation) return 'Never suppressed the next prompt on the same host';
-      throw error;
-    }
-    throw new Observation('A second login prompt appeared after choosing Never');
-  }, gap(/Login prompt actions: Save, Not now/, 'The save-password prompt has a global toggle and no per-host Never action.'));
+      await assert.rejects(submitLogin('change.test', 'different-password', false), Observation);
+      return 'No prompt was created while locked';
+    } finally { await bridge.command('unlock'); }
+  });
+  test('login-save-unknown-username', 'Unknown username on a matching site remains a new Login', async () => {
+    const popup = await submitLogin('change.test', 'unrelated-password', true, '/save-inline', 'unknown');
+    await popup.locate('.pc-card button', 'Save');
+    return 'A new Login was offered';
+  });
+  test('login-never-save', 'Never suppresses saves and Clear exceptions restores them', async () => {
+    const popup = await submitLogin('never.test', 'never-fixture-password');
+    await popup.click('.pc-card button', 'Never for this site');
+    await assert.rejects(submitLogin('never.test', 'another-fixture-password', false), Observation);
+    await go('/tokens');
+    const preferences = await browser.popup();
+    await preferences.click('#more-menu-btn');
+    await preferences.click('#clear-social-sign-in-never-ask');
+    const restored = await submitLogin('never.test', 'after-clear-password');
+    await restored.locate('.pc-card button', 'Save');
+    await restored.click('.pc-card button', 'Not now');
+    return 'The site exception suppressed a second prompt and the popup cleared it';
+  });
 
   async function unlockPopup(popup) {
     await popup.type('#unlock-password', PASSWORD);
@@ -336,7 +425,7 @@ export function scenarios(browser, bridge, artifact) {
     await sleep(1000);
     assert.ok(!(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /offer on this site/i.test(button.label)));
     await inline('pass');
-    await values(page, { user: '', pass: credentials.pass });
+    await values(page, credentials);
     return 'The site offer stayed suppressed on reload and explicit inline fill still worked';
   });
 
@@ -348,7 +437,7 @@ export function scenarios(browser, bridge, artifact) {
       await unlockPopup(popup);
       await browser.closePopup();
       await inline('pass');
-      await values(page, { user: '', pass: credentials.pass });
+      await values(page, credentials);
       return 'Password unlock restored the popup Login list and the inline menu filled the password';
     } finally { await bridge.command('unlock'); }
   });
@@ -359,13 +448,12 @@ export function scenarios(browser, bridge, artifact) {
       await openInline('pass');
       const cursor = bridge.events.length;
       await shadowClick(browser, menu, /Unlock MyPass/i);
-      await bridge.event('unlockRequested', cursor);
-      const popup = await browser.popup({open: false}).catch(() => null);
-      if (!popup) throw new Observation('Inline Unlock requested the native app, with no browser password prompt');
+      const popup = await browser.popup({open: false});
+      assert.ok(!bridge.events.slice(cursor).some(event => event.event === 'unlockRequested'));
       await unlockPopup(popup);
       return 'Inline Unlock opened a browser password prompt and unlocked the vault';
     } finally { await bridge.command('unlock'); }
-  }, gap(/Inline Unlock requested the native app, with no browser password prompt/, 'Page Unlock asks the desktop app to show its unlock window.'));
+  });
 
   test('otp-single', 'TOTP single field found by label and name', async () => {
     await go('/otp-label', 'otp.test');

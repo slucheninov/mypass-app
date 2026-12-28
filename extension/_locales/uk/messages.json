@@ -1038,6 +1038,15 @@
   "promptAutofillSettings": {
     "message": "Параметри автозаповнення MyPass"
   },
+  "promptUpdatePassword": {
+    "message": "Оновити пароль?"
+  },
+  "updatePassword": {
+    "message": "Оновити пароль"
+  },
+  "promptNeverSaveSite": {
+    "message": "Ніколи для цього сайту"
+  },
   "promptSavePassword": {
     "message": "Зберегти пароль?"
   },
@@ -1279,7 +1288,7 @@
     "message": "Не вдалося оновити цей запит про вхід."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Очистити винятки для запитів і пропозицій входу та для карток"
+    "message": "Очистити винятки для входу, автозаповнення, збереження паролів і карток"
   },
   "socialSignInExceptionsCleared": {
     "message": "Винятки для запитів і пропозицій входу та для карток очищено."

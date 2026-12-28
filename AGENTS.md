@@ -59,7 +59,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF8), and the payment card checks (PC1 to PC8) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF8), the payment card checks (PC1 to PC8), and the login checks (LG1 to LG4) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -564,9 +564,7 @@ change is done.
   own settings and behavior.
 
   - **Residual risks (owner-accepted).** Before a click, the existing field icon depends on the
-    page's fields and local preferences. The existing page-load lookup uses matches internally for
-    duplicate-save suppression while leaving that icon independent of the result. The offer's host
-    appears only on a match, so a site can passively learn that a matching Login exists. It can observe
+    page's fields and local preferences. The offer's host appears only on a match, so a site can passively learn that a matching Login exists. It can observe
     host geometry, which may reveal details about the list. Summary text appears as CSS generated
     content in the closed shadow root, so `window.find()` cannot match it. A compromised renderer
     can read it. The page can remove or cover the card. Occlusion reports lag by about 100 ms plus
@@ -581,6 +579,55 @@ change is done.
     recall data already resolved. The worker and content script drop replies when they observe a
     revocation or the form intent has expired. If a reply expires after 60 seconds or fails the
     page recheck, the bridge may already have recorded entry use and a password sign-in.
+
+- **Browser login fill and save.** A trusted inline Login choice fills the clicked field and the
+  one eligible companion in the same native form, or the nearest unambiguous formless group within
+  four ancestors. Each write rechecks the document, route, visible writable control, live role and
+  group. A clicked current-password field may have a unique replacement in the same form by id or
+  name and role. A companion must be the original control. A nonempty companion is preserved unless
+  it still holds the extension's previous fill and has had no trusted edit since. Saved credentials
+  never go into new or confirmation password, checkout, or OTP controls through a Login choice.
+  Selecting a code from its own icon keeps the separate code-only action. Inline Login selection
+  leaves submission to the user. The worker remembers a username-only selection id and source URL
+  for 90 seconds, up to 128 tabs in memory. An observed lock or pairing change clears it. The bridge
+  promotes the selected account for a password step only when both HTTPS URLs share the same
+  PSL-based matching site and the account is still a valid matching Login with a password.
+  The visible tab can discover open shadow roots once per second and on debounced mutations. One
+  walk inspects at most 4,096 elements across light and shadow DOM, observes up to 24 open roots,
+  and descends at most six shadow levels. Detection and fill run within the control's root,
+  including the shared checkout, OTP and registration identity classifiers. Closed roots are
+  opaque. The inline Unlock action tries the extension toolbar popup in the active, focused tab's
+  window, then uses the existing desktop unlock request if Chromium refuses it. The website never
+  hosts the master-password input.
+
+  An ordinary sign-in or password change needs a trusted same-form submit gesture, live activation,
+  and a password that still matches the last trusted edit in that control. Each gesture is consumed
+  once. A password change compares the new password, with any visible confirmation fields agreeing.
+  The worker checks for visible rejection after 650 ms, then at prompt display and confirmation.
+  A visible submitted credential with `aria-invalid="true"`, or a visible alert or error with
+  recognized rejection text, suppresses the prompt. A same-origin landing can qualify. Comparison
+  is limited to one attempt per tab per 2.5 seconds and never resets the idle timer. The paired,
+  unlocked bridge compares the submitted password with live URL-matched Logins for the exact
+  username. An unchanged value and ambiguous duplicate usernames yield no prompt. An unknown
+  username yields Save. A changed value for a unique Login yields Update password and a binding
+  to the bridge instance, unlocked vault incarnation and entry. No stored password or account data
+  comes back. Only the worker receives the verdict, and it signals a waiting prompt with a toolbar
+  badge without opening a popup, changing page DOM or focusing a window.
+  The trusted popup confirmation rechecks the binding and account before sending an update into
+  the existing desktop editor. The editor's Save checks the vault incarnation inside the write
+  and records the old entry in history according to the vault's retention settings.
+  Login prompt passwords and update bindings stay in the worker's memory, at most 32 records for
+  up to 120 seconds or until the worker stops. Session storage holds only the prompt id, kind,
+  tab and expiry. Registration retains its existing signup-success evidence and prompt opener.
+  **Never for this site** covers both save and update for the canonical exact HTTPS host
+  (`loginSaveNeverHosts`, newest 500). More actions clears it with the other site exceptions.
+
+  - **Residual risks.** Sites control their sign-in UI and can hide failures or present them late
+    or in an unrecognized form. The heuristic is advisory and some valid submissions can be
+    suppressed. A hostile page can induce a real edit and submit, but a normal page cannot observe
+    the comparison result or the badge. A person who opens the extension can distinguish Save,
+    Update and no prompt. Browser internals and a compromised extension context can see captured
+    submissions. The existing autofill offer can reveal a site's matching Login before interaction.
 
 - **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
   mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text

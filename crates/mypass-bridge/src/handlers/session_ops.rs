@@ -13,7 +13,7 @@ use mypass_session::session::LockReason;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::browse::live_entries;
+use super::browse::{https_page, live_entries};
 use super::text::{
     is_clean_line, is_clean_text, MAX_OTP_CHARS, MAX_PASSWORD_CHARS, MAX_URL_CHARS,
     MAX_USERNAME_CHARS,
@@ -236,6 +236,89 @@ pub(crate) fn propose_save_login(
     Response::SaveProposalAccepted
 }
 
+/// Compare only matching live Login entries and return no stored value or account metadata. An
+/// ambiguous duplicate must be resolved in the app rather than proposing a write to either entry.
+pub(crate) fn check_submitted_login(
+    ctx: &Ctx<'_>,
+    url: &str,
+    username: &str,
+    password: &str,
+    update_binding: Option<&str>,
+) -> Response {
+    if !is_clean_line(url, MAX_URL_CHARS)
+        || !https_page(url).is_some_and(|page| page.has_host())
+        || !is_clean_line(username, MAX_USERNAME_CHARS)
+        || password.is_empty()
+        || !is_clean_text(password, MAX_PASSWORD_CHARS, false)
+    {
+        return error(INVALID);
+    }
+    let Ok((decision, incarnation, entry_id)) =
+        ctx.deps.session.with_db_and_incarnation(|db, incarnation| {
+            let candidates = credential_candidates(db, url);
+            let mut matches = candidates.iter().filter(|entry| {
+                entry.entry_type() == EntryType::Login
+                    && entry.field("UserName").unwrap_or("") == username
+            });
+            let (decision, entry_id) = match matches.next() {
+                Some(entry)
+                    if !username.is_empty()
+                        && matches.next().is_none()
+                        && entry.field("Password") != Some(password) =>
+                {
+                    let binding =
+                        format!("{}:{}", ctx.vault_binding(incarnation), entry.uuid.simple());
+                    (
+                        Response::LoginSaveNeeded {
+                            update_binding: Some(binding),
+                        },
+                        Some(entry.uuid),
+                    )
+                }
+                Some(_) => (Response::Acknowledged, None),
+                None if username.is_empty() && !candidates.is_empty() => {
+                    (Response::Acknowledged, None)
+                }
+                None => (
+                    Response::LoginSaveNeeded {
+                        update_binding: None,
+                    },
+                    None,
+                ),
+            };
+            (decision, incarnation, entry_id)
+        })
+    else {
+        return Response::Locked;
+    };
+    let Some(wanted_binding) = update_binding else {
+        return decision;
+    };
+    let (
+        Response::LoginSaveNeeded {
+            update_binding: Some(binding),
+        },
+        Some(entry_id),
+    ) = (decision, entry_id)
+    else {
+        return error("login_update_stale");
+    };
+    if binding != wanted_binding {
+        return error("login_update_stale");
+    }
+    let Some(id) = ctx.deps.session.configure_if_incarnation(incarnation, || {
+        ctx.deps.proposals.put(Proposal::UpdateLogin {
+            entry_id,
+            incarnation,
+            password: Zeroizing::new(password.to_owned()),
+        })
+    }) else {
+        return Response::Locked;
+    };
+    ctx.deps.ui.save_login_proposal(&id, url, username);
+    Response::SaveProposalAccepted
+}
+
 pub(crate) fn propose_save_totp(
     ctx: &Ctx<'_>,
     url: &str,
@@ -432,6 +515,78 @@ mod tests {
             entry_id,
             pairing,
         }
+    }
+
+    #[test]
+    fn submitted_login_comparison_is_paired_private_and_bound_to_the_unlocked_vault() {
+        let (f, _) = sample_fx();
+        let request = |pairing: Option<&str>,
+                       username: &str,
+                       password: &str,
+                       update_binding: Option<&str>| {
+            let value = serde_json::json!({
+                "type": "checkSubmittedLogin", "token": "tok", "pairing": pairing,
+                "url": GITHUB, "username": username, "password": password, "updateBinding": update_binding,
+            });
+            match serde_json::from_value(value) {
+                Ok(request) => serde_json::to_value(f.svc.handle(request)).unwrap(),
+                Err(_) => serde_json::json!({"type": "unknownRequest"}),
+            }
+        };
+        let pairing = Some(f.secret.as_str());
+        let (username, password) = f
+            .session
+            .with_db(|db| {
+                let hit = credential_candidates(db, GITHUB)
+                    .into_iter()
+                    .next()
+                    .unwrap();
+                (
+                    hit.field("UserName").unwrap().to_owned(),
+                    hit.field("Password").unwrap().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            request(None, &username, &password, None),
+            serde_json::json!({"type": "pairingRequired"})
+        );
+        assert_eq!(
+            request(pairing, &username, &password, None),
+            serde_json::json!({"type": "ok"})
+        );
+        assert_eq!(
+            request(pairing, "unknown", "changed", None),
+            serde_json::json!({"type": "loginSaveNeeded"})
+        );
+        let changed = request(pairing, &username, "changed", None);
+        let binding = changed
+            .get("updateBinding")
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        assert_eq!(changed["type"], "loginSaveNeeded");
+        assert_eq!(changed.as_object().unwrap().len(), 2);
+        assert!(f.ui.calls().is_empty());
+        f.session.lock(LockReason::Manual);
+        assert_eq!(
+            request(pairing, &username, "changed", None),
+            serde_json::json!({"type": "locked"})
+        );
+        f.session
+            .unlock(secrecy::SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert_eq!(
+            request(pairing, &username, "changed", Some(binding))["type"],
+            "error"
+        );
+        let current = request(pairing, &username, "changed", None);
+        let binding = current["updateBinding"].as_str().unwrap();
+        assert_eq!(
+            request(pairing, &username, "changed", Some(binding))["type"],
+            "saveProposalAccepted"
+        );
+        let id = last_arg(&f, "save_login_proposal");
+        assert!(format!("{:?}", f.proposals.take(&id)).starts_with("Some(Proposal::UpdateLogin"));
     }
 
     #[test]
@@ -1117,6 +1272,7 @@ mod tests {
                 token: "tok".into(),
                 url: GITHUB.into(),
                 for_popup: false,
+                inline_preference: None,
                 pairing,
             })
         };

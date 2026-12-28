@@ -6,13 +6,14 @@ does not establish how 1Password or Safari handles each synthetic HTML fixture.
 
 ## Result by scenario
 
-The case IDs also identify screenshots and rows in `results.json`. Fail means an observed
-product gap held as an expected failure in the suite.
+The case IDs also identify screenshots and rows in `results.json`. The login rows include the
+follow-up implementation and its regressions. Fail means an observed gap held as an expected
+failure in the suite.
 
 | Scenario | Result | Observed evidence |
 | --- | --- | --- |
-| `login-plain-inline` | Pass | Selecting the password icon filled the password and left username blank. |
-| `login-inline-full-form` | Fail | user="", expected "alice". |
+| `login-plain-inline` | Pass | One password-field selection filled both controls. |
+| `login-inline-full-form` | Pass | One inline selection filled the username and password of the same form. |
 | `login-popup` | Pass | The real toolbar popup filled username and password from one selection. |
 | `login-shortcut` | Pass | Ctrl+Shift+Y opened the toolbar popup and its selection filled both controls. |
 | `login-context-menu` | Not testable | The manifest has no contextMenus permission and the extension has no contextMenus registration. |
@@ -21,21 +22,32 @@ product gap held as an expected failure in the suite.
 | `login-lookalike-refused` | Pass | Both HTTPS hosts offered no saved login and both fields stayed empty. |
 | `login-token` | Pass | Username and current-password tokens were recognized and filled through their inline controls. |
 | `login-steps-inline` | Pass | Username and password filled on their respective steps after the DOM switched. |
-| `login-steps-pages` | Pass | The first document accepted username fill and the second accepted password fill. |
+| `login-steps-pages` | Pass | The first document accepted username fill and the second accepted password fill after another selection. |
+| `login-continuation-order` | Pass | A username-step choice was first on a PSL-matched sibling host. The password stayed empty until the click. |
+| `login-continuation-wrong-host` | Pass | An unrelated host with the same matching entries kept its default order. |
+| `login-edited-fields` | Pass | Two separate forms filled independently and edited companion values survived. |
+| `login-revalidate-companion` | Pass | Replacing the next target with a new-password field during an input event prevented that write. |
 | `login-late` | Pass | Both controls acquired working icons after the page inserted the form. |
 | `login-controlled` | Pass | Both values survived re-render and both controls received input and change. |
-| `login-loose` | Pass | Username and password both filled through their icons outside a form. |
-| `login-shadow` | Fail | No inline icon appeared at #pass. |
-| `login-frame` | Pass | Both fields filled through their individual inline icons in the same-origin frame. |
-| `login-multiple` | Pass | The inline list showed Alice and Bob. Selecting Bob filled his password only. |
-| `login-change` | Pass | Current password filled. New and confirmation inputs stayed empty. |
+| `login-loose` | Pass | One selection filled the two credentials in a formless group. |
+| `login-shadow` | Pass | Both fields filled in the open root and in a nested root attached after load. |
+| `login-frame` | Pass | MyPass filled both login fields in the same-origin frame. |
+| `login-multiple` | Pass | Selecting Bob filled both of his credentials. |
+| `login-change` | Pass | Username and current password filled. New and confirmation inputs stayed empty. |
 | `login-generated` | Pass | Generated 20 characters and filled both password controls. |
 | `login-save` | Pass | Real Save button produced a bridge Login proposal for MyPass review. |
-| `login-update` | Fail | Submitted login completed without a visible save/update prompt. |
-| `login-never-save` | Fail | Login prompt actions: Save, Not now. |
+| `login-update` | Pass | Changed password offered Update password, and confirmation reached desktop review. |
+| `login-update-post` | Pass | The update was available after a same-origin form POST. |
+| `login-update-new-password` | Pass | The bridge compared the new password even though the submitted current password matched. |
+| `login-update-unchanged` | Pass | The known password produced no prompt. |
+| `login-update-rejected` | Pass | A visible rejection suppressed the update. |
+| `login-update-repeated` | Pass | Script-driven repeated submits from a click outside the form produced no prompt. |
+| `login-update-locked` | Pass | The locked bridge produced no prompt. |
+| `login-save-unknown-username` | Pass | An unknown username on a site with saved credentials offered Save. |
+| `login-never-save` | Pass | Never suppressed the next prompt for the host. The popup Clear exceptions action restored it. |
 | `login-never-offer` | Pass | The site offer stayed suppressed on reload and explicit inline fill still worked. |
 | `login-popup-unlock` | Pass | Password unlock restored the popup Login list and the inline menu filled the password. |
-| `login-page-unlock` | Fail | Inline Unlock requested the native app, with no browser password prompt. |
+| `login-page-unlock` | Pass | Inline Unlock opened the toolbar password prompt. The lab unlocked the vault there. |
 | `otp-single` | Pass | Inline fill wrote the expected code to the field recognized by its name and label. |
 | `otp-token` | Pass | Inline fill wrote the expected code to the one-time-code field. |
 | `otp-split` | Fail | The first box received the entire six-digit code. The other five stayed empty. |
@@ -66,11 +78,11 @@ product gap held as an expected failure in the suite.
 | `passkey-locked` | Pass | WebAuthn reported MyPass is locked. |
 | `passkey-conditional` | Fail | Chromium reported conditional mediation unavailable while the MyPass proxy was attached. |
 
-## Ranked gaps
+## Baseline gap ranking
 
-Suggested sizes describe expected implementation scope. Competitor docs establish supported
-workflows. Exact support for split controls, frame origins, shadow roots and address sections was
-not established by those docs.
+The login follow-up closed baseline gaps 2, 6, 7, 10 and 11. The ranking preserves the
+original observations and sizing. Competitor docs establish supported workflows. They do
+not establish exact support for split controls, frame origins, shadow roots or address sections.
 
 | Rank | User effect and MyPass source | Competitor behavior | Suggested change | Size |
 | --- | --- | --- | --- | --- |

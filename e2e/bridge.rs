@@ -93,6 +93,12 @@ fn seed_vault() -> Result<Database, Box<dyn std::error::Error>> {
         let mut entry = Entry::new(now);
         entry.set_field("Title", &format!("Lab {name}"), false);
         entry.set_field("URL", &format!("https://{host}"), false);
+        if host == "multi.test" {
+            entry.string_arrays.push(mypass_kdbx::StringArray {
+                key: "KP2A_URL".into(),
+                values: vec!["https://other-login.test".into()],
+            });
+        }
         entry.set_field("UserName", name, false);
         entry.set_field("Password", &format!("{name}-lab-password"), true);
         if host == "otp.test" {

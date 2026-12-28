@@ -206,9 +206,12 @@ impl BridgeService {
         unlocked_incarnation: Option<u64>,
     ) -> Response {
         match request {
-            Request::GetCredentials { url, for_popup, .. } => {
-                browse::get_credentials(ctx, url, *for_popup)
-            }
+            Request::GetCredentials {
+                url,
+                for_popup,
+                inline_preference,
+                ..
+            } => browse::get_credentials(ctx, url, *for_popup, inline_preference.as_ref()),
             Request::GetAutofillOffer { url, .. } => browse::get_autofill_offer(ctx, url),
             Request::GetFavorites { for_popup, .. } => browse::get_favorites(ctx, *for_popup),
             Request::ListEntries {
@@ -275,6 +278,19 @@ impl BridgeService {
                 password,
                 extra_fields,
                 *username_is_email,
+            ),
+            Request::CheckSubmittedLogin {
+                url,
+                username,
+                password,
+                update_binding,
+                ..
+            } => session_ops::check_submitted_login(
+                ctx,
+                url,
+                username,
+                password.as_str(),
+                update_binding.as_deref(),
             ),
             Request::AddEntryIdentifier {
                 id,
@@ -501,7 +517,7 @@ mod tests {
     #[test]
     fn request_table_matches_wire_types() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 41);
         for (r, name) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), name);
         }
@@ -858,7 +874,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 76);
+        assert_eq!(n, 78);
     }
 
     #[test]

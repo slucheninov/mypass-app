@@ -126,6 +126,7 @@ pub fn new_model(entry_type: EntryTypeDto, group_id: Uuid) -> EntryEditModel {
         passkey: None,
         remove_passkey: false,
         passkey_ref: None,
+        browser_update_session: None,
         restore: false,
         sign_in_provider: None,
         sign_in_edit: SignInEdit::Unchanged,
@@ -241,6 +242,7 @@ pub fn edit_model(db: &Database, id: Uuid) -> Result<EntryEditModel, SessionErro
         passkey: passkey_meta(entry),
         remove_passkey: false,
         passkey_ref: passkey_fingerprint(entry),
+        browser_update_session: None,
         restore: false,
         sign_in_provider: sign_in_of(entry).map(|s| s.provider),
         sign_in_edit: SignInEdit::Unchanged,
@@ -635,10 +637,20 @@ fn apply(
 ///   This covers the entry that was deleted alone and the one deleted with its group.
 pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid, SessionError> {
     let id = model.id.as_deref().map(parse_id).transpose()?;
+    let browser_session = model
+        .browser_update_session
+        .as_deref()
+        .map(|session| {
+            if id.is_none() || model.entry_type != EntryTypeDto::Login || model.restore {
+                return Err(SessionError::NotFound);
+            }
+            session.parse::<u64>().map_err(|_| SessionError::NotFound)
+        })
+        .transpose()?;
     let group = parse_id(&model.group_id)?;
     let mode = validate(&model)?;
     let ops = resolve_ops(&model.attachment_ops)?;
-    session.mutate_tracked(|db, now| {
+    let save = |db: &mut Database, now| {
         require_not_history(db, group)?;
         if db.is_bin_or_below(group) {
             return Err(SessionError::InvalidInput("the group was deleted".into()));
@@ -659,7 +671,10 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
                 Ok((id, true))
             }
             Some(id) => {
-                find_entry(db, id)?;
+                let entry = find_entry(db, id)?;
+                if browser_session.is_some() && entry.entry_type() != EntryType::Login {
+                    return Err(SessionError::NotFound);
+                }
                 let mut failure = None;
                 let changed = db.update_entry(id, now, |entry| {
                     let before = entry.clone();
@@ -680,7 +695,13 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
                 Ok((id, changed || moved))
             }
         }
-    })
+    };
+    match browser_session {
+        Some(incarnation) => session
+            .mutate_if_incarnation(incarnation, save)?
+            .ok_or(SessionError::NotFound),
+        None => session.mutate_tracked(save),
+    }
 }
 
 // ---- reveal ----
@@ -1379,6 +1400,37 @@ mod tests {
 
     fn fx() -> Fx {
         fx_with(fast_database("T"))
+    }
+
+    #[test]
+    fn browser_password_review_preserves_history_and_cannot_save_after_reunlock() {
+        let f = fx();
+        let id = f.create(|model| {
+            model.title = "Existing account".into();
+            model.password = "old-password".into();
+        });
+        let incarnation = f.session.unlocked_incarnation().unwrap().to_string();
+        let editor = |password: &str| {
+            let mut wire = serde_json::to_value(f.model(id)).unwrap();
+            wire["password"] = serde_json::json!(password);
+            wire["browserUpdateSession"] = serde_json::json!(incarnation);
+            serde_json::from_value(wire).unwrap()
+        };
+        let stale = editor("stale-password");
+        let review = editor("new-password");
+        assert_eq!(save_entry(&f.session, review).unwrap(), id);
+        let entry = f.entry(id);
+        assert_eq!(entry.field("Password"), Some("new-password"));
+        assert_eq!(
+            entry.history.last().unwrap().field("Password"),
+            Some("old-password")
+        );
+        f.session.lock(crate::session::LockReason::Manual);
+        f.session
+            .unlock(SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert!(save_entry(&f.session, stale).is_err());
+        assert_eq!(f.entry(id).field("Password"), Some("new-password"));
     }
 
     impl Fx {

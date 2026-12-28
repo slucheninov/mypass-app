@@ -668,6 +668,10 @@ pub struct EntryEditModel {
     /// passkey stored after the editor opened (a browser replace) is never removed unseen.
     #[serde(default)]
     pub passkey_ref: Option<String>,
+    /// Present only on a browser password update. The editor may save it only in the same
+    /// unlocked session that approved the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_update_session: Option<String>,
     /// The user explicitly chose to bring this deleted entry back: when it sits in the recycle
     /// bin, a save is refused unless this is set, and then it moves the entry to `group_id`.
     #[serde(default)]

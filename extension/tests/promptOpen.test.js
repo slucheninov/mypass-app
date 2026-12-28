@@ -217,6 +217,42 @@ function dispatch(message, sender) {
   behavior.windowFocused = true;
 
 
+  // Ordinary login comparison changes the browser badge and prompt only. Repeated requests
+  // inside the per-tab throttle do not cause another bridge check or replace the pending update.
+  session = {};
+  resetLogs();
+  behavior.openPopup = 'ok';
+  behavior.nativeReply = (msg) => msg.updateBinding
+    ? { type: 'saveProposalAccepted' } : { type: 'loginSaveNeeded', updateBinding: 'bound-update' };
+  const evaluated = { ...loginRequest, evaluateLogin: true };
+  const submitted = dispatch(evaluated, contentSender());
+  const repeated = dispatch({ ...evaluated, password: 'another-attempt' }, contentSender());
+  assert.deepStrictEqual(await Promise.all([submitted, repeated]), [{ type: 'ok' }, { type: 'ok' }]);
+  assert.strictEqual(log.native.filter((msg) => msg.type === 'checkSubmittedLogin').length, 1);
+  assert.strictEqual(log.popup.length + log.windowsCreated.length, 0, 'comparison does not focus browser UI');
+  assert.ok(log.badge.includes('!'));
+  assert.ok(!JSON.stringify(session).includes(PASSWORD) && !JSON.stringify(session).includes('bound-update'));
+  const update = (await dispatch({ type: 'getPrompt', tabId: 7 }, uiSender)).prompt;
+  assert.strictEqual(update.updatePassword, true);
+  assert.ok(!JSON.stringify(update).includes(PASSWORD) && !JSON.stringify(update).includes('bound-update'));
+  assert.deepStrictEqual(await dispatch({ type: 'consumePrompt', promptId: update.id, action: 'save' }, uiSender),
+    { type: 'saveProposalAccepted' });
+  assert.strictEqual(log.native.at(-1).updateBinding, 'bound-update');
+  assert.strictEqual(log.native.at(-1).password, PASSWORD);
+
+  // Inline unlock takes the active document to the action popup, or asks the desktop on refusal.
+  resetLogs();
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender());
+  assert.deepStrictEqual(log.popup, [{ windowId: 3 }]);
+  assert.ok(!log.native.some((msg) => msg.type === 'requestUnlock'));
+  behavior.openPopup = 'reject';
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender());
+  assert.strictEqual(log.native.at(-1).type, 'requestUnlock');
+  resetLogs();
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender({ documentId: undefined }));
+  assert.strictEqual(log.popup.length + log.native.length, 0);
+  behavior.openPopup = 'ok';
+
   // --- passive 2FA (page-load / mutation sweep, no gesture): badge only, never browser UI ---
   const SEED2 = 'KRSXG5CTMVRXEZLU';
   for (const popupBehavior of ['ok', 'reject']) {

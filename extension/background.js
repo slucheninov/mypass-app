@@ -183,6 +183,7 @@ function sendNativeMessage(message, offerCurrent) {
       const state = message.type === "lockVault" && response.type === "ok"
         ? "locked" : iconStateForResponse(response);
       const vaultState = socialSignInVaultState(message, response);
+      if (vaultState === "locked" || response.type === "pairingRequired") revokeLoginUpdates();
       const cardVaultState = vaultState ?? (CARD_UNLOCKED_RESPONSES.includes(response.type) ? "unlocked" : null);
       const cardLock = cardVaultState === "unlocked" && lockRevision !== socialSignInLockRevision
         ? undefined : notePaymentCardLockState(cardVaultState);
@@ -2282,9 +2283,11 @@ async function actOnSocialSignIn(message, pageUrl, tabId, fromPopup) {
 
 async function handleSocialSignInMessage(message, sender, fromPopup) {
   if (message.type === "clearSocialSignInNeverAsk") {
-    await withSocialSignInProfile(() => withAutofillOfferProfile(() => withPaymentCardNeverList(() => writeLocalProfile({
-      [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: [], [PAYMENT_CARD_NEVER_KEY]: []
-    }))));
+    await withSocialSignInProfile(() => withAutofillOfferProfile(() => withPaymentCardNeverList(() =>
+      withPromptState(() => writeLocalProfile({
+        [SOCIAL_SIGN_IN_NEVER_ASK_KEY]: [], [AUTOFILL_OFFER_NEVER_KEY]: [], [PAYMENT_CARD_NEVER_KEY]: [],
+        [LOGIN_SAVE_NEVER_KEY]: [],
+      })))));
     return { type: "ok" };
   }
   if (message.type === "getSocialSignIn") {
@@ -2315,22 +2318,58 @@ async function handleSocialSignInMessage(message, sender, fromPopup) {
 // list is written back (deleting the key and the "!" badge when nothing is left). Every caller
 // already holds the promptStateQueue, so the write-back cannot interleave with another
 // read-modify-write.
-async function readPrompts(now) {
+const loginPromptSecrets = new Map();
+const loginSubmitClaims = new Map();
+const inlineLoginSteps = new Map();
+const LOGIN_SAVE_NEVER_KEY = "loginSaveNeverHosts";
+const LOGIN_COMPARE_INTERVAL_MS = 2500;
+const INLINE_LOGIN_STEP_MS = 90000;
+let loginUpdateEpoch = 0;
+
+function revokeLoginUpdates() {
+  loginUpdateEpoch++;
+  inlineLoginSteps.clear();
+  for (const [id, record] of loginPromptSecrets) if (record.updateBinding) loginPromptSecrets.delete(id);
+}
+
+function setRecentLoginRecord(map, tabId, record, ttl) {
+  map.delete(tabId);
+  map.set(tabId, record);
+  if (map.size > 128) map.delete(map.keys().next().value);
+  setTimeout(() => { if (map.get(tabId) === record) map.delete(tabId); }, ttl).unref?.();
+}
+
+async function readPrompts(now = Date.now()) {
   const raw = await sessionGetValue(promptRecords.PROMPT_STORAGE_KEY);
-  const live = promptRecords.prune(raw, now === undefined ? Date.now() : now);
-  if (raw !== undefined && (!Array.isArray(raw) || live.length !== raw.length)) await writePrompts(live);
+  const live = promptRecords.prune(raw, now).flatMap((record) => {
+    if (record.kind !== "saveLogin") return [record];
+    const secrets = loginPromptSecrets.get(record.id);
+    return secrets ? [secrets] : [];
+  });
+  // Also remove legacy login records from builds that stored their passwords in session storage.
+  if (raw !== undefined && (!Array.isArray(raw) || live.length !== raw.length
+    || raw.some((record) => record?.kind === "saveLogin" && Object.hasOwn(record, "payload")))) await writePrompts(live);
   return live;
 }
 
-// Writing an empty list removes the key and the "!" badge that said a prompt was waiting.
+// Login passwords and bindings live only in this worker. Session storage carries the metadata
+// used to refresh an already open popup and clean up records on expiry or tab closure.
 async function writePrompts(list) {
+  const liveIds = new Set(list.map((record) => record.id));
+  for (const id of loginPromptSecrets.keys()) if (!liveIds.has(id)) loginPromptSecrets.delete(id);
   if (!list.length) {
     await sessionRemoveKey(promptRecords.PROMPT_STORAGE_KEY);
     clearPromptBadge();
     syncPromptExpiryAlarm(list);
     return;
   }
-  await sessionSetValue(promptRecords.PROMPT_STORAGE_KEY, list);
+  const metadata = list.map((record) => {
+    if (record.kind !== "saveLogin") return record;
+    const { id, kind, tabId, expiresAt } = record;
+    loginPromptSecrets.set(id, record);
+    return { id, kind, tabId, expiresAt };
+  });
+  await sessionSetValue(promptRecords.PROMPT_STORAGE_KEY, metadata);
   syncPromptExpiryAlarm(list);
 }
 
@@ -2435,6 +2474,35 @@ async function isPromptTabVisible(record) {
   }
 }
 
+async function readLoginSaveNeverHosts() {
+  const stored = await readProfileStorage(chrome.storage.local, [LOGIN_SAVE_NEVER_KEY]);
+  return pruneSocialSignInNeverAsk(stored[LOGIN_SAVE_NEVER_KEY]);
+}
+
+async function evaluateSubmittedLogin(record) {
+  const claim = loginSubmitClaims.get(record.tabId);
+  const now = Date.now();
+  if (claim && now - claim.at < LOGIN_COMPARE_INTERVAL_MS) return false;
+  const current = { at: now };
+  setRecentLoginRecord(loginSubmitClaims, record.tabId, current, LOGIN_COMPARE_INTERVAL_MS);
+  // Give client-side errors and same-origin POST responses a chance to become visible.
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  if (loginSubmitClaims.get(record.tabId) !== current || !(await verifySubmittedLoginPage(record))) return false;
+  const epoch = loginUpdateEpoch;
+  const { username, password } = record.payload;
+  const decision = await sendNativeMessageWithPairing({
+    type: "checkSubmittedLogin", url: record.pageUrl, username, password,
+  });
+  if (decision?.type !== "loginSaveNeeded" || loginSubmitClaims.get(record.tabId) !== current
+    || epoch !== loginUpdateEpoch) return false;
+  record.evaluatedLogin = true;
+  if (typeof decision.updateBinding === "string") {
+    record.updateBinding = decision.updateBinding;
+    record.updateEpoch = epoch;
+  }
+  return true;
+}
+
 async function createPrompt(kind, message, sender) {
   if (!isContentScriptSender(sender)) return { type: "error", code: "prompt_unauthorized" };
   if (kind === "saveLogin" || kind === "saveTotp") {
@@ -2452,6 +2520,10 @@ async function createPrompt(kind, message, sender) {
     : kind === "saveTotp" ? { otpauthOrSecret: message.otpauthOrSecret } : {};
   const record = promptRecords.create(kind, sender, payload, Date.now());
   if (!record) return { type: "error", code: "prompt_rejected" };
+  const host = kind === "saveLogin" && socialSignIn.httpsHost(record.pageUrl);
+  const evaluate = kind === "saveLogin" && message.evaluateLogin === true;
+  if (kind === "saveLogin" && (!host || (await readLoginSaveNeverHosts()).includes(host)
+    || (evaluate && !(await evaluateSubmittedLogin(record))))) return { type: "ok", created: false };
   let stored = true;
   await withPromptState(async () => {
     const list = await readPrompts();
@@ -2462,7 +2534,17 @@ async function createPrompt(kind, message, sender) {
       stored = false;
       return;
     }
-    await writePrompts(promptRecords.upsert(list, record));
+    if (kind === "saveLogin" && ((await readLoginSaveNeverHosts()).includes(host)
+      || (record.updateBinding && record.updateEpoch !== loginUpdateEpoch))) {
+      stored = false;
+      return;
+    }
+    let next = promptRecords.upsert(list, record);
+    if (kind === "saveLogin") {
+      const oldest = next.filter((item) => item.kind === "saveLogin").slice(0, -32);
+      next = next.filter((item) => !oldest.includes(item));
+    }
+    await writePrompts(next);
   });
   if (!stored) return { type: "ok", created: false };
   // Who may open browser UI:
@@ -2472,7 +2554,7 @@ async function createPrompt(kind, message, sender) {
   //   saveTotp  - found by the sweep with no gesture at all: never. Badge only; the card is
   //               there when the user opens the extension.
   const mayOpen = kind === "settings"
-    || (kind === "saveLogin" && await claimAutoOpen(record.tabId, Date.now()));
+    || (kind === "saveLogin" && !evaluate && await claimAutoOpen(record.tabId, Date.now()));
   await openMyPassPrompt({ record, windowFallback: true, badgeOnly: !mayOpen });
   return { type: "ok", created: true };
 }
@@ -2558,7 +2640,7 @@ function verifyPromptDocument(record) {
 // populated while activeTab is granted (the user opened the popup on that tab); the content
 // script's report is therefore the check that always works, and tab.url must agree when present.
 // A closed tab or a tab with no MyPass content script (chrome://, error page) gives null.
-async function readLiveTopFrame(tabId) {
+async function readLiveTopFrame(tabId, checkLoginRejection = false) {
   let tab;
   try {
     tab = await chrome.tabs.get(tabId);
@@ -2566,18 +2648,26 @@ async function readLiveTopFrame(tabId) {
     return null;
   }
   if (!tab) return null;
-  const reportedUrl = await new Promise((resolve) => {
+  const report = await new Promise((resolve) => {
     try {
-      chrome.tabs.sendMessage(tabId, { type: "promptStillValid" }, { frameId: 0 }, (response) => {
-        if (chrome.runtime.lastError) { resolve(null); return; }
-        resolve(response && response.type === "ok" && typeof response.url === "string" ? response.url : null);
+      chrome.tabs.sendMessage(tabId, { type: "promptStillValid", ...(checkLoginRejection && { checkLoginRejection }) },
+        { frameId: 0 }, (response) => {
+          if (chrome.runtime.lastError) { resolve(null); return; }
+          resolve(response && response.type === "ok" && typeof response.url === "string" ? response : null);
       });
     } catch (_) {
       resolve(null);
     }
   });
-  if (!reportedUrl) return null;
-  return { reportedUrl, tabUrl: typeof tab.url === "string" ? tab.url : "" };
+  if (!report) return null;
+  return { reportedUrl: report.url, tabUrl: typeof tab.url === "string" ? tab.url : "",
+    loginRejected: report.loginRejected === true };
+}
+
+async function verifySubmittedLoginPage(record) {
+  const live = await readLiveTopFrame(record.tabId, true);
+  return !!live && !live.loginRejected && promptRecords.liveOriginMatches(record, live.reportedUrl)
+    && (!live.tabUrl || promptRecords.liveOriginMatches(record, live.tabUrl));
 }
 
 // The page check shown before a prompt is displayed (getPrompt) and again before it is used
@@ -2586,6 +2676,7 @@ async function readLiveTopFrame(tabId) {
 // within the TTL" - see promptRecords.survivesNavigation. The record keeps the URL it was
 // captured on, and that URL (not the new page's) is what the native save receives.
 async function verifyPromptPage(record) {
+  if (record.evaluatedLogin) return verifySubmittedLoginPage(record);
   if (await verifyPromptDocument(record)) return true;
   if (!promptRecords.survivesNavigation(record)) return false;
   const live = await readLiveTopFrame(record.tabId);
@@ -2677,7 +2768,7 @@ function restorePrompt(record) {
 // or two surfaces answering the same prompt cannot both save.
 async function consumePrompt(message, sender) {
   if (!isPromptUiSender(sender)) return { type: "error", code: "prompt_unauthorized" };
-  if (typeof message.promptId !== "string" || !["save", "dismiss"].includes(message.action)) {
+  if (typeof message.promptId !== "string" || !["save", "dismiss", "never"].includes(message.action)) {
     return { type: "error", code: "prompt_bad_request" };
   }
   const record = await withPromptState(async () => {
@@ -2692,12 +2783,28 @@ async function consumePrompt(message, sender) {
     return { type: "error", code: "prompt_page_changed", message: i18n.t("promptPageChangedRetry") };
   }
 
+  if (message.action === "never") {
+    const host = record.kind === "saveLogin" && socialSignIn.httpsHost(record.pageUrl);
+    if (!host) return { type: "error", code: "prompt_bad_request" };
+    try {
+      await withPromptState(async () => {
+        const hosts = await readLoginSaveNeverHosts();
+        await writeLocalProfile({ [LOGIN_SAVE_NEVER_KEY]: pruneSocialSignInNeverAsk([...hosts, host]) });
+      });
+      return { type: "ok" };
+    } catch (_) {
+      await restorePrompt(record);
+      return { type: "error", code: "prompt_failed" };
+    }
+  }
+
   let nativeMessage;
   if (record.kind === "saveLogin") {
     nativeMessage = {
-      type: "proposeSaveLogin", url: record.pageUrl,
+      type: record.updateBinding ? "checkSubmittedLogin" : "proposeSaveLogin", url: record.pageUrl,
       username: record.payload.username, password: record.payload.password
     };
+    if (record.updateBinding) nativeMessage.updateBinding = record.updateBinding;
     // A registration form's other values, checked when the record was made; the app shows them
     // for review before anything is saved.
     if (Array.isArray(record.payload.fields) && record.payload.fields.length > 0) {
@@ -2736,6 +2843,9 @@ async function consumePrompt(message, sender) {
   // running, a transient error): keep the prompt so the user can retry until it expires, rather
   // than losing a password they have not saved anywhere else.
   if (!response || response.type !== "saveProposalAccepted") {
+    if (record.updateBinding && (record.updateEpoch !== loginUpdateEpoch || response?.message === "login_update_stale")) {
+      return { type: "error", code: "prompt_gone", message: i18n.t("promptGone") };
+    }
     await restorePrompt(record);
   }
   return promptResultFor(response);
@@ -2745,6 +2855,8 @@ async function consumePrompt(message, sender) {
 function wirePromptCleanup() {
   if (chrome.tabs && chrome.tabs.onRemoved && typeof chrome.tabs.onRemoved.addListener === "function") {
     chrome.tabs.onRemoved.addListener((tabId) => {
+      loginSubmitClaims.delete(tabId);
+      inlineLoginSteps.delete(tabId);
       withPromptState(async () => {
         await writePrompts(promptRecords.removeTab(await readPrompts(), tabId));
         const claims = await sessionGetValue(PROMPT_AUTO_OPEN_KEY);
@@ -3990,11 +4102,22 @@ function wirePageOfferCleanup() {
     if (area !== "local") return;
     const pairing = changes[PAIRING_STORAGE_KEY];
     const pairingChanged = pairing && pairing.oldValue !== pairing.newValue;
-    if (pairingChanged) revokeSocialSaveCards();
+    if (pairingChanged) {
+      revokeLoginUpdates();
+      revokeSocialSaveCards();
+    }
     if (pairingChanged || changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.showCards === false) {
       void clearPaymentCards()?.catch(() => {});
     }
   });
+}
+
+async function requestInlineUnlock(sender) {
+  if (!isContentScriptSender(sender) || !socialSignIn.isHttpsUrl(sender.url) || !sender.documentId) return;
+  const source = { tabId: sender.tab.id, windowId: sender.tab.windowId, frameId: sender.frameId,
+    documentId: sender.documentId, pageUrl: sender.url };
+  if (!(await verifyPromptDocument(source)) || !(await isPromptTabVisible(source))) return;
+  if (!(await tryOpenActionPopup(source.windowId))) await sendNativeMessageWithPairing({ type: "requestUnlock" });
 }
 
 function handleRuntimeMessage(message, sender, sendResponse) {
@@ -4093,6 +4216,10 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     sendNativeMessageWithPairing(request).then(sendResponse);
     return true;
   }
+  if (message?.type === "requestInlineUnlock") {
+    requestInlineUnlock(sender).then(() => sendResponse({ type: "ok" }), () => sendResponse({ type: "error" }));
+    return true;
+  }
   if (message?.type === "launchApp") {
     if (sender?.tab || !isAddressPopup(sender)) return false;
     sendNativeMessage({ type: "launchApp" }).then(sendResponse);
@@ -4144,7 +4271,9 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   // messages for the background itself, never forwarded to the app as-is.
   if (message && (message.type === "requestPrompt" || message.type === "openMyPassSettings")) {
     const kind = message.type === "openMyPassSettings" ? "settings" : message.kind;
-    createPrompt(kind, message, sender).then(sendResponse).catch(() => sendResponse({ type: "error", code: "prompt_failed" }));
+    const done = kind === "saveLogin" && message.evaluateLogin === true
+      ? () => sendResponse({ type: "ok" }) : sendResponse;
+    createPrompt(kind, message, sender).then(done, () => done({ type: "error", code: "prompt_failed" }));
     return true;
   }
   if (message && message.type === "getPrompt") {
@@ -4344,7 +4473,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   }
 
   // Keep the inline correlation id inside the extension and derive the browse audience here.
-  const { inlineRequestId, forPopup, ...nativeMessage } = message;
+  const { inlineRequestId, forPopup, passwordStep, rememberLoginStep, inlinePreference, ...nativeMessage } = message;
   const isSiteLookup = message.type === "getCredentials";
   if ((isSiteLookup || isVaultBrowse) && !sender?.tab && isToolbarPopup(sender)) {
     nativeMessage.forPopup = true;
@@ -4361,7 +4490,16 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       return false;
     }
     nativeMessage.url = sender.url;
+    const step = passwordStep === true && sender.frameId === 0 && inlineLoginSteps.get(sender.tab.id);
+    if (step?.filled && Date.now() - step.at < INLINE_LOGIN_STEP_MS) {
+      nativeMessage.inlinePreference = { id: step.id, url: step.url };
+    }
   }
+  const remember = message.type === "fillCredential" && Number.isInteger(inlineRequestId) && rememberLoginStep === true
+    && isContentScriptSender(sender) && sender.frameId === 0 && sender.documentId
+    && socialSignIn.isHttpsUrl(sender.url) && urlMatch.fillTargetMatches(message.url, sender.url);
+  const step = remember && { id: message.id, url: sender.url, at: Date.now(), filled: false };
+  if (step) setRecentLoginRecord(inlineLoginSteps, sender.tab.id, step, INLINE_LOGIN_STEP_MS);
   if (message.type === "generatePassword") {
     const preview = message.preview === true && !(sender && sender.tab);
     readGeneratorSettings().then((settings) => {
@@ -4383,6 +4521,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   }
 
   sendNativeMessageWithPairing(nativeMessage).then((response) => {
+    if (step && response?.type === "credential" && response.username) step.filled = true;
     deliverGeneratedOrFilled(message, sender, sendResponse, response, false);
   });
 

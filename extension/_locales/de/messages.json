@@ -1038,6 +1038,15 @@
   "promptAutofillSettings": {
     "message": "MyPass-Einstellungen für das Ausfüllen"
   },
+  "promptUpdatePassword": {
+    "message": "Passwort aktualisieren?"
+  },
+  "updatePassword": {
+    "message": "Passwort aktualisieren"
+  },
+  "promptNeverSaveSite": {
+    "message": "Nie für diese Website"
+  },
   "promptSavePassword": {
     "message": "Passwort sichern?"
   },
@@ -1279,7 +1288,7 @@
     "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten löschen"
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten löschen"
   },
   "socialSignInExceptionsCleared": {
     "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten gelöscht."

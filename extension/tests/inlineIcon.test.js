@@ -996,9 +996,7 @@ const unknownPanel = buildPanelContent(fakeDocument, { panel: 'someUnknownState'
 assert.strictEqual(unknownPanel.root.children[0].textContent, 'MyPass is not running', 'an unrecognized panel value falls back to the unavailable message');
 console.log('inlineIcon.test.js: panel content OK');
 
-// resolveFillTargets — the clicked-field-only fill decision. Clicking an icon must fill ONLY
-// the field whose icon was clicked; the popup's own fill path never calls this function at
-// all (it has no clicked target and falls back to findLoginForm), so that path is unaffected.
+// Single-control projection. The production inline credential path below adds a validated companion.
 const { resolveFillTargets } = require('../content.js');
 
 function fakeFillInput(name) {
@@ -1088,7 +1086,7 @@ assert.deepStrictEqual(
 
 console.log('inlineIcon.test.js: fill targeting OK');
 
-const { createInlineFillIntent, snapshotInlineControl, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
+const { createInlineFillIntent, snapshotLoginSelection, applyInlineCredential, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
 
 // Event-listener contract for the icon builder. The fake DOM does not simulate native focus.
 test('icon_hover_does_not_request_a_panel', () => {
@@ -1107,7 +1105,9 @@ test('icon_hover_does_not_request_a_panel', () => {
 
 function passwordStep() {
   const writes = [];
-  const signIn = { isConnected: true, elements: [] };
+  const signInElements = [];
+  const signIn = Object.assign(Object.create({ elements: signInElements }), fakeScope(signInElements),
+    { isConnected: true, tagName: 'FORM' });
   const decoyInputs = [];
   const decoyForm = fakeScope(decoyInputs);
   const inputs = [];
@@ -1115,7 +1115,7 @@ function passwordStep() {
   const input = (attrs, form) => {
     const node = Object.assign(fakeInput(attrs, { form }), {
       ownerDocument: documentRef, form, isConnected: true, tagName: 'INPUT',
-      type: attrs.type, id: attrs.id, name: attrs.name, value: '',
+      type: attrs.type, id: attrs.id, name: attrs.name, value: '', getRootNode: () => documentRef,
       closest: (selector) => selector === 'form' ? form : null,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 40 }),
       dispatchEvent: (event) => {
@@ -1155,7 +1155,7 @@ const passwordPage = 'https://example.test/login';
 
 function attemptInlineFill(scene) {
   const { clickedPassword } = scene;
-  const target = snapshotInlineControl(clickedPassword, 'password');
+  const target = snapshotLoginSelection(clickedPassword, 'password');
   const intent = createInlineFillIntent();
   const requested = [];
   const select = (isTrusted) => intent.select(
@@ -1166,15 +1166,19 @@ function attemptInlineFill(scene) {
       type: 'applyFill', url: passwordPage, password: sentinelPassword, username: 'test-user',
     };
     if (requestId !== undefined) message.inlineRequestId = requestId;
-    const target = intent.take(message, page, root, now);
-    const { passwordInput, usernameInput } = resolveApplyFillTargets(message, target, root);
+    if (requestId !== undefined) {
+      const target = intent.take(message, page, root, now);
+      applyInlineCredential(message, target, root, () => page, setNativeValue);
+      return;
+    }
+    const { passwordInput, usernameInput } = resolveApplyFillTargets(message, null, root);
     if (passwordInput) setNativeValue(passwordInput, message.password);
     if (usernameInput) setNativeValue(usernameInput, message.username);
   };
   return { select, reply, requested };
 }
 
-test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replacement', () => {
+test('inline_reply_fills_the_same_form_with_the_clicked_password_or_its_unique_replacement', () => {
   for (const detach of [false, true]) {
     const scene = passwordStep();
     const { clickedPassword, replace, decoy, username, writes } = scene;
@@ -1186,8 +1190,8 @@ test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replace
     assert.equal(replacement.value, sentinelPassword);
     if (detach) assert.equal(clickedPassword.value, '');
     assert.equal(decoy.value, '');
-    assert.equal(username.value, '');
-    assert.deepStrictEqual(writes, ['password']);
+    assert.equal(username.value, 'test-user');
+    assert.deepStrictEqual(writes, ['password', 'username']);
     writes.length = 0;
     reply(inlineRequestId);
     assert.equal(writes.length, 0, 'the reply consumes the selection once');
@@ -1199,7 +1203,7 @@ test('inline_reply_accepts_query_and_fragment_changes_in_the_same_document', () 
   const { select, reply, requested } = attemptInlineFill(scene);
   select(true);
   reply(requested[0].inlineRequestId, passwordPage + '?step=2#password');
-  assert.deepEqual(scene.writes, ['password']);
+  assert.deepEqual(scene.writes, ['password', 'username']);
 });
 
 test('inline_reply_does_not_fill_the_original_password_after_it_becomes_css_hidden', () => {
@@ -1252,7 +1256,7 @@ test('inline_selection_requires_trust_and_popup_fill_remains_independent', () =>
   reply();
   assert.deepStrictEqual(scene.writes, ['decoy'], 'the popup still fills through normal form discovery');
   reply(requested[1].inlineRequestId);
-  assert.deepStrictEqual(scene.writes, ['decoy', 'password'], 'the popup did not consume the inline selection');
+  assert.deepStrictEqual(scene.writes, ['decoy', 'password', 'username'], 'the popup did not consume the inline selection');
 });
 
 test('inline_icon_and_generate_only_suppress_primary_trusted_pointer_focus', () => {

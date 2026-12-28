@@ -275,6 +275,7 @@ impl PasskeyHandler for PasskeyService {
             | Request::FillCredential { .. }
             | Request::GetTotp { .. }
             | Request::ProposeSaveLogin { .. }
+            | Request::CheckSubmittedLogin { .. }
             | Request::AddEntryIdentifier { .. }
             | Request::ProposeSaveTotp { .. }
             | Request::StartPairing { .. }

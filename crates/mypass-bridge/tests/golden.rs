@@ -48,6 +48,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 token: t(),
                 url: s("https://example.com"),
                 for_popup: false,
+                inline_preference: None,
                 pairing: None,
             },
             r#"{"type":"getCredentials","token":"tok-1","url":"https://example.com"}"#,
@@ -154,6 +155,17 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 pairing: None,
             },
             r#"{"type":"proposeSaveLogin","token":"tok-1","url":"https://x.example","username":"u","password":"p"}"#,
+        ),
+        (
+            Request::CheckSubmittedLogin {
+                token: t(),
+                url: s("https://x.example"),
+                username: s("u"),
+                password: WirePassword::new(s("p")),
+                update_binding: so("binding"),
+                pairing: so("pair"),
+            },
+            r#"{"type":"checkSubmittedLogin","token":"tok-1","url":"https://x.example","username":"u","password":"p","updateBinding":"binding","pairing":"pair"}"#,
         ),
         (
             Request::AddEntryIdentifier {
@@ -548,7 +560,7 @@ fn autofill_offer_wire_round_trip_uses_summary_only() {
 #[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 40);
+    assert_eq!(set.len(), 41);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
@@ -1062,6 +1074,18 @@ fn response_cases() -> Vec<(Response, Value)> {
         (
             Response::SaveProposalAccepted,
             json!({"type":"saveProposalAccepted"}),
+        ),
+        (
+            Response::LoginSaveNeeded {
+                update_binding: None,
+            },
+            json!({"type":"loginSaveNeeded"}),
+        ),
+        (
+            Response::LoginSaveNeeded {
+                update_binding: so("binding"),
+            },
+            json!({"type":"loginSaveNeeded","updateBinding":"binding"}),
         ),
         (Response::UnlockPresented, json!({"type":"unlockPresented"})),
         (Response::UnlockNotNeeded, json!({"type":"unlockNotNeeded"})),

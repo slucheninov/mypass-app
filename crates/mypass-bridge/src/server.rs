@@ -413,6 +413,32 @@ fn decode_password_request(frame: &[u8]) -> Option<Request> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmittedLoginRequest {
+    token: String,
+    url: String,
+    username: String,
+    password: WirePassword,
+    update_binding: Option<String>,
+    pairing: Option<String>,
+}
+
+fn decode_submitted_login_request(frame: &[u8]) -> Option<Request> {
+    if !is_json_object(frame) {
+        return None;
+    }
+    let request: SubmittedLoginRequest = serde_json::from_slice(frame).ok()?;
+    Some(Request::CheckSubmittedLogin {
+        token: request.token,
+        url: request.url,
+        username: request.username,
+        password: request.password,
+        update_binding: request.update_binding,
+        pairing: request.pairing,
+    })
+}
+
 // A card number is a secret like the master password: `cardExists` and `saveCard` are decoded
 // directly into their typed payloads, so the number goes into `WireCardNumber` without passing
 // through the generic enum buffer (an escaped digit would otherwise leave a decoded copy there
@@ -514,6 +540,7 @@ fn handle_frame(stream: &mut TcpStream, shared: &Shared, frame: &[u8], state: &m
     }
     let request = match kind.as_deref() {
         Some("unlockWithPassword") => decode_password_request(frame),
+        Some("checkSubmittedLogin") => decode_submitted_login_request(frame),
         Some("cardExists") => decode_card_exists_request(frame),
         Some("saveCard") => decode_save_card_request(frame),
         Some(_) => serde_json::from_slice(frame).ok(),

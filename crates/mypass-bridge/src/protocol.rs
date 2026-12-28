@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The wire `type` of every [`Request`] variant, in declaration order.
-pub const REQUEST_TYPES: [&str; 40] = [
+pub const REQUEST_TYPES: [&str; 41] = [
     "getCredentials",
     "getAutofillOffer",
     "getFavorites",
@@ -25,6 +25,7 @@ pub const REQUEST_TYPES: [&str; 40] = [
     "fillCredential",
     "getTotp",
     "proposeSaveLogin",
+    "checkSubmittedLogin",
     "addEntryIdentifier",
     "proposeSaveTotp",
     "startPairing",
@@ -69,7 +70,7 @@ pub(crate) fn message_type(frame: &[u8]) -> Option<Cow<'_, str>> {
         .map(|tag| tag.kind)
 }
 
-/// Master password received from the extension. Its backing string is wiped on drop.
+/// Password received from the extension. Its backing string is wiped on drop.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WirePassword(Zeroizing<String>);
 
@@ -80,6 +81,11 @@ impl WirePassword {
 
     pub fn char_len(&self) -> usize {
         self.0.chars().count()
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
     }
 
     #[cfg(feature = "server")]
@@ -159,6 +165,13 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// A username-step choice kept by the worker. The bridge checks both URLs and candidate membership.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct InlineLoginPreference {
+    pub id: String,
+    pub url: String,
+}
+
 /// A request from the extension. Every variant carries the endpoint `token`; the ones the Swift app
 /// accepts a pairing secret on end with `pairing`.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -173,6 +186,8 @@ pub enum Request {
         url: String,
         #[serde(default, skip_serializing_if = "is_false")]
         for_popup: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inline_preference: Option<InlineLoginPreference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -282,6 +297,17 @@ pub enum Request {
         /// it is also the person's email: an Address entry made from the form gets it as its email.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         username_is_email: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
+    },
+    CheckSubmittedLogin {
+        token: String,
+        url: String,
+        username: String,
+        password: WirePassword,
+        /// Present only on confirmation of an update decided by this bridge instance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update_binding: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pairing: Option<String>,
     },
@@ -547,6 +573,10 @@ pub enum Response {
         code: String,
     },
     SaveProposalAccepted,
+    LoginSaveNeeded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update_binding: Option<String>,
+    },
     UnlockPresented,
     UnlockNotNeeded,
     Unlocked,
@@ -1208,7 +1238,7 @@ mod unlock_protocol_tests {
 
     #[test]
     fn request_types_lists_40_names_ending_with_the_card_requests() {
-        assert_eq!(REQUEST_TYPES.len(), 40);
+        assert_eq!(REQUEST_TYPES.len(), 41);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
             "unlockWithDevice",

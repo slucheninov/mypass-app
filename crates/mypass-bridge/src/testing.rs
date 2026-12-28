@@ -317,6 +317,7 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             token: t(),
             url: "https://a.example".into(),
             for_popup: false,
+            inline_preference: None,
             pairing: p(),
         },
         Request::GetAutofillOffer {
@@ -390,6 +391,14 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             password: s(),
             extra_fields: Vec::new(),
             username_is_email: false,
+            pairing: p(),
+        },
+        Request::CheckSubmittedLogin {
+            token: t(),
+            url: "https://a.example".into(),
+            username: s(),
+            password: crate::protocol::WirePassword::new(s()),
+            update_binding: None,
             pairing: p(),
         },
         Request::AddEntryIdentifier {

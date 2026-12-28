@@ -557,6 +557,28 @@ fn run_md_pins_autofill_offer_checks() {
 }
 
 #[test]
+fn run_md_pins_login_checks() {
+    let run = read("RUN.md");
+    let range = "(LG1\u{2013}LG4)";
+    assert_eq!(run.matches(range).count(), 1);
+    let (_, block) = run.split_once(range).unwrap();
+    let block = block.split("\n## ").next().unwrap();
+    let mut sections = block.split("\n### LG");
+    assert!(!sections.next().unwrap().trim().is_empty());
+    for number in 1..=4 {
+        let marker = format!("\n### LG{number} ");
+        assert_eq!(run.matches(&marker).count(), 1);
+        let section = sections.next().unwrap();
+        assert!(section.starts_with(&format!("{number} ")));
+        assert!(section.contains("\n- [ ] "));
+    }
+    assert!(sections.next().is_none());
+    assert!(read("AGENTS.md")
+        .lines()
+        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("LG1 to LG4")));
+}
+
+#[test]
 fn run_md_pins_payment_card_checks() {
     let run = read("RUN.md");
     let range = "(PC1\u{2013}PC8)";

@@ -5,13 +5,15 @@
 //! gate's `is_unlocked` snapshot is never relied on for this.
 
 use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode};
-use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
+use mypass_core::matcher::{credential_candidates, registrable_domain_of, MAX_MATCH_URL_BYTES};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::{bin_id, is_history_group, EntryFields};
 use mypass_session::queries::{entry_matches, SearchScope};
 use url::Url;
 
-use crate::protocol::{AutofillOfferLogin, ExtensionCredentialSummary, Response};
+use crate::protocol::{
+    AutofillOfferLogin, ExtensionCredentialSummary, InlineLoginPreference, Response,
+};
 use crate::service::Ctx;
 use crate::views::{browse_summary, credential_summary, error, session_error_response, wire_id};
 
@@ -87,13 +89,40 @@ fn category<'a>(db: &'a Database, name: &str) -> Option<Vec<&'a Entry>> {
     Some(v)
 }
 
-pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str, for_popup: bool) -> Response {
+pub(crate) fn get_credentials(
+    ctx: &Ctx<'_>,
+    url: &str,
+    for_popup: bool,
+    preference: Option<&InlineLoginPreference>,
+) -> Response {
     let url = url.trim();
     // Matching also accepts scheme-less input. A hint requires an actual HTTPS page host.
     let page = https_page(url);
     let page_host = page.as_ref().and_then(Url::host_str);
+    let preferred_id = preference
+        .filter(|choice| {
+            if for_popup || https_page(&choice.url).is_none() || page.is_none() {
+                return false;
+            }
+            let site = registrable_domain_of(url);
+            site.is_some() && site == registrable_domain_of(&choice.url)
+        })
+        .and_then(|choice| crate::views::parse_wire_id(&choice.id));
     rows(ctx.deps.session.with_db(|db| {
-        credential_candidates(db, url)
+        let mut candidates = credential_candidates(db, url);
+        if let Some(position) = candidates.iter().position(|entry| {
+            Some(entry.uuid) == preferred_id
+                && entry.entry_type() == EntryType::Login
+                && entry
+                    .field("Password")
+                    .is_some_and(|password| !password.is_empty())
+        }) {
+            // Moving this one candidate keeps the match order of every other login.
+            if let Some(prefix) = candidates.get_mut(..=position) {
+                prefix.rotate_right(1);
+            }
+        }
+        candidates
             .into_iter()
             .map(|entry| credential_summary(entry, page_host, for_popup))
             .collect()
@@ -194,6 +223,7 @@ mod tests {
             token,
             url: url.into(),
             for_popup: false,
+            inline_preference: None,
             pairing,
         }
     }
@@ -794,7 +824,7 @@ mod tests {
         f.session.lock(LockReason::Manual);
         let ctx = f.svc.ctx_for_test();
         assert_eq!(
-            get_credentials(&ctx, "https://github.com", false),
+            get_credentials(&ctx, "https://github.com", false, None),
             Response::Locked
         );
         assert_eq!(get_favorites(&ctx, false), Response::Locked);

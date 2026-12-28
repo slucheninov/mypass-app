@@ -1,6 +1,6 @@
 // Pending in-browser prompts (save a login, save a 2FA seed, open settings). Pure functions over a
 // plain array of records, so the rules are testable without chrome.* and the service worker can
-// keep the array in chrome.storage.session.
+// keep the public metadata in chrome.storage.session.
 //
 // A record is created ONLY by the background, from a content-script message whose sender Chrome
 // authenticated (tab, frame, document, url). It holds the secret (password / seed) and nothing
@@ -217,6 +217,7 @@ var mypassPromptRecord = (function () {
     if (record.kind === 'saveLogin') {
       view.username = record.payload.username;
       view.passwordDetected = true;
+      if (record.updateBinding) view.updatePassword = true;
       // Names only: the values stay in the record until the app shows them for review.
       if (Array.isArray(record.payload.fields) && record.payload.fields.length) {
         view.fields = record.payload.fields.map(function (field) { return { kind: field.kind, label: field.label }; });

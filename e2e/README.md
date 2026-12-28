@@ -43,11 +43,15 @@ surfaces as an unexpected pass until its expected failure marker is removed.
 - Playwright drives Chromium in Xvfb. X11 sends the actual toolbar accelerator. DevTools
   reads the geometry of the extension's closed shadow DOM and sends pointer events.
   The save-login case can open the real fallback prompt window for a pending record on Xvfb.
-  Some toolbar actions are retried on this display and the result records the retry.
+  Ordinary login saves and updates signal the toolbar badge. The lab checks that the worker
+  has created prompt metadata and opens the extension's real prompt UI. Some toolbar actions are
+  retried on this display and the result records the retry.
 - The controlled-input fixture models framework value tracking and a re-render explicitly.
   Fixture WebAuthn assertions are checked with the registered public key and RP ID hash.
   Platform-native unlock, real biometrics, and the final Tauri save-proposal review are
-  outside the Linux lab.
+  outside the Linux lab. The login update case verifies that Chromium confirmation reaches the
+  bridge's desktop review request. The Rust session test separately verifies password history and
+  rejection of a stale editor save after re-unlock.
 
 The [audit](AUDIT.md) links the observed gaps to the application source. Competitor references
 are vendor documentation and were reviewed separately from the isolated browser run.

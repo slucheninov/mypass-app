@@ -25,6 +25,7 @@ impl Request {
             | Self::FillCredential { token, .. }
             | Self::GetTotp { token, .. }
             | Self::ProposeSaveLogin { token, .. }
+            | Self::CheckSubmittedLogin { token, .. }
             | Self::AddEntryIdentifier { token, .. }
             | Self::ProposeSaveTotp { token, .. }
             | Self::StartPairing { token, .. }
@@ -72,6 +73,7 @@ impl Request {
             | Self::FillCredential { pairing, .. }
             | Self::GetTotp { pairing, .. }
             | Self::ProposeSaveLogin { pairing, .. }
+            | Self::CheckSubmittedLogin { pairing, .. }
             | Self::AddEntryIdentifier { pairing, .. }
             | Self::ProposeSaveTotp { pairing, .. }
             | Self::RequestUnlock { pairing, .. }
@@ -116,6 +118,7 @@ impl Request {
             Self::FillCredential { .. } => "fillCredential",
             Self::GetTotp { .. } => "getTotp",
             Self::ProposeSaveLogin { .. } => "proposeSaveLogin",
+            Self::CheckSubmittedLogin { .. } => "checkSubmittedLogin",
             Self::AddEntryIdentifier { .. } => "addEntryIdentifier",
             Self::ProposeSaveTotp { .. } => "proposeSaveTotp",
             Self::StartPairing { .. } => "startPairing",
@@ -173,6 +176,7 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -213,6 +217,7 @@ impl Request {
     /// user gesture (a trusted click in the content script, or a popup button).
     pub fn resets_auto_lock_timer(&self) -> bool {
         match self {
+            Self::CheckSubmittedLogin { update_binding, .. } => update_binding.is_some(),
             // Gesture-gated: a popup button click (`fillCredential`, `getTotp`,
             // `proposeSaveLogin`, `proposeSaveTotp`, `passkeyCreateConfirm`,
             // `passkeyGetApprove`, `requestUnlock`, the list and search screens and the
@@ -284,6 +289,7 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -335,6 +341,7 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -390,6 +397,7 @@ impl Response {
             | Self::Credential { .. }
             | Self::Totp { .. }
             | Self::SaveProposalAccepted
+            | Self::LoginSaveNeeded { .. }
             | Self::UnlockPresented
             | Self::Unlocked
             | Self::UnlockOptions { .. }
@@ -535,6 +543,7 @@ mod tests {
             "saveCard",
         ];
         let no = [
+            "checkSubmittedLogin",
             "getCredentials",
             "cardExists",
             "getAutofillOffer",
@@ -552,7 +561,7 @@ mod tests {
             "openApp",
             "getUnlockOptions",
         ];
-        assert_eq!(yes.len() + no.len(), 40);
+        assert_eq!(yes.len() + no.len(), 41);
         assert_eq!(names_where(Request::resets_auto_lock_timer), sorted(&yes));
         let others = names_where(|r| !r.resets_auto_lock_timer());
         assert_eq!(others, sorted(&no));
@@ -562,7 +571,7 @@ mod tests {
     fn pairing_required_for_all_but_the_two_handshake_requests() {
         let no = names_where(|r| !r.requires_pairing());
         assert_eq!(no, vec!["completePairing", "startPairing"]);
-        assert_eq!(names_where(Request::requires_pairing).len(), 38);
+        assert_eq!(names_where(Request::requires_pairing).len(), 39);
     }
 
     #[test]
@@ -594,9 +603,9 @@ mod tests {
     }
 
     #[test]
-    fn name_matches_serde_tag_for_all_40() {
+    fn name_matches_serde_tag_for_all_requests() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 41);
         for (r, expected) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), expected);
             let v = serde_json::to_value(r).unwrap();
@@ -665,6 +674,9 @@ mod tests {
             },
             Response::Totp { code: "1".into() },
             Response::SaveProposalAccepted,
+            Response::LoginSaveNeeded {
+                update_binding: None,
+            },
             Response::UnlockPresented,
             Response::UnlockNotNeeded,
             Response::PasskeyProxyStatus {

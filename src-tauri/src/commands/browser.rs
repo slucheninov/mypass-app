@@ -13,6 +13,7 @@ use mypass_bridge::protocol::{BrowserDiagnosticsReport, ExtraFieldKind};
 use mypass_bridge::ui::{Proposal, ProposalExtra};
 use mypass_platform::{BrowserRegistration, NativeHostRegistrar};
 use mypass_session::dto::{AddressDto, EntryEditModel, EntryTypeDto};
+use mypass_session::session::SessionError;
 use mypass_session::{ApiError, AppCore, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -565,9 +566,32 @@ pub fn proposal_take(
             *offer_address,
             *username_is_email,
         ),
+        Proposal::UpdateLogin {
+            entry_id,
+            incarnation,
+            password,
+        } => {
+            let model = core.session.with_db_and_incarnation(|db, live| {
+                if live != *incarnation || db.is_in_recycle_bin(*entry_id) {
+                    return Err(SessionError::NotFound);
+                }
+                let mut model = mypass_session::editing::edit_model(db, *entry_id)?;
+                if model.entry_type != EntryTypeDto::Login {
+                    return Err(SessionError::NotFound);
+                }
+                model.password = password.to_string();
+                model.browser_update_session = Some(incarnation.to_string());
+                Ok(model)
+            })??;
+            Ok(BrowserProposal {
+                model,
+                extra_fields: Vec::new(),
+                address: None,
+            })
+        }
         Proposal::Totp { url, otp, entry_id } => totp_proposal(core, url, otp, *entry_id),
     };
-    if built.is_err() {
+    if built.is_err() && !matches!(proposal, Proposal::UpdateLogin { .. }) {
         // A failed read must not eat the proposal (it gets a new id; the webview shows the error).
         handle.proposals.put(proposal);
     }
@@ -1119,6 +1143,37 @@ mod tests {
         assert_eq!(model.urls, ["https://www.example.com/login"]);
         let root = f.w.core.sidebar_get().unwrap().root_group_id;
         assert_eq!(model.group_id, root);
+    }
+
+    #[test]
+    fn password_update_proposal_opens_the_existing_login_editor_and_keeps_history_on_save() {
+        let f = fixture(true);
+        let core = &f.w.core;
+        let mut model = core.entry_new_model(EntryTypeDto::Login, None).unwrap();
+        model.title = "Existing account".into();
+        model.password = "old-password".into();
+        model.username = "alice".into();
+        let entry = core.entry_save(model).unwrap();
+        let incarnation = core.session.unlocked_incarnation().unwrap();
+        let proposal = f.handle().proposals.put(Proposal::UpdateLogin {
+            entry_id: uuid::Uuid::parse_str(&entry).unwrap(),
+            incarnation,
+            password: Zeroizing::new("new-password".into()),
+        });
+        let taken = proposal_take(core, &f.state, &proposal).unwrap();
+        assert_eq!(taken.model.id.as_deref(), Some(entry.as_str()));
+        assert_eq!(taken.model.username, "alice");
+        assert_eq!(taken.model.password, "new-password");
+        assert_eq!(
+            core.entry_edit_model(&entry).unwrap().password,
+            "old-password"
+        );
+        assert_eq!(core.entry_save(taken.model).unwrap(), entry);
+        assert_eq!(
+            core.entry_edit_model(&entry).unwrap().password,
+            "new-password"
+        );
+        assert_eq!(core.entry_history(&entry).unwrap().len(), 1);
     }
 
     #[test]

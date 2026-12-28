@@ -452,6 +452,7 @@ mod tests {
             token,
             url: "https://example.com/login".into(),
             for_popup: false,
+            inline_preference: None,
             pairing,
         });
         assert!(crate::testing::credential_rows(&r).is_empty());

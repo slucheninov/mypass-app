@@ -111,11 +111,42 @@ function fixture({ pathname, searchParams, hostname }) {
   switch (pathname) {
     case '/plain': return html('Plain login', form(plain, 'Sign in', '/done'));
     case '/tokens': return html('Autocomplete login', form(login));
-    case '/save-inline': return html('Login captured in the same document', form(login) + '<output id="submitted" hidden>Local form received</output>',
-      `document.querySelector('form').addEventListener('submit', event => {
-        event.preventDefault();
-        document.querySelector('#submitted').hidden = false;
-      });`);
+    case '/tokens-get': return html('Autocomplete login with toolbar fill', form(login).replace('method="post"', 'method="get"'));
+    case '/two-login-forms': return html('Two login forms', form(login)
+      + form(login.replaceAll('id="', 'id="other-')));
+    case '/replace-login-companion': return html('Replace password on username write', form(login), `
+      document.querySelector('#user').addEventListener('input', () => {
+        const original = document.querySelector('#pass');
+        const replacement = original.cloneNode();
+        replacement.autocomplete = 'new-password';
+        original.replaceWith(replacement);
+      });
+    `);
+    case '/repeated-login':
+    case '/rejected-login':
+    case '/change-inline':
+    case '/save-inline': {
+      const capture = pathname === '/change-inline' ? login + signup.slice(signup.indexOf('<label>New password')) : login;
+      // The repeated case uses a real user click outside the form. The site tries requestSubmit
+      // twice with live activation, but neither submit came from a sign-in control.
+      const retry = '<button type="button" id="retry">Sign in</button>';
+      return html('Login captured in the same document', form(capture, pathname === '/repeated-login' ? 'Continue' : 'Sign in')
+        + (pathname === '/repeated-login' ? retry : '')
+        + '<output id="submitted" role="alert" hidden></output>', `
+        const form = document.querySelector('form');
+        document.querySelector('#retry')?.addEventListener('click', () => {
+          form.requestSubmit();
+          form.requestSubmit();
+        });
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          const result = document.querySelector('#submitted');
+          const rejected = ${pathname === '/rejected-login'};
+          result.textContent = rejected ? 'Incorrect username or password' : 'Local form received';
+          result.hidden = false;
+          if (rejected) document.querySelector('#pass').setAttribute('aria-invalid', 'true');
+        });`);
+    }
     case '/steps-inline': return html('Two steps', field('user', 'Username', 'autocomplete="username"')
       + '<button id="next">Next</button>', `
       document.querySelector('#next').onclick = () => {
@@ -155,8 +186,17 @@ function fixture({ pathname, searchParams, hostname }) {
       };
     `);
     case '/loose': return html('Formless login', `<section>${login}<button>Sign in</button></section>`);
-    case '/shadow': return html('Open shadow login', '<div id="shadow"></div>', `
-      document.querySelector('#shadow').attachShadow({mode:'open'}).innerHTML = ${JSON.stringify('<style>input{display:block;width:310px}label{display:block;margin:10px}</style>' + form(login))};
+    case '/shadow': return html('Open shadow login', '<div id="shadow"></div><button id="insert-shadow">Add a nested login</button>', `
+      const root = document.querySelector('#shadow').attachShadow({mode:'open'});
+      const layout = '<style>input{display:block;width:310px;height:32px}label{display:block;margin:10px}</style>';
+      root.innerHTML = layout + ${JSON.stringify(form(login))};
+      document.querySelector('#insert-shadow').onclick = () => {
+        const host = document.createElement('div');
+        root.appendChild(host);
+        setTimeout(() => {
+          host.attachShadow({mode:'open'}).innerHTML = layout + ${JSON.stringify(form(login.replaceAll('id="', 'id="late-')))};
+        }, 20);
+      };
     `);
     case '/frame': return html('Same-origin iframe', '<iframe title="Local login" src="/tokens"></iframe>');
     case '/change': return html('Change password', form(username + password + signup.slice(signup.indexOf('<label>New password')), 'Change password', '/done'));

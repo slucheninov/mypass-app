@@ -44,6 +44,11 @@ pub enum Proposal {
         /// The username came from the form's email field, so it is the person's email too.
         username_is_email: bool,
     },
+    UpdateLogin {
+        entry_id: Uuid,
+        incarnation: u64,
+        password: Zeroizing<String>,
+    },
     Totp {
         url: String,
         otp: Zeroizing<String>,
@@ -70,6 +75,7 @@ impl std::fmt::Debug for Proposal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Login { .. } => f.write_str("Proposal::Login { .. }"),
+            Self::UpdateLogin { .. } => f.write_str("Proposal::UpdateLogin { .. }"),
             Self::Totp { .. } => f.write_str("Proposal::Totp { .. }"),
         }
     }

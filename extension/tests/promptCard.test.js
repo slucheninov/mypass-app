@@ -14,7 +14,7 @@ function makeDoc() {
       replaceChildren() { this.children = []; },
       setAttribute(name, value) { this.attrs[name] = value; },
       addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); },
-      fire(name) { (this.listeners[name] || []).forEach((fn) => fn({})); }
+      fire(name, event = {}) { (this.listeners[name] || []).forEach((fn) => fn(event)); }
     };
     return node;
   }
@@ -74,6 +74,21 @@ const loginView = { id: 'p1', kind: 'saveLogin', origin: 'https://login.example.
   byText(rootEl, 'Not now').fire('click');
   assert.strictEqual(api.sent[1].action, 'dismiss');
   assert.strictEqual(api.doneCalls, 2);
+}
+
+// Update and Never relay only an intentional choice, never the binding or a password.
+{
+  const api = makeApi();
+  card.render(doc, rootEl, { ...loginView, updatePassword: true }, api);
+  byText(rootEl, 'Update password').fire('click');
+  byText(rootEl, 'Never for this site').fire('click');
+  assert.deepStrictEqual(api.sent, []);
+  byText(rootEl, 'Update password').fire('click', { isTrusted: true });
+  byText(rootEl, 'Never for this site').fire('click', { isTrusted: true });
+  assert.deepStrictEqual(api.sent, [
+    { type: 'consumePrompt', promptId: 'p1', action: 'save' },
+    { type: 'consumePrompt', promptId: 'p1', action: 'never' },
+  ]);
 }
 
 // --- the switch is the existing offerSaveLogin setting, not a new key ---
