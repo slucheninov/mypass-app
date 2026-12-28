@@ -857,7 +857,11 @@ pub fn passkey_details(db: &Database, id: Uuid) -> Result<Option<PasskeyDetails>
 
 /// The current TOTP code of an entry, from its own `otp` parameters (digits, period, algorithm).
 pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
-    let config = db.find_entry(id)?.totp()?;
+    entry_totp_now(db.find_entry(id)?, unix_secs)
+}
+
+fn entry_totp_now(entry: &Entry, unix_secs: u64) -> Option<TotpDto> {
+    let config = entry.totp()?;
     let code = config.code_at(unix_secs).ok()?;
     Some(TotpDto {
         code,
@@ -871,14 +875,21 @@ pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
 /// The current codes of list rows, in the order of `ids`. `None` for an entry that has no code to
 /// show in a list: unknown, without a usable secret, or in the recycle bin.
 pub fn totps_now(db: &Database, ids: &[String], unix_secs: u64) -> Vec<Option<TotpDto>> {
-    ids.iter()
-        .map(|id| {
-            let id = Uuid::parse_str(id).ok()?;
-            if db.is_in_recycle_bin(id) {
-                return None;
+    let ids: Vec<_> = ids.iter().map(|id| Uuid::parse_str(id).ok()).collect();
+    let mut missing: HashSet<_> = ids.iter().flatten().copied().collect();
+    let mut codes = HashMap::with_capacity(missing.len());
+    if !missing.is_empty() {
+        for entry in live_entries(db) {
+            if missing.remove(&entry.uuid) {
+                codes.insert(entry.uuid, entry_totp_now(entry, unix_secs));
             }
-            totp_now(db, id, unix_secs)
-        })
+            if missing.is_empty() {
+                break;
+            }
+        }
+    }
+    ids.into_iter()
+        .map(|id| id.and_then(|id| codes.get(&id).cloned().flatten()))
         .collect()
 }
 

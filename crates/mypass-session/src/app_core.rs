@@ -52,6 +52,9 @@ use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// One main-window request covers up to this many visible list rows.
+const MAX_TOTP_BATCH: usize = 256;
+
 /// The stable error code the UI localises. Serialised in camelCase.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -625,7 +628,12 @@ impl AppCore {
     /// The codes of the rows a list shows, in one request (see [`queries::totps_now`]).
     pub fn entry_totps(&self, ids: &[String]) -> Result<Vec<Option<TotpDto>>, ApiError> {
         let now = self.now_secs();
-        self.read(|db| Ok(queries::totps_now(db, ids, now)))
+        self.read(|db| {
+            if ids.len() > MAX_TOTP_BATCH {
+                return Err(SessionError::LimitExceeded("too many entry ids".into()));
+            }
+            Ok(queries::totps_now(db, ids, now))
+        })
     }
 
     /// One plain value, after an explicit click.
@@ -2279,6 +2287,23 @@ mod tests {
         assert!(shown.expires_at > (T0 * 1000) as f64);
         f.core.entry_delete(&id).unwrap();
         assert_eq!(ask(&[&id]), [None], "a deleted entry shows no code");
+    }
+
+    #[test]
+    fn list_codes_enforce_a_batch_limit_and_keep_locked_precedence() {
+        let f = fx_open();
+        let max = vec!["bad id".to_owned(); MAX_TOTP_BATCH];
+        assert_eq!(
+            f.core.entry_totps(&max).unwrap(),
+            vec![None; MAX_TOTP_BATCH]
+        );
+        let too_many = vec![String::new(); MAX_TOTP_BATCH + 1];
+        assert_eq!(
+            code(f.core.entry_totps(&too_many)),
+            ErrorCode::LimitExceeded
+        );
+        f.core.vault_lock().unwrap();
+        assert_eq!(code(f.core.entry_totps(&too_many)), ErrorCode::Locked);
     }
 
     #[test]

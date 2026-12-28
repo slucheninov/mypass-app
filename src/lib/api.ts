@@ -2,7 +2,7 @@
 // `ApiFailure` on a backend error, so a screen never handles a `{status}` result. IPC goes only
 // through bindings.ts (guarded by scaffold.test.ts); this file and the fake backend are the only
 // importers of `commands`.
-import { commands, type ApiError, type ErrorCode } from "./bindings";
+import { commands, type ApiError, type ErrorCode, type TotpDto } from "./bindings";
 import { t } from "./i18n/index.svelte";
 
 /** A backend failure: `code` drives the localised message, `detail` is English diagnostics. */
@@ -101,6 +101,16 @@ async function shortcutConflictsTake() {
   }
 }
 
+async function entryTotps(ids: string[]): Promise<(TotpDto | null)[]> {
+  // Matches MAX_TOTP_BATCH in AppCore. Keep order if a surface shows more than one batch.
+  const maxBatch = 256;
+  const codes: (TotpDto | null)[] = [];
+  for (let start = 0; start < ids.length; start += maxBatch) {
+    codes.push(...(await call(commands.entryTotps(ids.slice(start, start + maxBatch)))));
+  }
+  return codes;
+}
+
 /** One typed, already unwrapped async function per command. */
 export const api = {
   appHomeDir: wrap(commands.appHomeDir),
@@ -149,7 +159,7 @@ export const api = {
   entrySave: wrap(commands.entrySave),
   entrySetFavorite: wrap(commands.entrySetFavorite),
   entryTotp: wrap(commands.entryTotp),
-  entryTotps: wrap(commands.entryTotps),
+  entryTotps,
   generatorCopy: wrap(commands.generatorCopy),
   generatorUse: wrap(commands.generatorUse),
   generatorGenerate: wrap(commands.generatorGenerate),
