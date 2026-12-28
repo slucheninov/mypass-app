@@ -507,15 +507,15 @@ export function scenarios(browser, bridge, artifact) {
   test('login-never-offer', 'Never offer sign-in on this host', async () => {
     await go('/tokens', 'offer.test');
     await until('the automatic sign-in offer', async () =>
-      (await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /offer on this site/i.test(button.label)));
+      (await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /^Never for this site$/.test(button.label)));
     await sleep(700);
-    await shadowClick(browser, 'page-sheet', /offer on this site/i);
+    await shadowClick(browser, 'page-sheet', /^Never for this site$/);
     await until('the offer to dismiss', async () =>
-      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /offer on this site/i.test(button.label)));
+      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /^Never for this site$/.test(button.label)));
     await go('/tokens', 'offer.test');
     await until('login icons after the reload', () => inlineIcon(page, page.locator('#pass')));
     await sleep(1000);
-    assert.ok(!(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /offer on this site/i.test(button.label)));
+    assert.ok(!(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => /^Never for this site$/.test(button.label)));
     await inline('pass');
     await values(page, credentials);
     return 'The site offer stayed suppressed on reload and explicit inline fill still worked';

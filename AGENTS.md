@@ -510,7 +510,7 @@ change is done.
   A vault switch that the worker does not observe as a transition from unlocked to locked (within
   one continuous locked period, or while the app was unreachable or restarting) can replay an
   unexpired queued confirmation into the vault that is unlocked next.
-  The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
+  The popup offers Remember, Not now, and Never for this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
   also adds the exact host to the never-ask list.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
@@ -532,11 +532,11 @@ change is done.
   A blocked card can retry eligibility when the higher-priority sheet clears. The worker records
   one show per click across tabs after the shared page sheet reports the panel visible. A
   higher-priority sheet can close the card during receipt persistence and the receipt still counts.
-  Save and Never on this site require a trusted click and 500 ms of stable visibility. The shared
+  Save and Never for this site require a trusted click and 500 ms of stable visibility. The shared
   guard retires the card if visibility tracking is unavailable or the panel stays unseen for 1.5 s
   after mounting. The card expires after 60 s. Close, Escape and expiry leave the observation
   available in the popup.
-  Not now dismisses the observation. Never on this site also adds the exact host to the never-ask
+  Not now dismisses the observation. Never for this site also adds the exact host to the never-ask
   list. Save sends a paired card confirmation with the binding from the lookup. The bridge
   checks the instance and unlocked vault incarnation under the session lock before updating a
   matching Login or creating a root Login for the site's origin. A Save refused for a locked
