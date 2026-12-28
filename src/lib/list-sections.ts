@@ -13,13 +13,15 @@ function letterOf(title: string): string {
 
 function dateSection(ms: number | null, sort: SortKey, now: Date): { key: string; label: string } {
   if (ms === null) return { key: "none", label: sort === "accessed" ? t("Never used") : "\u2014" };
+  const date = new Date(ms);
+  // KDBX keeps 64-bit seconds, so a file can hold a time no calendar has.
+  if (Number.isNaN(date.getTime())) return { key: sort === "accessed" ? "invalid" : "none", label: "\u2014" };
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const daysAgo = (days: number) => new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() - days).getTime();
   if (ms >= midnight.getTime()) return { key: "today", label: t("Today") };
   if (ms >= daysAgo(1)) return { key: "yesterday", label: t("Yesterday") };
   if (ms >= daysAgo(7)) return { key: "week", label: t("Previous 7 days") };
   if (ms >= daysAgo(30)) return { key: "month", label: t("Previous 30 days") };
-  const date = new Date(ms);
   const label = new Intl.DateTimeFormat(i18n.lang, { month: "long", year: "numeric" }).format(date);
   return { key: `${date.getFullYear()}-${date.getMonth()}`, label: label.charAt(0).toLocaleUpperCase(i18n.lang) + label.slice(1) };
 }

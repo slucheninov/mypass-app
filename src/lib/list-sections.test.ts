@@ -28,6 +28,13 @@ describe("list sections", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it("dates_no_calendar_can_hold_share_a_section_of_their_own", () => {
+    // KDBX stores seconds in 64 bits; a JavaScript date ends at 8.64e15 ms on either side.
+    const rows = [9e15, 1e300, now.getTime(), -9e15, -1e300, null, null, null].map((ms, i) => row(`r${i}`, ms));
+    expect(heads(rows, "created")).toEqual(["\u2014:2", "Today:1", "\u2014:5"]);
+    expect(heads(rows, "accessed")).toEqual(["\u2014:2", "Today:1", "\u2014:2", "Never used:3"]);
+  });
+
   it("dates_group_by_calendar_day_then_by_month", () => {
     const at = (month: number, day: number, hour = 12) => new Date(2026, month, day, hour).getTime();
     const rows = [at(5, 15, 1), at(5, 14, 23), at(5, 9), at(5, 1), at(4, 17), at(3, 2), at(3, 1), null].map((ms, i) => row(`r${i}`, ms));

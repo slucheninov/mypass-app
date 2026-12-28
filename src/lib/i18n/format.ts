@@ -27,9 +27,11 @@ function numberFormat(lang: Lang, whole: boolean): Intl.NumberFormat {
   return f;
 }
 
-/** Formats a Unix-millisecond timestamp (the backend's unit) with `Intl` in the active UI language. */
+/** Formats a Unix-millisecond timestamp (the backend's unit) with `Intl` in the active UI language. A stored
+ * time outside the range of a date (KDBX has 64-bit seconds) is a dash. */
 export function formatDate(ms: number, style: "date" | "datetime" = "date"): string {
-  return dateFormat(i18n.lang, style).format(new Date(ms));
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? "\u2014" : dateFormat(i18n.lang, style).format(date);
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
