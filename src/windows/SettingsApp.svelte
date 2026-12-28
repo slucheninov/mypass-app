@@ -168,9 +168,12 @@
     color: inherit;
     text-align: left;
   }
+  [role="tab"]:hover {
+    background: var(--hover);
+  }
   [role="tab"][aria-selected="true"] {
-    background: var(--accent);
-    color: #ffffff;
+    background: var(--selected);
+    font-weight: 600;
   }
   .content {
     flex: 1;

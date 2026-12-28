@@ -15,7 +15,8 @@ import {
 } from "../test/fixtures";
 import { calls, renderMainApp } from "../test/mainApp";
 
-const CATEGORY_NAMES = ["All", "Favorites", "Codes", "Passkeys", "Sign-in methods", "Addresses", "People", "Cards", "Notes", "Files", "Security", "Deleted"];
+const CATEGORY_NAMES = ["All items", "Favorites", "Codes", "Passkeys", "Security"];
+const TYPE_NAMES = ["Logins", "Cards", "People", "Addresses", "Notes", "Files", "Sign-in methods"];
 
 async function openVault() {
   const app = await renderMainApp({ session: "unlocked" });
@@ -24,26 +25,42 @@ async function openVault() {
 }
 
 const row = (name: RegExp | string) => screen.getByRole("treeitem", { name });
-const nameOf = (el: HTMLElement) => (el.textContent ?? "").trim().replace(/\s+(\d+|—)$/, "");
+const deleted = () => screen.getByRole("button", { name: /^Deleted/ });
+const nameOf = (el: HTMLElement) => el.querySelector(".name")?.textContent?.trim();
 
 describe("categories", () => {
   it("sidebar_lists_categories_in_spec_order", async () => {
     await openVault();
-    const group = screen.getByRole("group", { name: "Categories" });
-    expect(within(group).getAllByRole("treeitem").map(nameOf)).toEqual(CATEGORY_NAMES);
+    const names = (group: string) => within(screen.getByRole("group", { name: group })).getAllByRole("treeitem").map(nameOf);
+    expect(names("Categories")).toEqual(CATEGORY_NAMES);
+    expect(names("Types")).toEqual(TYPE_NAMES);
+    // Deleted is in the bar under the tree, next to Lock and Settings.
+    expect(within(screen.getByTestId("vault-footer")).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? nameOf(b))).toEqual([
+      "Deleted",
+      "Lock",
+      "Settings",
+    ]);
     expect(screen.getByRole("tree")).toBeTruthy();
   });
 
-  it("counts_rendered_and_security_shows_em_dash", async () => {
+  it("counts_rendered_and_security_counts_the_warnings", async () => {
     const { fake } = await openVault();
     const expected = fixtureSidebar(fake.state.entries).categories;
-    const group = screen.getByRole("group", { name: "Categories" });
-    const items = within(group).getAllByRole("treeitem");
-    expected.forEach((c, i) => {
-      const shown = (items[i]?.textContent ?? "").trim().split(/\s+/).pop();
-      expect(shown).toBe(c.count === null ? "—" : String(c.count));
+    for (const c of expected) {
+      const shown = document.querySelector(`[data-key="cat:${c.category}"]`)?.textContent;
+      if (c.count) expect(shown, c.category).toContain(String(c.count));
+    }
+    // Security counts the entries that need attention, as a badge that says so to a screen reader.
+    expect(expected.find((c) => c.category === "security")?.count).toBe(1);
+    expect(row(/^Security/).textContent).toContain("1 login needs attention");
+  });
+
+  it("the_security_badge_is_gone_when_nothing_needs_attention", async () => {
+    await renderMainApp({ session: "unlocked" }, (f) => {
+      f.state.entries = f.state.entries.filter((e) => e.summary.flags.length === 0);
     });
-    expect(expected.find((c) => c.category === "security")?.count).toBeNull();
+    await screen.findByRole("treeitem", { name: /^Personal/ });
+    expect(row(/^Security/).textContent?.trim()).toBe("Security");
   });
 });
 
@@ -85,7 +102,7 @@ describe("group tree", () => {
     expect(names[0]).toMatch(/^1\s*Personal/);
     expect(names[1]).toMatch(/^2.*Banking/);
     expect(names[2]).toMatch(/^1.*Work/);
-    expect(within(screen.getByRole("group", { name: "Categories" })).getByRole("treeitem", { name: /^Deleted/ })).toBeTruthy();
+    expect(deleted()).toBeTruthy();
   });
 });
 
@@ -363,7 +380,7 @@ describe("drag and drop", () => {
 
   it("drop_entry_on_deleted_calls_entry_delete", async () => {
     const { fake } = await openVault();
-    await dropPayload(row(/^Deleted/), ENTRY_MIME, "e-github");
+    await dropPayload(deleted(), ENTRY_MIME, "e-github");
     await waitFor(() => expect(calls(fake, "entryDelete")).toHaveLength(1));
     expect(calls(fake, "entryDelete")[0]?.args).toEqual({ id: "e-github" });
     await waitFor(() => expect(entries.sidebar?.categories.find((c) => c.category === "deleted")?.count).toBe(2));
@@ -375,7 +392,7 @@ describe("drag and drop", () => {
     navigation.setScope({ kind: "category", category: "deleted" });
     await waitFor(() => expect(entries.items.map((e) => e.id)).toContain("e-old"));
     const before = entries.sidebar?.categories.find((c) => c.category === "deleted")?.count;
-    await dropPayload(row(/^Deleted/), ENTRY_MIME, "e-old");
+    await dropPayload(deleted(), ENTRY_MIME, "e-old");
     expect(calls(fake, "entryDelete")).toHaveLength(0);
     expect(calls(fake, "entryPurge")).toHaveLength(0);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -389,14 +406,14 @@ describe("drag and drop", () => {
     });
     await screen.findByRole("treeitem", { name: /^Personal/ });
     const user = userEvent.setup();
-    await dropPayload(row(/^Deleted/), ENTRY_MIME, "e-github");
+    await dropPayload(deleted(), ENTRY_MIME, "e-github");
     const dialog = await screen.findByRole("dialog");
     expect(calls(fake, "entryDelete")).toHaveLength(0);
     expect(calls(fake, "entryPurge")).toHaveLength(0);
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(calls(fake, "entryPurge")).toHaveLength(0);
     expect(fake.state.entries.some((e) => e.summary.id === "e-github")).toBe(true);
-    await dropPayload(row(/^Deleted/), ENTRY_MIME, "e-github");
+    await dropPayload(deleted(), ENTRY_MIME, "e-github");
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete permanently" }));
     await waitFor(() => expect(calls(fake, "entryPurge")[0]?.args).toEqual({ id: "e-github" }));
     await waitFor(() => expect(fake.state.entries.some((e) => e.summary.id === "e-github")).toBe(false));
@@ -404,7 +421,7 @@ describe("drag and drop", () => {
 
   it("dropping_a_group_on_deleted_does_nothing", async () => {
     const { fake } = await openVault();
-    await dragAndDrop(row(/Work/), row(/^Deleted/));
+    await dragAndDrop(row(/Work/), deleted());
     expect(calls(fake, "groupDelete")).toHaveLength(0);
     expect(calls(fake, "groupMove")).toHaveLength(0);
   });

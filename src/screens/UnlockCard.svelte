@@ -136,7 +136,7 @@
     padding: 20px;
     border: var(--sep);
     border-radius: 10px;
-    background: var(--list-bg);
+    background: var(--canvas);
     box-sizing: border-box;
   }
   .card.compact {

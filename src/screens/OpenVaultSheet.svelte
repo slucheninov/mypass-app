@@ -84,7 +84,7 @@
     width: 44px;
     height: 44px;
     border-radius: 10px;
-    background: var(--selected);
+    background: var(--selected-tint);
     color: var(--accent);
   }
   .folder {

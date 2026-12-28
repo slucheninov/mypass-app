@@ -9,8 +9,21 @@
 {#if update.status.banner && settings.public?.updateCheckEnabled !== false}
   <aside role="status" class="banner">
     <span>{t("MyPass %@ is available (you have %@)", [update.status.banner.version, platform.version ?? ""] )}</span>
-    <Button onclick={() => void update.dismiss().catch(e => toasts.reportError(e))}>{t("Later")}</Button>
+    <Button variant="plain" onclick={() => void update.dismiss().catch(e => toasts.reportError(e))}>{t("Later")}</Button>
     <Button onclick={() => void update.open()}>{t("View release")}</Button>
   </aside>
 {/if}
-<style>.banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--list-bg); border-bottom: var(--sep); }</style>
+<style>
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: 8px 16px;
+    border-top: var(--sep);
+    background: var(--card);
+  }
+  span {
+    flex: 1;
+    min-width: 0;
+  }
+</style>

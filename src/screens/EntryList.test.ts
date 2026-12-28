@@ -81,7 +81,7 @@ describe("rows", () => {
     expect(within(github).getByText("octo")).toBeTruthy();
   });
 
-  it("badges_for_favorite_totp_passkey_and_attachments", async () => {
+  it("each_row_shows_at_most_one_capability_glyph", async () => {
     await open(
       backend([
         {
@@ -94,41 +94,45 @@ describe("rows", () => {
           ],
           modified: 1,
         },
+        { id: "e-f", title: "Papers", entryType: "files", attachments: [{ name: "a.txt", size: 1 }], modified: 1 },
       ]),
     );
     const github = optionNamed(/GitHub/);
-    const star = within(github).getByRole("img", { name: t("Favorite") });
-    // A filled star next to the title, not an outline among the badges.
-    expect(star.closest(".title-line")).not.toBeNull();
-    expect(star.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
     expect(within(github).getByRole("img", { name: t("Verification Code") })).toBeTruthy();
     expect(within(github).queryByRole("img", { name: t("Passkey") })).toBeNull();
     const zed = optionNamed(/Zed/);
     expect(within(zed).getByRole("img", { name: t("Passkey") })).toBeTruthy();
-    expect(within(zed).getByRole("img", { name: t("%lld files", 2) })).toBeTruthy();
-    expect(within(zed).queryByRole("img", { name: t("Favorite") })).toBeNull();
+    // The passkey outranks the attachments; a row never lines glyphs up.
+    expect(within(zed).getAllByRole("img")).toHaveLength(1);
+    expect(within(optionNamed(/Papers/)).getByRole("img", { name: t("%lld files", 1) })).toBeTruthy();
   });
 
-  it("security_flags_rendered_as_localised_chips", async () => {
+  it("security_flags_rendered_as_one_warning_glyph_with_a_localised_name", async () => {
     const flagged = (flags: EntrySpec["flags"], id: string, title: string): EntrySpec => ({ id, title, flags, modified: 1 });
     await open(
       backend([
         flagged(["reused"], "e-r", "Reused one"),
         flagged(["emptyPassword"], "e-n", "Empty one"),
         flagged(["insecureUrl"], "e-u", "Http one"),
+        flagged(["weak", "reused"], "e-w", "Worst one"),
       ]),
     );
-    expect(within(optionNamed(/GitLab/)).getByText(t("Weak password"))).toBeTruthy();
-    expect(within(optionNamed(/Reused one/)).getByText(t("Reused password"))).toBeTruthy();
-    expect(within(optionNamed(/Empty one/)).getByText(t("No password"))).toBeTruthy();
-    expect(within(optionNamed(/Http one/)).getByText(t("Insecure URL"))).toBeTruthy();
+    const warned = (name: RegExp) => within(optionNamed(name)).getByTestId("row-warning");
+    expect(warned(/GitLab/).getAttribute("aria-label")).toBe(t("Weak password"));
+    expect(warned(/Reused one/).getAttribute("aria-label")).toBe(t("Reused password"));
+    expect(warned(/Empty one/).getAttribute("aria-label")).toBe(t("No password"));
+    expect(warned(/Http one/).getAttribute("aria-label")).toBe(t("Insecure URL"));
+    // Several problems are still one glyph, and the tooltip names them all.
+    expect(warned(/Worst one/).getAttribute("title")).toContain(t("Weak password"));
+    expect(warned(/Worst one/).getAttribute("title")).toContain(t("Reused password"));
+    expect(within(optionNamed(/GitHub/)).queryByTestId("row-warning")).toBeNull();
   });
 
-  it("security_chips_follow_the_ui_language", async () => {
+  it("the_warning_glyph_follows_the_ui_language", async () => {
     const fake = backend();
     fake.state.settings.language = "ru";
     await open(fake);
-    expect(within(optionNamed(/GitLab/)).getByText(ru["Weak password"])).toBeTruthy();
+    expect(within(optionNamed(/GitLab/)).getByRole("img", { name: ru["Weak password"] })).toBeTruthy();
   });
 
   it("rows_are_draggable_and_carry_only_the_id", async () => {

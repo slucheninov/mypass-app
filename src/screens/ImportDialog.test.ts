@@ -214,7 +214,7 @@ describe("import dialog", () => {
     fake.state.csvPreview = { total: 1, sampleTitles: ["Solo"], skipped: [] };
     const user = userEvent.setup();
     await renderMainApp(fake);
-    await user.click(await screen.findByRole("button", { name: "Import" }));
+    await user.click(await screen.findByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Import CSV…" }));
     const dialog = await screen.findByRole("dialog", { name: "Import CSV" });
     await user.click(within(dialog).getByRole("button", { name: "Import" }));
@@ -227,7 +227,7 @@ describe("import dialog", () => {
     fake.state.csvPreview = { total: 1, sampleTitles: ["Solo"], skipped: [] };
     const user = userEvent.setup();
     await renderMainApp(fake);
-    await user.click(await screen.findByRole("button", { name: "Import" }));
+    await user.click(await screen.findByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Import CSV\u2026" }));
     await screen.findByRole("dialog", { name: "Import CSV" });
     return fake;

@@ -33,8 +33,10 @@
   import { toasts } from "../lib/stores/toasts.svelte";
   import { quietly } from "../lib/unlisten";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import FieldRow from "../lib/ui/FieldRow.svelte";
   import Modal from "../lib/ui/Modal.svelte";
+  import PaneHeader from "../lib/ui/PaneHeader.svelte";
   import TextField from "../lib/ui/TextField.svelte";
   import Toggle from "../lib/ui/Toggle.svelte";
   import AddressForm from "./editors/AddressForm.svelte";
@@ -321,55 +323,60 @@
 <svelte:window {onkeydown} />
 
 <form bind:this={formEl} class="editor" onsubmit={(e) => e.preventDefault()} aria-labelledby="editor-title">
-  <header>
-    <h2 id="editor-title">{heading}</h2>
-    <div class="actions">
+  <div class="bar">
+    <PaneHeader>
+      <h2 id="editor-title" data-tauri-drag-region>{heading}</h2>
       <Button disabled={saving} onclick={cancel}>{t("Cancel")}</Button>
       <Button variant="primary" disabled={saving} onclick={() => void save()}>
         {entryInBin && !entryGone ? t("Restore and save") : t("Save")}
       </Button>
-    </div>
-  </header>
+    </PaneHeader>
+  </div>
 
-  {#if navigation.editorSource === "browser"}
-    <!-- A save proposal from the browser: nothing is stored until Save; Dismiss is the same as Cancel. -->
-    <div class="banner" data-testid="proposal-banner">
-      <span>{t("Saving from your browser")}</span>
-      <Button variant="plain" disabled={saving} onclick={dismiss}>{t("Dismiss")}</Button>
-    </div>
-  {/if}
+  <div class="content">
 
-  {#if blocked}<p class="form-error" role="alert" tabindex="-1">{blocked}</p>{/if}
-  {#if notice}<p class="notice" role="status" data-testid="editor-notice">{notice}</p>{/if}
-  {#if formError}<p class="form-error" role="alert" tabindex="-1">{formError}</p>{/if}
-
-  <div class="body">
-    <TextField label={t("Title")} bind:value={model.title} bind:input={titleInput} error={titleError} />
-
-    {#if model.entryType === "login"}
-      <LoginForm bind:model>
-        {#snippet generatorSlot({ onuse, host, recordUrl })}
-          <Generator {host} {recordUrl} {onuse} />
-        {/snippet}
-      </LoginForm>
-    {:else if model.entryType === "address" && model.address}
-      <AddressForm bind:address={model.address} />
-    {:else if model.entryType === "person" && model.person}
-      <PersonForm bind:person={model.person} {birthDateError} />
-    {:else if model.entryType === "card" && model.card}
-      <CardForm bind:card={model.card} />
-    {:else if model.entryType === "notes"}
-      <NotesForm bind:this={notes} bind:model />
-    {:else if model.entryType === "files"}
-      <FilesForm bind:model error={filesError} />
+    {#if navigation.editorSource === "browser"}
+      <!-- A save proposal from the browser: nothing is stored until Save; Dismiss is the same as Cancel. -->
+      <div class="banner" data-testid="proposal-banner">
+        <span>{t("Saving from your browser")}</span>
+        <Button variant="plain" disabled={saving} onclick={dismiss}>{t("Dismiss")}</Button>
+      </div>
     {/if}
 
-    <FieldRow label={t("Group")}>
-      <Button variant="plain" onclick={() => (picking = true)}>{groupName}</Button>
-    </FieldRow>
-    <FieldRow label={t("Favorite")}>
-      <Toggle checked={model.favorite} label={t("Favorite")} onchange={(v) => (model.favorite = v)} />
-    </FieldRow>
+    {#if blocked}<p class="form-error" role="alert" tabindex="-1">{blocked}</p>{/if}
+    {#if notice}<p class="notice" role="status" data-testid="editor-notice">{notice}</p>{/if}
+    {#if formError}<p class="form-error" role="alert" tabindex="-1">{formError}</p>{/if}
+
+    <div class="body">
+      <TextField label={t("Title")} bind:value={model.title} bind:input={titleInput} error={titleError} />
+
+      {#if model.entryType === "login"}
+        <LoginForm bind:model>
+          {#snippet generatorSlot({ onuse, host, recordUrl })}
+            <Generator {host} {recordUrl} {onuse} />
+          {/snippet}
+        </LoginForm>
+      {:else if model.entryType === "address" && model.address}
+        <AddressForm bind:address={model.address} />
+      {:else if model.entryType === "person" && model.person}
+        <PersonForm bind:person={model.person} {birthDateError} />
+      {:else if model.entryType === "card" && model.card}
+        <CardForm bind:card={model.card} />
+      {:else if model.entryType === "notes"}
+        <NotesForm bind:this={notes} bind:model />
+      {:else if model.entryType === "files"}
+        <FilesForm bind:model error={filesError} />
+      {/if}
+
+      <Card>
+        <FieldRow label={t("Group")} layout="inline">
+          <Button variant="plain" onclick={() => (picking = true)}>{groupName}</Button>
+        </FieldRow>
+        <FieldRow label={t("Favorite")} layout="inline">
+          <Toggle checked={model.favorite} label={t("Favorite")} onchange={(v) => (model.favorite = v)} />
+        </FieldRow>
+      </Card>
+    </div>
   </div>
 </form>
 
@@ -395,24 +402,27 @@
 {/if}
 
 <style>
-  .editor {
-    padding: 20px 24px;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 14px;
+  .bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--canvas);
   }
   h2 {
     flex: 1;
+    min-width: 0;
     margin: 0;
-    font-size: 18px;
+    overflow: hidden;
+    font-size: var(--font-size-lg);
     font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .actions {
-    display: flex;
-    gap: 6px;
+  .content {
+    box-sizing: border-box;
+    max-width: calc(var(--content-width) + 52px);
+    margin: 0 auto;
+    padding: 4px 26px 28px;
   }
   .body {
     display: flex;
@@ -428,7 +438,7 @@
     padding: 6px 10px;
     border: var(--sep);
     border-radius: var(--radius);
-    background: var(--list-bg);
+    background: var(--canvas);
     color: var(--text-2);
     font-size: 13px;
   }
@@ -437,7 +447,7 @@
     padding: 8px 10px;
     border: var(--sep);
     border-radius: var(--radius);
-    background: var(--list-bg);
+    background: var(--canvas);
     color: var(--text-2);
     font-size: 13px;
   }

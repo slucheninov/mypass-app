@@ -8,4 +8,15 @@
 {#if sync.storage.downloading}
   <p role="status">{t("Waiting for iCloud to download your vault…")}</p>
 {/if}
-<style>p { margin: 0; padding: 10px 16px; background: var(--list-bg); } .fallback { border-left: 4px solid #d98a00; }</style>
+<style>
+  p {
+    margin: 0;
+    padding: 8px 16px;
+    border-top: var(--sep);
+    background: var(--card);
+  }
+  .fallback {
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+</style>

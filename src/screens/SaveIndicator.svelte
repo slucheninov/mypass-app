@@ -6,10 +6,11 @@
   const state = $derived(session.status.save.state);
 </script>
 
-<!-- The live region stays in the DOM so a change is announced; idle shows nothing. -->
+<!-- The live region stays in the DOM so a change is announced; idle shows nothing. A save takes a
+     moment, so it is only a quiet dot; a failure is a glyph that stays. -->
 <span class="indicator" role="status" data-testid="save-indicator" data-state={state}>
   {#if state === "pending" || state === "saving"}
-    <span class="pending">{t("Saving…")}</span>
+    <span class="dot" title={t("Saving…")}><span class="sr-only">{t("Saving…")}</span></span>
   {:else if state === "failed"}
     <span class="failed" role="img" aria-label={t("Saving failed. MyPass will retry.")} title={t("Saving failed. MyPass will retry.")}>
       <Icon name="warning" />
@@ -20,11 +21,14 @@
 <style>
   .indicator {
     display: inline-flex;
+    flex: none;
     align-items: center;
-    min-width: 0;
-    color: var(--text-2);
-    font-size: 12px;
-    white-space: nowrap;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-2);
   }
   .failed {
     display: inline-flex;

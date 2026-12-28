@@ -23,8 +23,8 @@ const now = (el: HTMLElement) => el.getAttribute("aria-valuenow");
 describe("layout", () => {
   it("shell_has_three_panes_with_default_widths", async () => {
     await shell();
-    expect(now(sidebarHandle())).toBe("220");
-    expect(now(listHandle())).toBe("320");
+    expect(now(sidebarHandle())).toBe("224");
+    expect(now(listHandle())).toBe("312");
     expect(sidebarHandle().getAttribute("aria-valuemin")).toBe("180");
     expect(listHandle().getAttribute("aria-valuemin")).toBe("260");
   });
@@ -55,14 +55,14 @@ describe("layout", () => {
   it("broken_stored_widths_fall_back_to_the_defaults", async () => {
     localStorage.setItem("layout.widths", "not json");
     await shell();
-    expect(now(sidebarHandle())).toBe("220");
-    expect(now(listHandle())).toBe("320");
+    expect(now(sidebarHandle())).toBe("224");
+    expect(now(listHandle())).toBe("312");
   });
 
   it("stored_widths_of_the_wrong_type_fall_back_per_pane", async () => {
     localStorage.setItem("layout.widths", JSON.stringify(["x", 300]));
     await shell();
-    expect(now(sidebarHandle())).toBe("220");
+    expect(now(sidebarHandle())).toBe("224");
     expect(now(listHandle())).toBe("300");
   });
 });
@@ -92,7 +92,7 @@ describe("sidebar collapse", () => {
     expect(localStorage.getItem("layout.sidebarCollapsed")).toBe("true");
     await user.click(show);
     expect(isHidden()).toBe(false);
-    expect(now(sidebarHandle())).toBe("220");
+    expect(now(sidebarHandle())).toBe("224");
     expect(localStorage.getItem("layout.sidebarCollapsed")).toBe("false");
   });
 
@@ -114,7 +114,7 @@ describe("sidebar collapse", () => {
   });
 
   it.each([
-    { width: 1000, sidebar: 220, list: 418 },
+    { width: 1000, sidebar: 224, list: 414 },
     { width: 820, sidebar: 198, list: 260 },
   ])("expanding at $width px leaves room for the detail minimum", async ({ width, sidebar, list }) => {
     const clientWidth = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
@@ -208,7 +208,7 @@ describe("sidebar collapse", () => {
 
   it("dragging_the_sidebar_separator_below_the_snap_width_collapses_it", async () => {
     await shell();
-    await fireEvent.pointerDown(sidebarHandle(), { clientX: 220, pointerId: 1 });
+    await fireEvent.pointerDown(sidebarHandle(), { clientX: 224, pointerId: 1 });
     // Exactly the 120 px snap width is still a resize (clamped to the 180 px minimum)...
     await fireEvent.pointerMove(window, { clientX: 120, pointerId: 1 });
     expect(isHidden()).toBe(false);
@@ -232,14 +232,14 @@ describe("window controls", () => {
     expect(screen.queryByRole("button", { name: "Minimize" })).toBeNull();
   });
 
-  it("windows_gets_its_own_buttons_at_the_end_of_the_title_bar", async () => {
+  it("windows_gets_its_own_buttons_after_everything_else_in_the_window", async () => {
     await shell({ session: "unlocked", os: "windows" });
     expect(screen.queryByTestId("titlebar-inset")).toBeNull();
     const close = screen.getByRole("button", { name: "Close" });
     expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
-    const toolbar = screen.getByTestId("toolbar");
-    // The controls come after the toolbar in the title bar.
-    expect(toolbar.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Last in the tab order, at the right edge above the detail pane.
+    const detail = screen.getByRole("region", { name: "Details" });
+    expect(detail.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("nothing_is_drawn_until_the_os_is_known", async () => {

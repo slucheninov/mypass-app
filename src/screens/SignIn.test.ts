@@ -77,7 +77,7 @@ describe("sign-in method", () => {
     await renderMainApp(fake);
     const list = within(await screen.findByRole("listbox"));
     const xLogin = await list.findByRole("option", { name: /shop\.example/ });
-    expect(within(xLogin).getByText("Sign in with X", { selector: '[data-testid="sign-in-badge"]' })).toBeTruthy();
+    expect(within(xLogin).getByRole("img", { name: "Sign in with X" })).toBeTruthy();
 
     const actions = user();
     await actions.click(xLogin);
@@ -99,7 +99,7 @@ describe("sign-in method", () => {
     { provider: "password", label: "Password", badge: "Sign in with a password" },
   ] as const)("shows $provider in the list, detail and editor", async ({ provider, label, badge }) => {
     const fake = await openDetail({ ...SIGN_IN_ONLY, signIn: { provider } });
-    expect(within(screen.getByRole("listbox")).getByTestId("sign-in-badge").textContent).toContain(badge);
+    expect(within(screen.getByRole("listbox")).getByTestId("sign-in-badge").getAttribute("aria-label")).toBe(badge);
     const row = within(pane()).getByRole("group", { name: "Sign-in method" });
     expect(within(row).getByText(label, { ignore: '[aria-hidden="true"]' })).toBeTruthy();
     const actions = user();
@@ -147,7 +147,9 @@ describe("sign-in method", () => {
     await renderMainApp(fake);
     const list = await screen.findByRole("listbox");
     const badge = await within(list).findByTestId("sign-in-badge");
-    expect(badge.textContent).toContain("Sign in with Google");
+    expect(badge.getAttribute("aria-label")).toBe("Sign in with Google");
+    // With nothing better to show, the method is the subtitle too.
+    expect(badge.closest("[role=option]")?.querySelector("[data-part='subtitle']")?.textContent).toContain("Sign in with Google");
   });
 
   it("login_with_a_user_name_keeps_the_subtitle_and_adds_an_icon_badge", async () => {
@@ -155,7 +157,6 @@ describe("sign-in method", () => {
     await renderMainApp(fake);
     const list = await screen.findByRole("listbox");
     await within(list).findByText("me@shop.example");
-    expect(within(list).queryByTestId("sign-in-badge")).toBeNull();
     expect(within(list).getByRole("img", { name: "Sign in with Google" })).toBeTruthy();
   });
 

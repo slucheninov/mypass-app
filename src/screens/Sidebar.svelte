@@ -1,6 +1,7 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { api } from "../lib/api";
-  import { CATEGORIES, categoryLabel } from "../lib/categories";
+  import { SMART_CATEGORIES, TYPE_CATEGORIES, categoryLabel } from "../lib/categories";
   import type { Category, GroupNode_Serialize, Scope } from "../lib/bindings";
   import { dragKind, readDrag, startDrag } from "../lib/dnd";
   import { isSelfOrDescendant, visibleGroups } from "../lib/group-tree";
@@ -11,22 +12,28 @@
   import Button from "../lib/ui/Button.svelte";
   import ContextMenu from "../lib/ui/ContextMenu.svelte";
   import Icon from "../lib/ui/Icon.svelte";
+  import type { IconName } from "../lib/ui/icons";
   import Modal from "../lib/ui/Modal.svelte";
   import { treeNav } from "../lib/ui/tree-nav";
 
   let {
     onnewgroup,
     oneditgroup,
+    footer,
   }: {
     /** Opens the group editor for a new group under `parentId` (`null` is the top level). */
     onnewgroup: (parentId: string | null) => void;
     /** Opens the group editor for an existing group. */
     oneditgroup: (group: { id: string; name: string; emoji: string | null }) => void;
+    /** The bar at the bottom (Deleted, Lock, Settings). */
+    footer?: Snippet;
   } = $props();
 
   const sidebar = $derived(entries.sidebar);
   let collapsed = $state<Record<string, boolean>>({});
   const rows = $derived(visibleGroups(sidebar?.groups ?? [], collapsed));
+  // A flat list of groups lines up with the rows above; the chevron column appears with the first subgroup.
+  const nested = $derived(rows.some((r) => r.expandable || r.level > 1));
   const scope = $derived(navigation.scope);
 
   const countOf = (category: Category): number | null =>
@@ -39,7 +46,7 @@
   let focusKey = $state<string | null>(null);
   // A key only counts while its row exists (a refresh or a delete can remove the focused row);
   // otherwise the selected row, else the first row, is the tab stop.
-  const keys = $derived(new Set([...CATEGORIES.map((c) => `cat:${c.category}`), ...rows.map((r) => `grp:${r.node.id}`)]));
+  const keys = $derived(new Set([...SMART_CATEGORIES, ...TYPE_CATEGORIES].map((c) => `cat:${c.category}`).concat(rows.map((r) => `grp:${r.node.id}`))));
   const tabKey = $derived.by(() => {
     if (focusKey !== null && keys.has(focusKey)) return focusKey;
     const selected = keyOf(scope);
@@ -60,8 +67,6 @@
   // The menu closes before `onselect` runs, so the group it was opened for is kept apart from `menu`.
   let menuGroup: GroupNode_Serialize | null = null;
   let confirming = $state<GroupNode_Serialize | null>(null);
-  // The entry dropped on Deleted in a vault whose recycle bin is disabled, waiting for its confirmation.
-  let purging = $state<string | null>(null);
 
   function openMenu(event: MouseEvent, group: GroupNode_Serialize) {
     event.preventDefault();
@@ -139,31 +144,39 @@
     await run(() => api.groupMove(dragged.id, targetId));
   }
 
-  /** An entry dropped on Deleted goes to the recycle bin (or, with the bin disabled, is purged after a confirmation). */
-  async function dropOnDeleted(event: DragEvent) {
-    event.preventDefault();
-    dropKey = null;
-    const dragged = readDrag(event);
-    if (dragged?.kind !== "entry") return;
-    // An entry already in the bin would be purged by the backend: it leaves through Restore only.
-    if (entries.items.find((e) => e.id === dragged.id)?.inRecycleBin) return;
-    // A vault without a working bin would purge the entry: that is asked for first.
-    if (sidebar?.recycleBinEnabled === false) purging = dragged.id;
-    else await run(() => api.entryDelete(dragged.id));
-  }
-
-  async function purgeDropped() {
-    const id = purging;
-    purging = null;
-    if (id !== null) await run(() => api.entryPurge(id));
-  }
-
   const leave = (key: string) => {
     if (dropKey === key) dropKey = null;
   };
 </script>
 
+{#snippet categoryRow(category: Category, icon: IconName)}
+  {@const count = countOf(category)}
+  {@const key = `cat:${category}`}
+  <!-- Keys are handled once for the whole tree (treeNav). -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div
+    class="row"
+    class:selected={isCategory(scope, category)}
+    role="treeitem"
+    aria-level="1"
+    aria-selected={isCategory(scope, category)}
+    data-key={key}
+    tabindex={tabKey === key ? 0 : -1}
+    onclick={() => choose({ kind: "category", category })}
+  >
+    <span class="icon"><Icon name={icon} /></span>
+    <span class="name">{categoryLabel(category)}</span>
+    {#if category === "security"}
+      <!-- A badge that is there only when something needs attention. -->
+      {#if count}
+        <span class="badge" aria-hidden="true">{count}</span><span class="sr-only">{t("%lld logins need attention", count)}</span>
+      {/if}
+    {:else if count !== null}<span class="count">{count}</span>{/if}
+  </div>
+{/snippet}
+
 <div class="sidebar">
+  <div class="strip" data-tauri-drag-region></div>
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
   <div
     class="tree"
@@ -177,30 +190,12 @@
     }}
   >
     <div role="group" aria-label={t("Categories")}>
-      {#each CATEGORIES as { category, icon } (category)}
-        {@const count = countOf(category)}
-        {@const key = `cat:${category}`}
-        <!-- Keys are handled once for the whole tree (treeNav). -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div
-          class="row"
-          class:selected={isCategory(scope, category)}
-          class:drop={dropKey === key}
-          role="treeitem"
-          aria-level="1"
-          aria-selected={isCategory(scope, category)}
-          data-key={key}
-          tabindex={tabKey === key ? 0 : -1}
-          onclick={() => choose({ kind: "category", category })}
-          ondragover={category === "deleted" ? (e) => over(e, key, (k) => k === "entry") : undefined}
-          ondragleave={() => leave(key)}
-          ondrop={category === "deleted" ? dropOnDeleted : undefined}
-        >
-          <span class="icon"><Icon name={icon} /></span>
-          <span class="name">{categoryLabel(category)}</span>
-          <span class="count">{count === null ? "—" : count}</span>
-        </div>
-      {/each}
+      {#each SMART_CATEGORIES as { category, icon } (category)}{@render categoryRow(category, icon)}{/each}
+    </div>
+
+    <div role="group" aria-label={t("Types")}>
+      <div class="heading" aria-hidden="true">{t("Types")}</div>
+      {#each TYPE_CATEGORIES as { category, icon } (category)}{@render categoryRow(category, icon)}{/each}
     </div>
 
     <div role="group" aria-label={t("Groups")}>
@@ -229,7 +224,7 @@
           aria-expanded={expandable ? expanded : undefined}
           data-key={key}
           data-id={node.id}
-          style="padding-left: {10 + (level - 1) * 16}px"
+          style="padding-left: {(expandable || level > 1 || nested ? 0 : 8) + (level - 1) * 14}px"
           tabindex={tabKey === key ? 0 : -1}
           draggable="true"
           onclick={() => choose({ kind: "group", groupId: node.id })}
@@ -255,7 +250,7 @@
                 toggle(node.id, !expanded);
               }}><Icon name="chevron" size={12} /></span
             >
-          {:else}
+          {:else if nested}
             <span class="chevron"></span>
           {/if}
           <span class="icon">{#if node.emoji}<span aria-hidden="true">{node.emoji}</span>{:else}<Icon name="folder" />{/if}</span>
@@ -265,6 +260,7 @@
       {/each}
     </div>
   </div>
+  {@render footer?.()}
 </div>
 
 {#if menu}
@@ -280,16 +276,6 @@
     onselect={onmenu}
     onclose={() => (menu = null)}
   />
-{/if}
-
-{#if purging !== null}
-  <Modal open={true} title={t("Delete permanently")} onclose={() => (purging = null)}>
-    <p class="confirm">{t("This entry will be permanently deleted. This cannot be undone.")}</p>
-    {#snippet footer()}
-      <Button onclick={() => (purging = null)}>{t("Cancel")}</Button>
-      <Button variant="danger" onclick={() => void purgeDropped()}>{t("Delete permanently")}</Button>
-    {/snippet}
-  </Modal>
 {/if}
 
 {#if confirming}
@@ -310,38 +296,48 @@
 
 <style>
   .sidebar {
-    height: 100%;
-    overflow-y: auto;
-    padding: var(--space-5) var(--space-4);
-    background: var(--sidebar-bg);
-  }
-  .tree {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+    height: 100%;
+    background: var(--sidebar-bg);
+  }
+  /* The window's title bar over the sidebar: the traffic lights and the toggle sit in it. */
+  .strip {
+    flex: none;
+    height: var(--pane-header);
+  }
+  .tree {
+    flex: 1;
+    min-height: 0;
+    padding: 0 10px 10px;
+    overflow-y: auto;
     outline: none;
   }
   .tree > [role="group"] {
     display: flex;
     flex-direction: column;
-    gap: 1px;
   }
   .row {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: var(--space-5);
+    gap: 9px;
     min-height: var(--row-height);
-    padding: var(--space-3) var(--space-5);
+    padding: 0 8px;
     border-radius: var(--radius);
     cursor: default;
     user-select: none;
+    -webkit-user-select: none;
   }
   .row:hover {
     background: var(--hover);
   }
   .row.selected {
-    background: var(--accent);
-    color: var(--accent-text);
+    background: var(--selected);
+    font-weight: 600;
+  }
+  .row:focus-visible {
+    outline-offset: -2px;
   }
   .row.drop {
     outline: 2px solid var(--accent);
@@ -350,8 +346,9 @@
   .icon {
     display: inline-flex;
     flex: none;
-    width: 18px;
     justify-content: center;
+    width: 18px;
+    color: var(--accent);
   }
   .name {
     flex: 1;
@@ -363,24 +360,37 @@
   .count {
     color: var(--text-2);
     font-size: var(--font-size-xs);
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
   }
-  .selected .count {
-    color: inherit;
+  .badge {
+    padding: 1px 7px;
+    border-radius: 9px;
+    background: var(--warning-bg);
+    color: var(--warning);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
   .heading {
-    padding: var(--space-2) var(--space-5) var(--space-3);
+    padding: 14px 8px 4px;
+    border-radius: var(--radius);
     color: var(--text-2);
     font-size: var(--font-size-xs);
-    letter-spacing: 0.02em;
     font-weight: 600;
-    text-transform: uppercase;
+  }
+  .heading.drop {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .chevron {
     display: inline-flex;
     flex: none;
-    width: 12px;
-    transition: transform 0.1s;
+    justify-content: center;
+    width: 14px;
+    margin-right: -7px;
+    color: var(--text-2);
+    transition: transform var(--motion-fast);
   }
   .chevron.open {
     transform: rotate(90deg);

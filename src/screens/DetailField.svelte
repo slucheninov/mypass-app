@@ -3,17 +3,20 @@
   // markup), Reveal/Hide and Copy buttons, and a context menu (right click, the menu key or
   // Shift+F10 from a button inside the row) with Show Large Type, Copy and Reveal. Nothing here
   // holds a secret: a revealed value lives in the `Revealed` the owner passes in.
-  import type { Snippet } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import { api } from "../lib/api";
   import type { FieldRef } from "../lib/bindings";
   import { t } from "../lib/i18n/index.svelte";
   import type { Revealed } from "../lib/secret.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
+  import Button from "../lib/ui/Button.svelte";
   import ContextMenu from "../lib/ui/ContextMenu.svelte";
   import FieldRow from "../lib/ui/FieldRow.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
   import IconButton from "../lib/ui/IconButton.svelte";
   import type { MenuItem } from "../lib/ui/menu";
   import CopyFieldValue from "./CopyFieldValue.svelte";
+  import SecretText from "./SecretText.svelte";
   import { copyField } from "./detail-actions";
 
   type Props = {
@@ -33,8 +36,14 @@
     onlargetype: (field: FieldRef) => void;
     /** Non-interactive value markup (such as a one-time code); replaces `text` and the mask. */
     children?: Snippet;
-    /** A value with its own controls, such as a list of websites with separate open links. */
-    valueWithActions?: Snippet;
+    /** Tooltip of the value when it says more than "Click to copy" (a full website address). */
+    title?: string;
+    /** The text of the copy button, already translated; "Copy" by default. */
+    copyLabel?: string;
+    /** Colour the digits and symbols of a revealed value (passwords). */
+    colored?: boolean;
+    /** Extra controls after Copy; unlike the buttons they are always drawn. */
+    status?: Snippet;
     /** Extra buttons after Copy. */
     extra?: Snippet;
   };
@@ -49,7 +58,10 @@
     copyable = true,
     onlargetype,
     children,
-    valueWithActions,
+    title,
+    copyLabel,
+    colored = false,
+    status: outerStatus,
     extra,
   }: Props = $props();
 
@@ -62,13 +74,27 @@
       if (secret.value !== null) secret.hide();
       else await secret.reveal(() => api.entryReveal(entryId, field));
     });
-  const copy = () => toasts.guard(() => copyField(entryId, field));
+  // The toast says it for everyone (and names the clipboard timeout); the row itself answers the
+  // eye that is on it.
+  const COPIED_MS = 1200;
+  let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  onDestroy(() => {
+    if (copiedTimer !== null) clearTimeout(copiedTimer);
+  });
+  const copy = () =>
+    toasts.guard(async () => {
+      await copyField(entryId, field);
+      copied = true;
+      if (copiedTimer !== null) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = false), COPIED_MS);
+    });
 
   const items = $derived.by((): MenuItem[] => {
     const list: MenuItem[] = [
       { id: "large", label: t("Show Large Type"), disabled: largeTypeAfterReveal && shown === null },
     ];
-    if (copyable) list.push({ id: "copy", label: t("Copy") });
+    if (copyable) list.push({ id: "copy", label: copyLabel ?? t("Copy") });
     if (secret) list.push({ id: "reveal", label: shown === null ? t("Reveal") : t("Hide") });
     return list;
   });
@@ -96,7 +122,7 @@
   {#if children}
     {@render children()}
   {:else if secret}
-    <span class:mono={shown !== null}>{shown ?? mask}</span>
+    {#if shown === null}<span class="mono">{mask}</span>{:else if colored}<SecretText value={shown} />{:else}<span class="mono">{shown}</span>{/if}
   {:else}
     {text}
   {/if}
@@ -105,15 +131,16 @@
 <!-- The menu is an extra path to actions the buttons already offer, so the row itself is not a widget. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_static_element_interactions -->
 <div class="line" role="group" aria-label={label} {oncontextmenu} {onkeydown}>
-  <FieldRow {label}>
-    {#if valueWithActions}
-      {@render valueWithActions()}
-    {:else if copyable}
-      <CopyFieldValue onclick={copy} tabindex={-1}>{@render value()}</CopyFieldValue>
+  <FieldRow {label} hoverable={copyable} quietActions>
+    {#if copyable}
+      <CopyFieldValue onclick={copy} tabindex={-1} {title}>{@render value()}</CopyFieldValue>
     {:else}
       {@render value()}
     {/if}
     {#snippet actions()}
+      {#if copyable}
+        <Button variant="plain" size="small" onclick={copy}>{copyLabel ?? t("Copy")}</Button>
+      {/if}
       {#if secret}
         <IconButton
           icon={shown === null ? "eye" : "eye-off"}
@@ -121,8 +148,13 @@
           onclick={toggleReveal}
         />
       {/if}
-      {#if copyable}<IconButton icon="copy" label={t("Copy")} onclick={copy} />{/if}
       {@render extra?.()}
+    {/snippet}
+    {#snippet status()}
+      {#if copied}
+        <span class="copied" aria-hidden="true" data-testid="copied-pill"><Icon name="check" size={13} />{t("Copied")}</span>
+      {/if}
+      {@render outerStatus?.()}
     {/snippet}
   </FieldRow>
 </div>
@@ -133,6 +165,23 @@
 
 <style>
   .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--mono);
+    letter-spacing: 0.3px;
+  }
+  .copied {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--selected-tint);
+    color: var(--text);
+    font-size: var(--font-size-sm);
+    animation: appear var(--motion-fast);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
 </style>

@@ -1,33 +1,34 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { t } from "../lib/i18n/index.svelte";
   import { platform } from "../lib/platform.svelte";
   import { readPref, writePref } from "../lib/prefs";
   import IconButton from "../lib/ui/IconButton.svelte";
   import SplitPane from "../lib/ui/SplitPane.svelte";
   import WindowControls from "../lib/ui/WindowControls.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import GroupEditor, { type GroupEditorTarget } from "./GroupEditor.svelte";
   import ProposalHandler from "./ProposalHandler.svelte";
   import Sidebar from "./Sidebar.svelte";
-  import Toolbar from "./Toolbar.svelte";
+  import VaultFooter from "./VaultFooter.svelte";
 
   let {
     list,
     detail,
     onimportcsv,
   }: {
-    /** The entry list pane (320 px by default). */
+    /** The entry list pane (312 px by default), under its header. */
     list?: Snippet;
     /** The detail or editor pane (the flexible one). */
     detail?: Snippet;
-    /** The CSV import flow, reached from the toolbar's Import menu. */
+    /** The CSV import flow, reached from the "+" menu. */
     onimportcsv?: () => void;
   } = $props();
 
   const KEY = "layout.widths";
   const MIN: [number, number, number] = [180, 260, 360];
   const MAX = 640;
-  const DEFAULT: [number, number] = [220, 320];
+  const DEFAULT: [number, number] = [224, 312];
 
   const clampWidth = (value: unknown, min: number, fallback: number): number =>
     typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(MAX, Math.max(min, value))) : fallback;
@@ -48,7 +49,8 @@
 
   function resize(next: [number, number]) {
     widths = next;
-    writePref(KEY, JSON.stringify(next));
+    // What fits a narrow window is not what the user chose for a wide one.
+    if (!narrow) writePref(KEY, JSON.stringify(next));
   }
 
   // ---- hiding the sidebar ---------------------------------------------------------------------
@@ -56,7 +58,23 @@
   const COLLAPSED_KEY = "layout.sidebarCollapsed";
   const uid = $props.id();
   const sidebarId = `sidebar-${uid}`;
-  let sidebarCollapsed = $state(readPref(COLLAPSED_KEY) === "true");
+  /** The user's choice, kept across restarts. */
+  let chosenCollapsed = $state(readPref(COLLAPSED_KEY) === "true");
+
+  // Below this width three panes do not fit, so the sidebar hides by itself. It can still be
+  // opened for the moment; the stored choice is untouched and returns with the width.
+  const NARROW = 900;
+  let innerWidth = $state(window.innerWidth);
+  const narrow = $derived(innerWidth < NARROW);
+  let openWhileNarrow = $state(false);
+  $effect(() => {
+    if (narrow) return;
+    untrack(() => {
+      if (openWhileNarrow) openWhileNarrow = false;
+      widths = loadWidths();
+    });
+  });
+  const sidebarCollapsed = $derived(narrow ? !openWhileNarrow : chosenCollapsed);
   let toggleBox: HTMLElement | undefined = $state();
 
   // One shortcut per system, both free in the app and among the defaults of the global hotkeys:
@@ -79,8 +97,11 @@
       document.getElementById(sidebarId)?.contains(active) ||
       (active.matches('[role="separator"]') && active.getAttribute("aria-controls") === sidebarId)
     );
-    sidebarCollapsed = next;
-    writePref(COLLAPSED_KEY, String(next));
+    if (narrow) openWhileNarrow = !next;
+    else {
+      chosenCollapsed = next;
+      writePref(COLLAPSED_KEY, String(next));
+    }
     if (focusInside) {
       const target =
         document.querySelector<HTMLElement>('[data-pane="list"] [role="listbox"]') ?? toggleBox?.querySelector("button");
@@ -102,51 +123,62 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} bind:innerWidth />
 
-<div class="shell" data-testid="vault-shell">
-  <header class="titlebar" class:windows={platform.os === "windows"} data-tauri-drag-region>
-    <!-- Right after the macOS traffic lights (the inset is ordered first), at the left on Windows. -->
-    <div class="sidebar-toggle" bind:this={toggleBox} data-tauri-drag-region>
-      <IconButton
-        icon="sidebar"
-        iconSize={18}
-        label={sidebarCollapsed ? t("Show sidebar") : t("Hide sidebar")}
-        tooltip={`${sidebarCollapsed ? t("Show sidebar") : t("Hide sidebar")} (${shortcutLabel})`}
-        expanded={!sidebarCollapsed}
-        controls={sidebarId}
-        keyshortcuts={shortcutAria}
-        onclick={() => setSidebarCollapsed(!sidebarCollapsed)}
-      />
-    </div>
-    <Toolbar onnewgroup={(parentId) => (editor = { mode: "create", parentId })} {onimportcsv} />
-    <!-- Last in the DOM so the Windows buttons sit at the right edge; the macOS inset is ordered first. -->
-    {#if platform.os}<WindowControls os={platform.os} />{/if}
-  </header>
-  <div class="body">
-    <SplitPane
-      {widths}
-      min={MIN}
-      onresize={resize}
-      collapsed={sidebarCollapsed}
-      oncollapse={setSidebarCollapsed}
-      firstId={sidebarId}
-    >
-      {#snippet first()}
-        <Sidebar
-          onnewgroup={(parentId) => (editor = { mode: "create", parentId })}
-          oneditgroup={(group) => (editor = { mode: "edit", ...group })}
-        />
-      {/snippet}
-      {#snippet second()}
-        <div class="list" data-pane="list">{@render list?.()}</div>
-      {/snippet}
-      {#snippet third()}
-        <!-- Programmatic focus target for the entry list's Enter key (`[data-pane="detail"]`). -->
-        <div class="detail" role="region" aria-label={t("Details")} tabindex="-1" data-pane="detail">{@render detail?.()}</div>
-      {/snippet}
-    </SplitPane>
+<!-- No title bar of its own: the top strip of every pane drags the window. The insets keep the first
+     visible pane clear of the traffic lights and the toggle, and the last one clear of the Windows
+     caption buttons. -->
+<div
+  class="shell"
+  class:collapsed={sidebarCollapsed}
+  class:mac
+  class:windows={platform.os === "windows"}
+  style="--sidebar-width: {widths[0]}px"
+  data-testid="vault-shell"
+>
+  <div class="sidebar-toggle" bind:this={toggleBox}>
+    <IconButton
+      icon="sidebar"
+      iconSize={18}
+      label={sidebarCollapsed ? t("Show sidebar") : t("Hide sidebar")}
+      tooltip={`${sidebarCollapsed ? t("Show sidebar") : t("Hide sidebar")} (${shortcutLabel})`}
+      expanded={!sidebarCollapsed}
+      controls={sidebarId}
+      keyshortcuts={shortcutAria}
+      onclick={() => setSidebarCollapsed(!sidebarCollapsed)}
+    />
   </div>
+  <SplitPane
+    {widths}
+    min={MIN}
+    onresize={resize}
+    collapsed={sidebarCollapsed}
+    oncollapse={setSidebarCollapsed}
+    firstId={sidebarId}
+  >
+    {#snippet first()}
+      <Sidebar
+        onnewgroup={(parentId) => (editor = { mode: "create", parentId })}
+        oneditgroup={(group) => (editor = { mode: "edit", ...group })}
+      >
+        {#snippet footer()}<VaultFooter />{/snippet}
+      </Sidebar>
+    {/snippet}
+    {#snippet second()}
+      <div class="list" data-pane="list">
+        <ListHeader onnewgroup={(parentId) => (editor = { mode: "create", parentId })} {onimportcsv} />
+        <div class="list-body">{@render list?.()}</div>
+        <!-- With the sidebar hidden its bar moves here, so Lock and Settings stay one click away. -->
+        {#if sidebarCollapsed}<VaultFooter />{/if}
+      </div>
+    {/snippet}
+    {#snippet third()}
+      <!-- Programmatic focus target for the entry list's Enter key (`[data-pane="detail"]`). -->
+      <div class="detail" role="region" aria-label={t("Details")} tabindex="-1" data-pane="detail">{@render detail?.()}</div>
+    {/snippet}
+  </SplitPane>
+  <!-- Last in the DOM: the Windows buttons come last in the tab order, at the right edge. -->
+  {#if platform.os}<div class="controls"><WindowControls os={platform.os} /></div>{/if}
 </div>
 
 <!-- Browser bridge, main window only: both die with the unlocked stretch, so a lock closes them. -->
@@ -160,41 +192,63 @@
 
 <style>
   .shell {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
+    /* The width of the traffic lights (macOS), and where the toggle goes when the sidebar is hidden. */
+    --lights: 0px;
+    --toggle-left: calc(var(--sidebar-width) - 38px);
+    position: relative;
+    height: 100%;
   }
-  .titlebar.windows {
-    height: 32px;
+  .mac {
+    --lights: 80px;
   }
-  .titlebar {
-    display: flex;
-    flex: none;
-    align-items: stretch;
-    height: 44px;
-    border-bottom: var(--sep);
-    background: var(--bg);
+  .collapsed {
+    --toggle-left: max(var(--lights), 10px);
   }
   .sidebar-toggle {
+    position: absolute;
+    top: 0;
+    left: var(--toggle-left);
+    z-index: 3;
     display: flex;
-    flex: none;
     align-items: center;
-    padding-left: var(--space-6);
+    height: var(--pane-header);
+    transition: left 150ms ease;
   }
-  .body {
-    flex: 1;
-    min-height: 0;
+  .controls {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 2;
+    height: var(--pane-header);
+  }
+  .windows .controls {
+    right: 0;
+    left: auto;
+    height: 32px;
   }
   .list,
   .detail {
     height: 100%;
-    overflow: auto;
   }
   .list {
-    background: var(--list-bg);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+  /* The pane header already has 16 px of its own. */
+  .collapsed .list {
+    --inset-left: calc(max(var(--lights), 10px) + 28px - 8px);
+  }
+  .list-body {
+    flex: 1;
+    min-height: 0;
   }
   .detail {
-    background: var(--bg);
+    overflow: auto;
+    background: var(--canvas);
+  }
+  .windows .detail {
+    --inset-right: 138px;
   }
   .detail:focus {
     outline: none;

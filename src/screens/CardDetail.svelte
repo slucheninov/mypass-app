@@ -6,7 +6,7 @@
   import { t } from "../lib/i18n/index.svelte";
   import type { RevealGroup } from "../lib/secret.svelte";
   import DetailField from "./DetailField.svelte";
-  import FieldRow from "../lib/ui/FieldRow.svelte";
+  import Card from "../lib/ui/Card.svelte";
 
   let {
     entryId,
@@ -22,34 +22,36 @@
   onDestroy(() => cvv.hide());
 </script>
 
-{#if card.holder !== ""}
-  <div role="group" aria-label={t("Cardholder")}>
-    <FieldRow label={t("Cardholder")}>{card.holder}</FieldRow>
-  </div>
-{/if}
-{#if card.numberLast4 !== ""}
-  <DetailField
-    label={t("Card number")}
-    {entryId}
-    field={{ kind: "cardNumber" }}
-    secret={number}
-    mask={`•••• ${card.numberLast4}`}
-    largeTypeAfterReveal
-    {onlargetype}
-  />
-{/if}
-{#if card.expiry !== ""}
-  <div role="group" aria-label={t("Expires")}>
-    <FieldRow label={t("Expires")}>{card.expiry}</FieldRow>
-  </div>
-{/if}
-{#if card.hasCvv}
-  <DetailField
-    label={t("Security code")}
-    {entryId}
-    field={{ kind: "cardCvv" }}
-    secret={cvv}
-    largeTypeAfterReveal
-    {onlargetype}
-  />
+{#if card.numberLast4 !== "" || card.holder !== "" || card.expiry !== "" || card.hasCvv}
+  <Card label={t("Card")}>
+    {#if card.numberLast4 !== ""}
+      <DetailField
+        label={t("Card number")}
+        {entryId}
+        field={{ kind: "cardNumber" }}
+        secret={number}
+        mask={`•••• ${card.numberLast4}`}
+        largeTypeAfterReveal
+        {onlargetype}
+      />
+    {/if}
+    {#if card.holder !== ""}
+      <DetailField label={t("Cardholder")} {entryId} field={{ kind: "cardHolder" }} text={card.holder} {onlargetype} />
+    {/if}
+    {#if card.expiry !== ""}
+      <DetailField label={t("Expires")} {entryId} field={{ kind: "cardExpiry" }} text={card.expiry} {onlargetype} />
+    {/if}
+    {#if card.hasCvv}
+      <!-- Three dots whatever the length, so the mask says nothing about the code. -->
+      <DetailField
+        label={t("Security code")}
+        {entryId}
+        field={{ kind: "cardCvv" }}
+        secret={cvv}
+        mask="•••"
+        largeTypeAfterReveal
+        {onlargetype}
+      />
+    {/if}
+  </Card>
 {/if}

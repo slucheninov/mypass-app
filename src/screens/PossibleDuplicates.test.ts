@@ -101,7 +101,7 @@ it("security_shows_duplicates_and_merges_the_user_chosen_pair", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(within(screen.getByRole("listbox")).getByText("Weak password")).toBeTruthy();
 
-  await user.click(screen.getByRole("treeitem", { name: /^Deleted\b/ }));
+  await user.click(screen.getByRole("button", { name: /^Deleted\b/ }));
   const deleted = within(screen.getByRole("listbox"));
   expect(await deleted.findByRole("option", { name: /^Imported login/ })).toBeTruthy();
   expect(deleted.queryByRole("option", { name: /^Secondary login/ })).toBeNull();

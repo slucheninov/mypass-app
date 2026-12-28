@@ -64,7 +64,7 @@ describe("axe on the real windows", () => {
     await expectNoAxeViolations(generator);
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("option", { name: /Router/ }));
-    await user.click(await screen.findByRole("button", { name: /^View history/ }));
+    await user.click(await screen.findByRole("button", { name: /^History \(/ }));
     const history = await screen.findByRole("dialog", { name: "History" });
     await within(history).findByRole("listbox");
     await expectNoAxeViolations(history);
@@ -131,7 +131,7 @@ describe("dialogs", () => {
     let dialog = await topDialog();
     expect(nameOf(dialog)).toBe("New Group");
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Import CSV…" }));
     dialog = await topDialog();
     expect(nameOf(dialog)).toBe("Import CSV");
@@ -179,7 +179,7 @@ const SCENARIOS: Record<string, Scenario> = {
     await click(user, opener);
     return { dialog: "Confirm Master Password", opener };
   },
-  "src/screens/Toolbar.svelte#Password Generator…": async (user) => {
+  "src/screens/ListHeader.svelte#Password Generator…": async (user) => {
     await unlocked();
     return { dialog: "Password Generator…", opener: await chooseFromMenu(user, "New Entry", "Password Generator…") };
   },
@@ -189,7 +189,7 @@ const SCENARIOS: Record<string, Scenario> = {
   },
   "src/screens/ImportDialog.svelte#Import CSV": async (user) => {
     await unlocked((f) => (f.state.csvPreview = { total: 1, sampleTitles: ["Acme"], skipped: [] }));
-    return { dialog: "Import CSV", opener: await chooseFromMenu(user, "Import", "Import CSV…") };
+    return { dialog: "Import CSV", opener: await chooseFromMenu(user, "New Entry", "Import CSV…") };
   },
   "src/screens/OpenVaultSheet.svelte#Open vault": async (user) => {
     vi.mocked(open).mockResolvedValue("/vaults/B.kdbx");
@@ -268,22 +268,24 @@ const SCENARIOS: Record<string, Scenario> = {
       f.state.entries.push(makeEntry({ id: "e-r", title: "Router", modified: 5, history: [{ modified: 1, title: "R1", password: "x" }] })),
     );
     await selectEntry(user, /Router/);
-    const opener = await screen.findByRole("button", { name: /^View history/ });
+    const opener = await screen.findByRole("button", { name: /^History \(/ });
     await click(user, opener);
     return { dialog: "History", opener };
   },
   "src/screens/EntryDetail.svelte#Delete permanently": async (user) => {
     await unlocked();
-    await user.click(screen.getByRole("treeitem", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("button", { name: /^Deleted/ }));
     await screen.findByRole("option", { name: /Old forum/ });
     await selectEntry(user, /Old forum/);
-    const opener = await within(pane()).findByRole("button", { name: "Delete permanently" });
-    await click(user, opener);
+    // The item lives in the "More actions" menu, which hands the focus back to its button.
+    const opener = await within(pane()).findByRole("button", { name: "More actions" });
+    await user.click(opener);
+    await user.click(await screen.findByRole("menuitem", { name: "Delete permanently" }));
     return { dialog: "Delete permanently", opener };
   },
   "src/screens/EntryList.svelte#Empty Deleted|Delete permanently": async (user) => {
     await unlocked();
-    await user.click(screen.getByRole("treeitem", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("button", { name: /^Deleted/ }));
     await screen.findByRole("option", { name: /Old forum/ });
     const opener = await screen.findByRole("button", { name: "Empty Deleted" });
     await click(user, opener);
@@ -309,20 +311,20 @@ const SCENARIOS: Record<string, Scenario> = {
       f.state.entries.push(makeEntry({ id: "e-r", title: "Router", modified: 5, history: [{ modified: 1, title: "R1", password: "x" }] })),
     );
     await selectEntry(user, /Router/);
-    await user.click(await screen.findByRole("button", { name: /^View history/ }));
+    await user.click(await screen.findByRole("button", { name: /^History \(/ }));
     const history = await topDialog("History");
     await user.click(await within(history).findByRole("option"));
     await click(user, within(history).getByRole("button", { name: "Restore this version" }));
     // The History list re-renders under the confirmation, so the button is looked up again.
     return { dialog: "Restore this version", opener: () => within(history).getByRole("button", { name: "Restore this version" }) };
   },
-  "src/screens/Sidebar.svelte#Delete permanently": async (user) => {
+  "src/screens/VaultFooter.svelte#Delete permanently": async (user) => {
     // With the recycle bin off, dropping an entry on Deleted asks before purging it.
     await unlocked((f) => (f.state.recycleBinEnabled = false));
     const row = screen.getByRole("option", { name: /GitHub/ });
     await user.click(row);
     const opener = screen.getByRole("listbox");
-    await dragAndDrop(row, screen.getByRole("treeitem", { name: /^Deleted/ }));
+    await dragAndDrop(row, screen.getByRole("button", { name: /^Deleted/ }));
     return { dialog: "Delete permanently", opener };
   },
   // The opener contract here is the row's Reveal/Hide button: the context menu was opened on the
@@ -478,17 +480,17 @@ describe("keyboard", () => {
     await user.tab();
     expect(document.activeElement).toBe(usernameCopy);
     await user.tab();
-    expect(document.activeElement).toBe(password.getByRole("button", { name: "Reveal" }));
-    await user.tab();
     expect(document.activeElement).toBe(password.getByRole("button", { name: "Copy" }));
+    await user.tab();
+    expect(document.activeElement).toBe(password.getByRole("button", { name: "Reveal" }));
   });
 
-  it("tab_order_reaches_toolbar_sidebar_list_detail_in_order", async () => {
+  it("tab_order_reaches_sidebar_toolbar_list_detail_in_order", async () => {
     const { user } = await unlocked();
     await user.click(screen.getByRole("option", { name: /GitHub/ }));
     await screen.findByRole("heading", { name: "GitHub" });
     (document.activeElement as HTMLElement | null)?.blur();
-    // The toolbar is the header that holds the search field (the list and the detail have headers too).
+    // The toolbar is the list header with the search field; it sits over its own pane, after the sidebar.
     const toolbar = screen.getByRole("searchbox").closest("header");
     const zoneOf = (el: Element | null): string | null => {
       if (!el) return null;
@@ -505,7 +507,7 @@ describe("keyboard", () => {
       if (zone && seen[seen.length - 1] !== zone) seen.push(zone);
       if (seen.includes("detail")) break;
     }
-    expect(seen).toEqual(["toolbar", "sidebar", "list", "detail"]);
+    expect(seen).toEqual(["sidebar", "toolbar", "list", "detail"]);
   });
 
   it("tab_order_skips_the_hidden_sidebar", async () => {

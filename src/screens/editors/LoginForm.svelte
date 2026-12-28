@@ -9,6 +9,7 @@
   import { onWindowHidden } from "../../lib/secret.svelte";
   import { webUrl } from "../../lib/web-url";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import FieldRow from "../../lib/ui/FieldRow.svelte";
   import Modal from "../../lib/ui/Modal.svelte";
   import PasskeyPopover from "../PasskeyPopover.svelte";
@@ -114,8 +115,8 @@
 
   {#if model.passkey}
     <!-- The key is never editable: Remove is deferred to Save (the key is unrecoverable once saved away). -->
-    <div role="group" aria-label={t("Passkey")}>
-      <FieldRow label={t("Passkey")}>
+    <Card label={t("Passkey")}>
+      <FieldRow label={t("Passkey")} layout="inline">
         {#if model.removePasskey}
           {t("Passkey will be removed when you save")}
         {:else if !model.passkey.usable}
@@ -137,7 +138,7 @@
       {#if passkeyOpen && model.id !== null && model.passkey.usable}
         <PasskeyPopover entryId={model.id} context="editor" onclose={() => (passkeyOpen = false)} />
       {/if}
-    </div>
+    </Card>
   {/if}
 </div>
 

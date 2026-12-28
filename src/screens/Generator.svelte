@@ -475,20 +475,20 @@
     display: flex;
     gap: 2px;
     padding: 2px;
-    border-radius: var(--radius);
-    background: var(--control-border);
+    border-radius: 8px;
+    background: var(--selected);
   }
   .tabs button {
     flex: 1;
     padding: 3px 10px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 6px;
     background: transparent;
     color: var(--text);
   }
   .tabs button[aria-selected="true"] {
-    background: var(--bg);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    background: var(--segment);
+    box-shadow: 0 0 0 1px var(--separator), 0 1px 2px rgba(0, 0, 0, 0.14);
   }
   .panel {
     display: flex;
@@ -506,6 +506,7 @@
   }
   .row input[type="range"] {
     flex: 1;
+    accent-color: var(--accent);
   }
   .number {
     width: 64px;
@@ -516,6 +517,7 @@
     color: var(--text);
   }
   .toggle-row {
+    min-height: 28px;
     justify-content: space-between;
   }
   .rules,
@@ -526,7 +528,7 @@
   }
   .error {
     margin: 0;
-    color: var(--danger, #c4342d);
+    color: var(--danger);
   }
   .actions {
     display: flex;
@@ -539,16 +541,16 @@
     overflow-wrap: anywhere;
     border: var(--sep);
     border-radius: var(--radius);
-    background: var(--list-bg);
+    background: var(--canvas);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 15px;
     user-select: all;
   }
   .digit {
-    color: var(--accent);
+    color: var(--digit);
   }
   .symbol {
-    color: var(--danger, #c4342d);
+    color: var(--symbol);
   }
   .empty {
     margin: 0;

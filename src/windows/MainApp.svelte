@@ -20,6 +20,20 @@
   import Shell from "../screens/Shell.svelte";
   import Unlock from "../screens/Unlock.svelte";
 
+  /** Keeps the toasts above the bars: their height is published as `--toast-bottom`. */
+  function raisesToasts(node: HTMLElement) {
+    const root = document.documentElement;
+    const publish = () => root.style.setProperty("--toast-bottom", `${node.offsetHeight}px`);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(publish);
+    observer?.observe(node);
+    return {
+      destroy() {
+        observer?.disconnect();
+        root.style.removeProperty("--toast-bottom");
+      },
+    };
+  }
+
   // The backend's events (clipboard cleared, new entry, hotkey conflicts) as UI.
   onMount(() => startEventBridge());
 
@@ -53,40 +67,45 @@
 </script>
 
 <main data-testid="main-app">
-  <UpdateBanner />
-  <StorageBanner />
-  {#if session.loaded}
-    {#if session.status.state === "unlocked"}
-      <!-- Keyed by vault: a switch while unlocked drops every piece of component-local state. -->
-      {#key session.status.vaultPath}
-        <Shell onimportcsv={() => (importing = true)}>
-          {#snippet list()}<EntryList />{/snippet}
-          {#snippet detail()}
-            {#if navigation.presentation !== "browse" && navigation.editModel}
-              <!-- One editor per model; selecting another row or scope leaves it open. -->
-              {#key navigation.editModel}<EntryEditor bind:model={navigation.editModel} />{/key}
-            {:else if navigation.selectedId !== null}
-              <!-- Keyed by id: every revealed value and dialog of a pane dies with its selection. -->
-              {#key navigation.selectedId}<EntryDetail id={navigation.selectedId} onopenhistory={(id) => {
-                historyVault = session.status.vaultPath;
-                historyId = id;
-              }} />{/key}
-            {:else}
-              <DetailEmpty />
-            {/if}
-          {/snippet}
-        </Shell>
-        {#if importing}
-          <ImportDialog onclose={() => (importing = false)} />
-        {/if}
-        {#if historyId !== null}
-          <History entryId={historyId} open={true} onclose={() => (historyId = null)} />
-        {/if}
-      {/key}
-    {:else}
-      <Unlock />
+  <div class="stage">
+    {#if session.loaded}
+      {#if session.status.state === "unlocked"}
+        <!-- Keyed by vault: a switch while unlocked drops every piece of component-local state. -->
+        {#key session.status.vaultPath}
+          <Shell onimportcsv={() => (importing = true)}>
+            {#snippet list()}<EntryList />{/snippet}
+            {#snippet detail()}
+              {#if navigation.presentation !== "browse" && navigation.editModel}
+                <!-- One editor per model; selecting another row or scope leaves it open. -->
+                {#key navigation.editModel}<EntryEditor bind:model={navigation.editModel} />{/key}
+              {:else if navigation.selectedId !== null}
+                <!-- Keyed by id: every revealed value and dialog of a pane dies with its selection. -->
+                {#key navigation.selectedId}<EntryDetail id={navigation.selectedId} onopenhistory={(id) => {
+                  historyVault = session.status.vaultPath;
+                  historyId = id;
+                }} />{/key}
+              {:else}
+                <DetailEmpty />
+              {/if}
+            {/snippet}
+          </Shell>
+          {#if importing}
+            <ImportDialog onclose={() => (importing = false)} />
+          {/if}
+          {#if historyId !== null}
+            <History entryId={historyId} open={true} onclose={() => (historyId = null)} />
+          {/if}
+        {/key}
+      {:else}
+        <Unlock />
+      {/if}
     {/if}
-  {/if}
+  </div>
+  <!-- At the bottom edge, so a message never pushes the panes away from the traffic lights. -->
+  <div class="bars" use:raisesToasts>
+    <UpdateBanner />
+    <StorageBanner />
+  </div>
 </main>
 <PairingCodeSheet />
 {#if session.pendingOpenPath !== null}
@@ -95,3 +114,19 @@
 <!-- After the sheets, so a warning is drawn above a dialog that is still open. -->
 <OpenGuardHost />
 <ToastHost />
+
+<style>
+  main {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  .stage {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  .bars {
+    flex: none;
+  }
+</style>

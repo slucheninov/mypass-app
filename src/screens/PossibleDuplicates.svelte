@@ -246,7 +246,7 @@
     max-height: 50%;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--space-6);
+    padding: var(--space-4) var(--space-6) var(--space-6);
     border-bottom: var(--sep);
   }
   h2 {

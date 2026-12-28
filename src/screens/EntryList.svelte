@@ -5,9 +5,13 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
   import { api } from "../lib/api";
-  import type { EntrySummary_Serialize, FieldRef, SecurityFlag, SortKey, SortOrder } from "../lib/bindings";
+  import type { EntrySummary_Serialize, EntryTypeDto, FieldRef, SecurityFlag } from "../lib/bindings";
+  import { cardExpired, cardSubtitle } from "../lib/card-text";
+  import { categoryIcon, entryTypeIcon, entryTypeLabel } from "../lib/categories";
   import { startDrag } from "../lib/dnd";
   import { t } from "../lib/i18n/index.svelte";
+  import { listSections } from "../lib/list-sections";
+  import { startNewEntry } from "../lib/new-entry";
   import { lockGuard } from "../lib/lock-guard";
   import { entries } from "../lib/stores/entries.svelte";
   import { navigation } from "../lib/stores/navigation.svelte";
@@ -17,23 +21,25 @@
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import ContextMenu from "../lib/ui/ContextMenu.svelte";
+  import EmptyState from "../lib/ui/EmptyState.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import ProviderMark from "../lib/ui/ProviderMark.svelte";
   import { signInMethodLabel } from "../lib/sign-in";
-  import type { MenuEntry, MenuItem } from "../lib/ui/menu";
-  import Menu from "../lib/ui/Menu.svelte";
+  import type { IconName } from "../lib/ui/icons";
+  import type { MenuItem } from "../lib/ui/menu";
   import Modal from "../lib/ui/Modal.svelte";
   import GroupPicker from "./GroupPicker.svelte";
   import PossibleDuplicates from "./PossibleDuplicates.svelte";
+  import RowCode from "./RowCode.svelte";
 
   const uid = $props.id();
-  const countId = `entry-count-${uid}`;
   const rowId = (id: string) => `entry-row-${uid}-${id}`;
 
   const items = $derived(entries.items);
   const query = $derived(entries.query);
   const searching = $derived(query.search !== "");
   const inDeletedScope = $derived(query.scope.kind === "category" && query.scope.category === "deleted");
+  const inCodesScope = $derived(query.scope.kind === "category" && query.scope.category === "codes");
   const inSecurityScope = $derived(navigation.scope.kind === "category" && navigation.scope.category === "security");
   const selectedId = $derived(navigation.selectedId);
 
@@ -44,54 +50,6 @@
   let restoring = $state<string | null>(null);
   // The menu closes before `onselect` runs, so the entry it was opened for is kept here too.
   let menuEntryId: string | null = null;
-
-  const SORT_KEYS: SortKey[] = ["title", "created", "modified", "usageCount", "accessed"];
-  const SORT_LABEL = (key: SortKey): string => {
-    switch (key) {
-      case "title":
-        return t("Title");
-      case "created":
-        return t("Date Created");
-      case "modified":
-        return t("Date Modified");
-      case "usageCount":
-        return t("Frequently Used");
-      case "accessed":
-        return t("Recently Used");
-    }
-  };
-  // The direction labels follow the key: letters for the title, counts for usage, dates otherwise.
-  const ORDER_LABEL = (key: SortKey, order: SortOrder): string => {
-    if (key === "title") return order === "ascending" ? t("A to Z") : t("Z to A");
-    if (key === "usageCount") return order === "descending" ? t("Most Used First") : t("Least Used First");
-    return order === "descending" ? t("Newest First") : t("Oldest First");
-  };
-  const ORDERS = (key: SortKey): SortOrder[] => (key === "title" ? ["ascending", "descending"] : ["descending", "ascending"]);
-
-  const sortItems = $derived<MenuEntry[]>([
-    { id: "heading", label: t("%lld items sorted by", items.length), heading: true },
-    {
-      id: "sort-key",
-      label: t("Sort by"),
-      choices: SORT_KEYS.map((key) => ({ id: `key:${key}`, label: SORT_LABEL(key), checked: query.sort === key })),
-    },
-    { id: "sep", label: "", separator: true },
-    {
-      id: "sort-order",
-      label: t("Sort order"),
-      choices: ORDERS(query.sort).map((order) => ({
-        id: `order:${order}`,
-        label: ORDER_LABEL(query.sort, order),
-        checked: query.order === order,
-      })),
-    },
-  ]);
-
-  function onsort(id: string) {
-    const [kind, value] = id.split(":");
-    if (kind === "key" && value !== query.sort) void entries.setSort(value as SortKey);
-    else if (kind === "order" && value !== query.order) void entries.setOrder(value as SortOrder);
-  }
 
   const FLAG_LABEL = (flag: SecurityFlag): string => {
     switch (flag) {
@@ -106,20 +64,47 @@
     }
   };
 
+  /** The headings follow the sort; `null` is one plain list. */
+  const sections = $derived(listSections(items, query.sort));
+
+  /** Everything the row's one warning glyph stands for. */
+  function warningsOf(entry: EntrySummary_Serialize): string {
+    const labels = entry.flags.map(FLAG_LABEL);
+    if (cardExpired(entry.card?.expires)) labels.push(t("Expired"));
+    return labels.join(", ");
+  }
+
+  /** The second line: what tells this entry from its neighbours, else at least its type. */
+  function subtitleOf(entry: EntrySummary_Serialize): string {
+    // The reason is what a row of the Security list is about.
+    if (inSecurityScope && entry.flags.length > 0) return warningsOf(entry);
+    const card = entry.card ? cardSubtitle(entry.card) : "";
+    if (card !== "") return card;
+    if (entry.subtitle) return entry.subtitle;
+    if (entry.signInProvider) return signInMethodLabel(entry.signInProvider);
+    if (entry.attachmentCount > 0) return t("%lld files", entry.attachmentCount);
+    return entryTypeLabel(entry.entryType);
+  }
+
   // One empty-state text per category, one for a group and one for a search; a heading is a
-  // catalog key, so it is translated and found by the key scanner.
-  const empty = $derived.by((): { scope: string; heading: string; hint: string | null } => {
+  // catalog key, so it is translated and found by the key scanner. `create` is the one useful
+  // action: a new item of the type the view shows.
+  type Empty = { scope: string; heading: string; hint: string | null; icon: IconName; create?: EntryTypeDto };
+  const empty = $derived.by((): Empty => {
     if (searching) {
-      return { scope: "search", heading: t("No results"), hint: t("No items match “{0}”.", [query.search]) };
+      return { scope: "search", heading: t("No results"), hint: t("No items match “{0}”.", [query.search]), icon: "search" };
     }
     const scope = query.scope;
-    if (scope.kind === "group") return { scope: "group", heading: t("This group is empty"), hint: null };
+    if (scope.kind === "group") {
+      return { scope: "group", heading: t("This group is empty"), hint: null, icon: "folder", create: "login" };
+    }
     const heading = {
       all: t("Nothing here yet"),
       favorites: t("No favorites"),
       codes: t("No items with codes"),
       passkeys: t("No passkeys"),
       signIn: t("No sign-in methods"),
+      logins: t("No logins"),
       addresses: t("No addresses"),
       people: t("No people"),
       cards: t("No cards"),
@@ -128,8 +113,34 @@
       security: t("No security issues found"),
       deleted: t("Deleted is empty"),
     }[scope.category];
-    return { scope: `cat:${scope.category}`, heading, hint: null };
+    const creates: Partial<Record<typeof scope.category, EntryTypeDto>> = {
+      all: "login",
+      logins: "login",
+      addresses: "address",
+      people: "person",
+      cards: "card",
+      notes: "notes",
+      files: "files",
+    };
+    return { scope: `cat:${scope.category}`, heading, hint: null, icon: categoryIcon(scope.category), create: creates[scope.category] };
   });
+
+  function newLabel(type: EntryTypeDto): string {
+    switch (type) {
+      case "login":
+        return t("New Login");
+      case "address":
+        return t("New Address");
+      case "person":
+        return t("New Person");
+      case "card":
+        return t("New Card");
+      case "notes":
+        return t("New Note");
+      case "files":
+        return t("New Files item");
+    }
+  }
 
   const byId = (id: string): EntrySummary_Serialize | undefined => items.find((e) => e.id === id);
   const activeRow = $derived(selectedId !== null && byId(selectedId) ? rowId(selectedId) : undefined);
@@ -314,6 +325,7 @@
     return [
       { id: "username", label: t("Copy username"), icon: "copy", disabled: !login },
       { id: "password", label: t("Copy password"), icon: "copy", disabled: !login },
+      ...(entry.hasTotp ? [{ id: "code", label: t("Copy code"), icon: "clock" as const }] : []),
       { id: "website", label: t("Open website"), icon: "link", disabled: !login },
       { id: "sep-1", label: "", separator: true },
       { id: "favorite", label: entry.favorite ? t("Remove from Favorites") : t("Add to Favorites"), icon: "star" },
@@ -345,6 +357,9 @@
         break;
       case "password":
         void copy(entry.id, { kind: "password" });
+        break;
+      case "code":
+        void copy(entry.id, { kind: "totp" });
         break;
       case "website":
         void openWebsite(entry.id);
@@ -389,19 +404,64 @@
   }
 </script>
 
-<section class="entries" data-testid="entry-list">
-  <header class="head">
-    <span class="count" id={countId} data-testid="list-count"
-      >{searching ? t("%lld matching items", items.length) : t("%lld items", items.length)}</span
-    >
-    {#if inDeletedScope && items.length > 0}
-      <Button variant="plain" onclick={() => (confirming = { kind: "empty" })}>{t("Empty Deleted")}</Button>
-    {/if}
-    <Menu items={sortItems} onselect={onsort} label={t("Sort by")} align="end">
-      {#snippet trigger()}<Icon name="sort" />{/snippet}
-    </Menu>
-  </header>
+{#snippet warning(entry: EntrySummary_Serialize)}
+  {@const text = warningsOf(entry)}
+  {#if text !== ""}
+    <span class="glyph warning" role="img" aria-label={text} title={text} data-testid="row-warning"><Icon name="warning" size={14} /></span>
+  {/if}
+{/snippet}
 
+<!-- One glyph at most: the strongest way to sign in, else that files are attached. -->
+{#snippet capability(entry: EntrySummary_Serialize)}
+  {#if entry.hasPasskey}
+    <span class="glyph" role="img" aria-label={t("Passkey")} title={t("Passkey")}><Icon name="passkey" size={14} /></span>
+  {:else if entry.hasTotp}
+    <span class="glyph" role="img" aria-label={t("Verification Code")} title={t("Verification Code")}><Icon name="clock" size={14} /></span>
+  {:else if entry.signInProvider}
+    {@const label = signInMethodLabel(entry.signInProvider)}
+    <span class="glyph" role="img" aria-label={label} title={label} data-testid="sign-in-badge"
+      ><ProviderMark provider={entry.signInProvider} size={13} /></span
+    >
+  {:else if entry.attachmentCount > 0}
+    {@const label = t("%lld files", entry.attachmentCount)}
+    <span class="glyph" role="img" aria-label={label} title={label}><Icon name="paperclip" size={14} /></span>
+  {/if}
+{/snippet}
+
+{#snippet row(entry: EntrySummary_Serialize)}
+  <!-- Keyboard use is the listbox's (aria-activedescendant); the row only answers the pointer. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div
+    class="row"
+    class:selected={entry.id === selectedId}
+    role="option"
+    id={rowId(entry.id)}
+    tabindex="-1"
+    aria-selected={entry.id === selectedId}
+    draggable={!entry.inRecycleBin && !isBeingEdited(entry.id)}
+    onclick={() => {
+      // The listbox keeps focus, so aria-activedescendant is announced for the clicked row.
+      listbox?.focus();
+      select(entry.id);
+    }}
+    oncontextmenu={(e) => oncontextmenu(e, entry)}
+    ondragstart={(e) => startDrag(e, "entry", entry.id)}
+  >
+    <Avatar text={entry.title} size={32} icon={entryTypeIcon(entry.entryType)} />
+    <span class="text">
+      <span class="title" data-part="title">{entry.title}</span>
+      <span class="subtitle" data-part="subtitle">{subtitleOf(entry)}</span>
+    </span>
+    {@render warning(entry)}
+    {#if inCodesScope && entry.hasTotp}
+      <RowCode entryId={entry.id} oncopy={() => void copy(entry.id, { kind: "totp" })} />
+    {:else}
+      {@render capability(entry)}
+    {/if}
+  </div>
+{/snippet}
+
+<section class="entries" data-testid="entry-list">
   {#if inSecurityScope}
     {#key session.lockEpoch}
       <PossibleDuplicates />
@@ -410,74 +470,45 @@
 
   {#if items.length === 0}
     {#if entries.loaded}
+      {@const create = empty.create}
       <div class="empty" data-testid="empty-state" data-scope={empty.scope} role="status">
-        <p class="heading" data-part="heading">{empty.heading}</p>
-        {#if empty.hint}<p class="hint">{empty.hint}</p>{/if}
+        <EmptyState
+          icon={empty.icon}
+          text={empty.heading}
+          hint={empty.hint}
+          action={searching ? t("Clear search") : create ? newLabel(create) : null}
+          onaction={() => {
+            if (searching) entries.setSearch("");
+            else if (create) void startNewEntry(create);
+          }}
+        />
       </div>
     {/if}
   {:else}
+    {#if inDeletedScope}
+      <div class="bar">
+        <Button variant="plain" onclick={() => (confirming = { kind: "empty" })}>{t("Empty Deleted")}</Button>
+      </div>
+    {/if}
     <div
       class="listbox"
       role="listbox"
       tabindex="0"
-      aria-labelledby={countId}
+      aria-label={searching ? t("%lld matching items", items.length) : t("%lld items", items.length)}
       aria-activedescendant={activeRow}
       bind:this={listbox}
       {onkeydown}
     >
-      {#each items as entry (entry.id)}
-        <!-- Keyboard use is the listbox's (aria-activedescendant); the row only answers the pointer. -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div
-          class="row"
-          class:selected={entry.id === selectedId}
-          role="option"
-          id={rowId(entry.id)}
-          tabindex="-1"
-          aria-selected={entry.id === selectedId}
-          draggable={!entry.inRecycleBin && !isBeingEdited(entry.id)}
-          onclick={() => {
-            // The listbox keeps focus, so aria-activedescendant is announced for the clicked row.
-            listbox?.focus();
-            select(entry.id);
-          }}
-          oncontextmenu={(e) => oncontextmenu(e, entry)}
-          ondragstart={(e) => startDrag(e, "entry", entry.id)}
-        >
-          <Avatar text={entry.title} size={32} />
-          <span class="text">
-            <span class="title-line">
-              <span class="title" data-part="title">{entry.title}</span>
-              {#if entry.favorite}
-                <span class="favorite" role="img" aria-label={t("Favorite")} data-testid="favorite-star"
-                  ><Icon name="star" size={12} filled /></span
-                >
-              {/if}
-            </span>
-            {#if entry.subtitle}<span class="subtitle">{entry.subtitle}</span
-              >{:else if entry.signInProvider}<span class="subtitle sign-in" data-testid="sign-in-badge"
-                ><ProviderMark provider={entry.signInProvider} size={12} />{signInMethodLabel(entry.signInProvider)}</span
-              >{/if}
-            {#if entry.flags.length > 0}
-              <span class="flags">
-                {#each entry.flags as flag (flag)}<span class="chip">{FLAG_LABEL(flag)}</span>{/each}
-              </span>
-            {/if}
-          </span>
-          <span class="badges">
-            {#if entry.hasTotp}<span role="img" aria-label={t("Verification Code")}><Icon name="shield-key" size={13} /></span>{/if}
-            {#if entry.hasPasskey}<span role="img" aria-label={t("Passkey")}><Icon name="passkey" size={13} /></span>{/if}
-            {#if entry.signInProvider && entry.subtitle}<span role="img" aria-label={signInMethodLabel(entry.signInProvider)}
-                ><ProviderMark provider={entry.signInProvider} size={13} /></span
-              >{/if}
-            {#if entry.attachmentCount > 0}
-              <span role="img" aria-label={t("%lld files", entry.attachmentCount)}
-                ><Icon name="paperclip" size={13} />{entry.attachmentCount}</span
-              >
-            {/if}
-          </span>
-        </div>
-      {/each}
+      {#if sections}
+        {#each sections as section (section.key)}
+          <div role="group" aria-label={section.label}>
+            <div class="section" data-part="section" aria-hidden="true">{section.label}</div>
+            {#each section.items as entry (entry.id)}{@render row(entry)}{/each}
+          </div>
+        {/each}
+      {:else}
+        {#each items as entry (entry.id)}{@render row(entry)}{/each}
+      {/if}
     </div>
   {/if}
 </section>
@@ -526,99 +557,101 @@
     flex-direction: column;
     height: 100%;
   }
-  .head {
+  .bar {
     display: flex;
     flex: none;
-    align-items: center;
-    gap: var(--space-4);
-    padding: var(--space-5) var(--space-6);
-    border-bottom: var(--sep);
-  }
-  .count {
-    flex: 1;
-    color: var(--text-2);
-    font-size: var(--font-size-sm);
+    justify-content: flex-end;
+    padding: 0 12px var(--space-2);
   }
   .listbox {
     flex: 1;
     min-height: 0;
+    padding-bottom: 8px;
     overflow-y: auto;
+    /* A row brought into view by the keyboard stops below the sticky heading. */
+    scroll-padding: 26px 0 8px;
+    outline: none;
+  }
+  .section {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 8px 18px 3px;
+    background: var(--bg);
+    color: var(--text-2);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
   }
   .row {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--space-6);
-    padding: var(--space-6);
-    border-bottom: 1px solid var(--separator);
+    gap: 11px;
+    height: 52px;
+    margin: 0 8px;
+    padding: 0 9px;
+    border-radius: var(--radius-row);
     cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  /* The hairline starts where the text does and gives way to a filled row on either side. */
+  .row + .row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 9px;
+    left: 52px;
+    height: 1px;
+    background: var(--separator);
+  }
+  .row:hover::before,
+  .row:hover + .row::before,
+  .row.selected::before,
+  .row.selected + .row::before {
+    opacity: 0;
   }
   .row:hover {
     background: var(--hover);
   }
   .row.selected {
-    background: var(--selected);
+    background: var(--selected-tint);
+  }
+  /* The listbox has the focus; its active row shows it. */
+  .listbox:focus-visible .row.selected {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .listbox:focus-visible:not([aria-activedescendant]) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .text {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-width: 0;
-    gap: 3px;
   }
-  .title-line {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    min-width: 0;
-  }
-  .favorite {
-    display: inline-flex;
-    flex: none;
-    color: var(--favorite);
-  }
-  .title {
-    overflow: hidden;
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .title,
   .subtitle {
     overflow: hidden;
-    color: var(--text-2);
-    font-size: var(--font-size-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sign-in {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
+  .title {
+    font-weight: 550;
   }
-  .flags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-top: var(--space-1);
-  }
-  .chip {
-    padding: 0 6px;
-    border: 1px solid var(--danger);
-    border-radius: 999px;
-    color: var(--danger);
-    font-size: 11px;
-  }
-  .badges {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--space-3);
+  .subtitle {
     color: var(--text-2);
-    font-size: var(--font-size-xs);
+    font-size: var(--font-size-sm);
   }
-  .badges > span {
+  .glyph {
     display: inline-flex;
-    align-items: center;
-    gap: 2px;
+    flex: none;
+    color: var(--text-2);
+  }
+  .warning {
+    color: var(--warning);
   }
   .empty {
     display: flex;
@@ -627,16 +660,7 @@
     align-items: center;
     justify-content: center;
     padding: var(--space-8);
-    color: var(--text-2);
     text-align: center;
-  }
-  .heading {
-    margin: 0;
-    font-weight: 600;
-  }
-  .hint {
-    margin: 4px 0 0;
-    overflow-wrap: anywhere;
   }
   .confirm {
     margin: 0;

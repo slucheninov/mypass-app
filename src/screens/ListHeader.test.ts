@@ -51,20 +51,31 @@ describe("search", () => {
   });
 });
 
-describe("import menu", () => {
-  it("import_menu_lists_csv_and_open_existing", async () => {
+describe("new entry menu", () => {
+  it("the_menu_lists_new_items_the_generator_and_the_imports", async () => {
     const user = userEvent.setup();
     await unlocked();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((i) => i.textContent?.trim())).toEqual(["Import CSV…", "Open Existing .kdbx…"]);
+    expect(items.map((i) => i.textContent?.trim())).toEqual([
+      "New Login",
+      "New Card",
+      "New Person",
+      "New Address",
+      "New Note",
+      "New Files item",
+      "New Group",
+      "Password Generator…",
+      "Import CSV…",
+      "Open Existing .kdbx…",
+    ]);
   });
 
   it("open_existing_kdbx_flushes_and_locks_then_prompts_for_password", async () => {
     vi.mocked(open).mockResolvedValue("/vaults/Other.kdbx");
     const user = userEvent.setup();
     const { fake } = await unlocked();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open Existing .kdbx…" }));
     const dialog = await screen.findByRole("dialog", { name: "Open vault" });
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ name: "KeePass", extensions: ["kdbx"] }] }));
@@ -83,7 +94,7 @@ describe("import menu", () => {
     vi.mocked(open).mockResolvedValue(null);
     const user = userEvent.setup();
     const { fake } = await unlocked();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open Existing .kdbx…" }));
     await waitFor(() => expect(open).toHaveBeenCalled());
     expect(calls(fake, "vaultLock")).toHaveLength(0);
@@ -96,7 +107,7 @@ describe("import menu", () => {
     const user = userEvent.setup();
     const { fake } = await unlocked({ session: "unlocked" });
     fake.state.openWarnings = [{ kind: "oldAppRunning", executable: "MyPass-Swift" }];
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open Existing .kdbx…" }));
     const warning = await screen.findByRole("dialog");
     await user.click(within(warning).getByRole("button", { name: "Cancel" }));
@@ -109,7 +120,7 @@ describe("import menu", () => {
     // The CSV flow itself arrives with the import task; the shell passes its opener down.
     const user = userEvent.setup();
     await unlocked();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Import CSV…" }));
     expect(screen.queryByRole("menu")).toBeNull();
   });
@@ -190,7 +201,7 @@ describe("a dirty editor and the user-initiated paths that drop it", () => {
   it("open_existing_over_a_dirty_editor_asks_before_any_dialog_and_keep_editing_aborts", async () => {
     vi.mocked(open).mockResolvedValue("/vaults/Other.kdbx");
     const { user, fake } = await dirtyEditor();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open Existing .kdbx…" }));
     const dialog = await screen.findByRole("dialog", { name: "Discard changes?" });
     expect(open).not.toHaveBeenCalled();
@@ -205,7 +216,7 @@ describe("a dirty editor and the user-initiated paths that drop it", () => {
   it("open_existing_over_a_dirty_editor_continues_after_discard", async () => {
     vi.mocked(open).mockResolvedValue("/vaults/Other.kdbx");
     const { user, fake } = await dirtyEditor();
-    await user.click(screen.getByRole("button", { name: "Import" }));
+    await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open Existing .kdbx…" }));
     const dialog = await screen.findByRole("dialog", { name: "Discard changes?" });
     await user.click(within(dialog).getByRole("button", { name: "Discard" }));
@@ -258,8 +269,21 @@ describe("save indicator", () => {
 });
 
 describe("drag region", () => {
-  it.each(["macos", "windows", "linux"])("the_toolbar_is_a_drag_region_on_%s", async (os) => {
+  it.each(["macos", "windows", "linux"])("every_pane_header_is_a_drag_region_on_%s", async (os) => {
+    const user = userEvent.setup();
     await unlocked({ session: "unlocked", os });
-    expect(screen.getByTestId("toolbar").hasAttribute("data-tauri-drag-region")).toBe(true);
+    const headerOf = (pane: string) => document.querySelector(`[data-pane="${pane}"] .pane-header`);
+    expect(headerOf("list")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(screen.getByTestId("split-first").querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    // The detail pane keeps its strip whether it is empty, shows an entry or edits one.
+    expect(headerOf("detail")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    await user.click(await screen.findByRole("option", { name: /GitHub/ }));
+    await screen.findByRole("heading", { name: "GitHub" });
+    expect(headerOf("detail")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByLabelText("Title");
+    expect(headerOf("detail")?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    // Controls never drag the window.
+    for (const button of screen.getAllByRole("button")) expect(button.hasAttribute("data-tauri-drag-region")).toBe(false);
   });
 });

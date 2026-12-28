@@ -141,7 +141,7 @@
     align-items: center;
     justify-content: center;
     gap: 20px;
-    min-height: 100vh;
+    min-height: 100%;
     padding: 32px 16px;
     box-sizing: border-box;
   }
