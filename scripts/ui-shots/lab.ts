@@ -123,7 +123,13 @@ async function pair(): Promise<void> {
   await fake.emit("pairingChallengeEvent");
 }
 
-Object.assign(window, { lab: { fake, propose, pair } });
+/** Deletes an entry behind the window's back, like another device or window does. */
+async function deleteSelected(title: string): Promise<void> {
+  const entry = s.entries.find((e) => e.summary.title === title);
+  if (entry) await fake.handlers.entryDelete({ id: entry.summary.id });
+}
+
+Object.assign(window, { lab: { fake, propose, pair, deleteSelected } });
 // The native traffic lights, drawn where `trafficLightPosition` puts them, so a collision shows.
 if (os === "macos" && label === "main") {
   const lights = document.createElement("div");

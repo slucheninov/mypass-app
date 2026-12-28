@@ -734,7 +734,7 @@ describe("change website", () => {
     const dialog = await openSheet(fake);
     const user = userEvent.setup();
     await user.click(within(dialog).getByRole("button", { name: "Add Website" }));
-    await user.click(within(dialog).getAllByRole("button", { name: "Remove" })[0]!);
+    await user.click(within(dialog).getAllByRole("button", { name: "Remove website" })[0]!);
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "entrySave")).toHaveLength(1));
     expect(calls(fake, "entrySave")[0]!.args.model.urls).toEqual([]);

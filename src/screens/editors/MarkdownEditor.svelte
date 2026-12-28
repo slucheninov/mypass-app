@@ -9,6 +9,9 @@
   import { session } from "../../lib/stores/session.svelte";
   import { createUndoStack, type Selection, type UndoSnapshot } from "../../lib/undo";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import IconButton from "../../lib/ui/IconButton.svelte";
+  import TextArea from "../../lib/ui/TextArea.svelte";
   import MarkdownView from "../MarkdownView.svelte";
 
   let {
@@ -151,59 +154,52 @@
   }
 </script>
 
-<div class="md-editor">
+<Card {label}>
   <div class="toolbar" role="toolbar" aria-label={t("Formatting")}>
-    <Button variant="plain" disabled={!canUndo || previewing} onclick={undo}>{t("Undo")}</Button>
-    <Button variant="plain" disabled={!canRedo || previewing} onclick={redo}>{t("Redo")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={() => wrap("**")}>{t("Bold")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={() => wrap("*")}>{t("Italic")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={() => prefixLines("# ")}>{t("Heading")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={() => prefixLines("- ")}>{t("List")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={link}>{t("Link")}</Button>
-    <Button variant="plain" disabled={previewing} onclick={() => wrap("`")}>{t("Code")}</Button>
-    <Button variant="plain" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>{t("Preview")}</Button>
+    <IconButton icon="undo" label={t("Undo")} disabled={!canUndo || previewing} onclick={undo} />
+    <IconButton icon="redo" label={t("Redo")} disabled={!canRedo || previewing} onclick={redo} />
+    <span class="gap"></span>
+    <IconButton icon="bold" label={t("Bold")} disabled={previewing} onclick={() => wrap("**")} />
+    <IconButton icon="italic" label={t("Italic")} disabled={previewing} onclick={() => wrap("*")} />
+    <IconButton icon="heading" label={t("Heading")} disabled={previewing} onclick={() => prefixLines("# ")} />
+    <IconButton icon="list" label={t("List")} disabled={previewing} onclick={() => prefixLines("- ")} />
+    <IconButton icon="link" label={t("Link")} disabled={previewing} onclick={link} />
+    <IconButton icon="code" label={t("Code")} disabled={previewing} onclick={() => wrap("`")} />
+    <span class="fill"></span>
+    <Button size="small" class={previewing ? "on" : ""} aria-pressed={previewing} onclick={() => (previewing = !previewing)}>{t("Preview")}</Button>
   </div>
-  <textarea
-    bind:this={area}
-    aria-label={label}
-    {value}
-    hidden={previewing}
-    rows="10"
-    spellcheck="true"
-    oninput={typed}
-    {onkeydown}
-    {onbeforeinput}
-  ></textarea>
-  {#if previewing}<div class="preview"><MarkdownView source={value} /></div>{/if}
-</div>
+  <div class="body">
+    <TextArea bind:area {label} {value} hidden={previewing} rows={12} oninput={typed} {onkeydown} {onbeforeinput} />
+    {#if previewing}<div class="preview"><MarkdownView source={value} /></div>{/if}
+  </div>
+</Card>
 
 <style>
-  .md-editor {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
   .toolbar {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 2px;
+    padding: 6px 8px;
   }
-  textarea {
-    width: 100%;
-    min-height: 180px;
-    padding: 8px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius);
-    background: var(--control-bg);
-    color: var(--text);
-    font: inherit;
-    resize: vertical;
-    box-sizing: border-box;
+  .gap {
+    width: 1px;
+    height: 16px;
+    margin: 0 6px;
+    background: var(--separator);
+  }
+  .fill {
+    flex: 1;
+  }
+  .toolbar :global(.on) {
+    background: var(--selected-tint);
+    box-shadow: 0 0 0 1px var(--accent);
   }
   .preview {
-    min-height: 180px;
-    padding: 8px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius);
+    min-height: 262px;
+    padding: 11px 14px;
+    font-size: var(--font-size-value);
+    user-select: text;
+    -webkit-user-select: text;
   }
 </style>

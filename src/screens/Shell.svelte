@@ -255,6 +255,8 @@
   }
   .windows .detail {
     --inset-right: 138px;
+    /* For a header too narrow to stay beside the caption buttons: it starts under them. */
+    --caption-height: 32px;
   }
   .detail:focus {
     outline: none;

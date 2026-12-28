@@ -260,7 +260,7 @@ describe("journeys", () => {
     await waitFor(() => expect(options()).toHaveLength(2));
     await user.click(option(/GitHub/));
     await user.click(await within(pane()).findByRole("button", { name: "Edit" }));
-    await user.type(await screen.findByLabelText("Notes"), "typed-in-vault-a");
+    await user.type(await screen.findByRole("textbox", { name: "Notes" }), "typed-in-vault-a");
     await menuItem(user, "New Entry", "Open Existing .kdbx\u2026");
     // The editor is dirty: the toolbar asks before it locks.
     await user.click(await screen.findByRole("button", { name: "Discard" }));
@@ -297,7 +297,7 @@ describe("journeys", () => {
     await reveal(user, "Password");
     await waitFor(() => expect(body()).toContain(FIXTURE_LOGIN_PASSWORD));
     await user.click(within(pane()).getByRole("button", { name: "Edit" }));
-    await user.type(await screen.findByLabelText("Notes"), "typed-in-vault-a");
+    await user.type(await screen.findByRole("textbox", { name: "Notes" }), "typed-in-vault-a");
     // The backend's quit flow learns about the unsaved editor, and about its end on the switch.
     const reportedDirty = () => calls(fake, "appSetEditorDirty").map((c) => c.args.dirty);
     await waitFor(() => expect(reportedDirty()).toEqual([true]));

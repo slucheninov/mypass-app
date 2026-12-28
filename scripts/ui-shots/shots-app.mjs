@@ -24,6 +24,30 @@ const detail = [
 ];
 const editors = [["login", "GitHub"], ["card", "Nordbank Visa"], ["person", "Nora Lindqvist"], ["address", "Home"], ["notes", "Home network"], ["files", "Passport scans"]];
 
+/** The entry is deleted elsewhere while its editor is open: Save turns into "Restore and save". */
+const deletedUnderEditor = async (page) => {
+  await open("GitHub")(page);
+  await page.locator("article.detail .btn.secondary").first().click();
+  await page.locator("form.editor").waitFor();
+  const before = await page.locator("form.editor .btn.primary").first().textContent();
+  await page.evaluate(() => window.lab.deleteSelected("GitHub"));
+  await page.waitForFunction((text) => document.querySelector("form.editor .btn.primary")?.textContent !== text, before);
+};
+/** Fails the shot when a button of the editor's bar is under a caption button or outside the pane. */
+const barIsFree = async (page) => {
+  const hits = await page.evaluate(() => {
+    const box = (el) => el.getBoundingClientRect();
+    const pane = box(document.querySelector("form.editor"));
+    const captions = [...document.querySelectorAll(".controls button")].map(box);
+    return [...document.querySelectorAll("form.editor .commit button")].filter((button) => {
+      const b = box(button);
+      const covered = captions.some((c) => b.left < c.right && b.right > c.left && b.top < c.bottom && b.bottom > c.top);
+      return covered || b.left < pane.left || b.right > pane.right || button.scrollWidth > button.clientWidth;
+    }).map((button) => button.textContent.trim());
+  });
+  if (hits.length > 0) throw new Error(`covered or cut: ${hits.join(", ")}`);
+};
+
 export const appShots = [
   // Before a vault is open.
   { name: "unlock-password", at: "session=locked" },
@@ -81,8 +105,21 @@ export const appShots = [
 
   // Editors.
   ...editors.map(([name, title]) => ({ name: `editor-${name}`, run: edit(title) })),
-  { name: "editor-login-scrolled", run: then(edit("GitHub"), bottom("form.editor .body")) },
+  { name: "editor-login-scrolled", run: then(edit("GitHub"), bottom("form.editor")) },
   { name: "editor-login-new", run: plus("New Login") },
+  { name: "editor-login-generator", run: then(edit("GitHub"), async (page) => { await button(page, "Generate").first().click(); await page.getByTestId("generated-value").waitFor(); }) },
+  { name: "editor-login-dirty", run: then(edit("Amazon"), async (page) => { await page.getByLabel("Username").fill("someone.else@example.com"); await button(page, "Add Website").click(); await button(page, "Add field").click(); }) },
+  { name: "editor-title-missing", run: then(plus("New Login"), (page) => button(page, "Save").click()) },
+  { name: "editor-discard", run: then(edit("GitHub"), async (page) => { await page.getByRole("textbox", { name: "Title" }).fill("GitHub work"); await button(page, "Cancel").click(); await page.getByRole("dialog").waitFor(); }) },
+  { name: "editor-group-picker", run: then(edit("GitHub"), async (page) => { await page.locator("form.editor button.group").click(); await page.getByRole("dialog").waitFor(); }) },
+  { name: "editor-820x520", size: { width: 820, height: 520 }, run: edit("GitHub") },
+  { name: "editor-820x520-scrolled", size: { width: 820, height: 520 }, run: then(edit("Nora Lindqvist"), bottom("form.editor")) },
+  { name: "editor-card-revealed", run: then(edit("Nordbank Visa"), (page) => button(page, "Reveal").first().click()) },
+  ...["uk", "ru", "de"].map((lang) => ({ name: `lang-${lang}-editor`, at: `lang=${lang}`, size: SMALL, run: then(open("GitHub"), async (page) => { await page.locator("article.detail .btn.secondary").first().click(); await page.locator("form.editor").waitFor(); }) })),
+  ...["en", "uk", "ru", "de"].flatMap((lang) => [820, 900, 1040, 1200, 1500].map((width) => (
+    { name: `windows-editor-restore-${lang}-${width}`, at: `os=windows&lang=${lang}`, size: { width, height: 600 }, run: then(deletedUnderEditor, barIsFree) }
+  ))),
+  { name: "websites-sheet", run: then(open("GitHub"), async (page) => { await button(page, "Change…").click(); await page.getByRole("dialog").waitFor(); }) },
   { name: "group-editor", run: plus("New Group") },
 
   // Tools and dialogs.

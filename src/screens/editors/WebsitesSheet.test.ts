@@ -32,7 +32,7 @@ function model(urls: string[], mode = "registrable-domain"): EntryEditModel_Seri
   };
 }
 
-const inputs = () => screen.getAllByRole("textbox", { name: "URL" }) as HTMLInputElement[];
+const inputs = () => screen.getAllByRole("textbox", { name: "Website" }) as HTMLInputElement[];
 
 describe("WebsitesSheet", () => {
   it("websites_sheet_adds_removes_and_reorders_urls", async () => {
@@ -53,7 +53,7 @@ describe("WebsitesSheet", () => {
     await u.click(screen.getByRole("button", { name: "Add Website" }));
     await u.type(inputs()[2]!, "  https://c.test ");
     // Remove the first
-    await u.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+    await u.click(screen.getAllByRole("button", { name: "Remove website" })[0]!);
     expect(inputs().map((i) => i.value)).toEqual(["https://b.test", "  https://c.test "]);
     await u.click(screen.getByRole("button", { name: "Save" }));
     expect(m.urls).toEqual(["https://b.test", "https://c.test"]);

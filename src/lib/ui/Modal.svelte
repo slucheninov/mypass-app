@@ -11,6 +11,7 @@
     subtitle,
     backdropCloses = true,
     focusDialog = false,
+    width,
   }: {
     open: boolean;
     title: string;
@@ -25,6 +26,8 @@
     backdropCloses?: boolean;
     /** Focus the dialog itself, not its first control: for a dialog nobody asked for, where a stray key must not press a button. */
     focusDialog?: boolean;
+    /** A fixed width in px (narrower in a small window), for a sheet with a form or a list. */
+    width?: number;
   } = $props();
 
   const uid = $props.id();
@@ -95,6 +98,8 @@
     <div
       class="dialog"
       class:roomy={icon !== undefined}
+      style:max-width={width === undefined ? undefined : "none"}
+      style:width={width === undefined ? undefined : `min(${width}px, calc(100vw - 32px))`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -133,7 +138,7 @@
   }
   .dialog {
     min-width: 320px;
-    max-width: min(560px, calc(100vw - 32px));
+    max-width: min(440px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     display: flex;
     flex-direction: column;

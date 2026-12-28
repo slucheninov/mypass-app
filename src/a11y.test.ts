@@ -229,8 +229,7 @@ const SCENARIOS: Record<string, Scenario> = {
   "src/screens/editors/WebsitesSheet.svelte#Websites": async (user) => {
     await unlocked();
     await selectEntry(user, /GitHub/);
-    await user.click(within(pane()).getByRole("button", { name: "Edit" }));
-    const opener = await screen.findByRole("button", { name: /^\d+ websites?$/ });
+    const opener = within(pane()).getByRole("button", { name: "Change…" });
     await click(user, opener);
     return { dialog: "Websites", opener };
   },

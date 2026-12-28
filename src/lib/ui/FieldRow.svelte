@@ -12,6 +12,7 @@
     layout = "stacked",
     controlId,
     hint,
+    hintId,
     quietActions = false,
     hoverable = false,
   }: {
@@ -26,6 +27,8 @@
     controlId?: string;
     /** One muted line under the value (or under the label of an inline row). */
     hint?: string;
+    /** `data-testid` of the hint. */
+    hintId?: string;
     /** Draw the actions only while the row is hovered or holds focus; they stay in the tab order
      *  and the accessibility tree. */
     quietActions?: boolean;
@@ -37,10 +40,10 @@
 <div class="field-row {layout}" class:hoverable class:quiet={quietActions}>
   <div class="text">
     {#if controlId}<label class="label" for={controlId}>{label}</label>{:else}<div class="label">{label}</div>{/if}
-    {#if layout === "inline" && hint}<p class="hint">{hint}</p>{/if}
+    {#if layout === "inline" && hint}<p class="hint" data-testid={hintId}>{hint}</p>{/if}
     {#if layout === "stacked"}
       <div class="value">{@render children()}</div>
-      {#if hint}<p class="hint">{hint}</p>{/if}
+      {#if hint}<p class="hint" data-testid={hintId}>{hint}</p>{/if}
     {/if}
   </div>
   {#if layout === "inline"}<div class="control">{@render children()}</div>{/if}

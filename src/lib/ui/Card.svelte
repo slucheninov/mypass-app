@@ -63,9 +63,19 @@
     background: var(--card);
     box-shadow: 0 0 0 1px var(--separator);
   }
+  /* A list inside a card: its items are rows like any other. */
+  .card > :global(ul) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .card > :global(ul > li) {
+    border-radius: 10px;
+  }
   /* The hairline belongs to the later row, inset at the left like the text. The card draws it, so a
      row can be a `FieldRow`, a wrapper around one or any other element. */
-  .card > :global(* + *:not(.context)) {
+  .card > :global(* + *:not(.context)),
+  .card > :global(ul > li + li) {
     background-image: linear-gradient(var(--separator), var(--separator));
     background-position: 14px 0;
     background-repeat: no-repeat;

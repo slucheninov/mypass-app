@@ -12,7 +12,9 @@
   import { t } from "../../lib/i18n/index.svelte";
   import { lockGuard } from "../../lib/lock-guard";
   import { session } from "../../lib/stores/session.svelte";
+  import Banner from "../../lib/ui/Banner.svelte";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import Modal from "../../lib/ui/Modal.svelte";
   import MarkdownEditor from "./MarkdownEditor.svelte";
 
@@ -133,30 +135,37 @@
   };
 </script>
 
-<div class="notes-form">
-  {#if banner && versions[0]}
-    {@const newest = versions[0]}
-    <section class="banner" aria-label={t("Draft found")}>
-      <span>{t("Draft found")}</span>
-      <Button onclick={() => restore(newest)}>{t("Restore draft")}</Button>
-      <Button variant="plain" onclick={() => (sheet = true)}>{t("Drafts")}</Button>
-      <Button variant="plain" onclick={dismiss}>{t("Dismiss")}</Button>
-    </section>
-  {/if}
-  <MarkdownEditor bind:this={editor} bind:value={model.notes} label={t("Notes")} oninput={changed} />
-</div>
+{#if banner && versions[0]}
+  {@const newest = versions[0]}
+  <section aria-label={t("Draft found")}>
+    <Banner tone="info">
+      <strong>{t("Draft found")}</strong>
+      {#if newest.savedAt !== null}<span class="when">{formatDate(newest.savedAt, "datetime")}</span>{/if}
+      {#snippet actions()}
+        <Button variant="plain" size="small" onclick={dismiss}>{t("Dismiss")}</Button>
+        <Button variant="plain" size="small" onclick={() => (sheet = true)}>{t("Drafts")}</Button>
+        <Button size="small" onclick={() => restore(newest)}>{t("Restore draft")}</Button>
+      {/snippet}
+    </Banner>
+  </section>
+{/if}
+<MarkdownEditor bind:this={editor} bind:value={model.notes} label={t("Notes")} oninput={changed} />
 
 {#if sheet}
-  <Modal open={true} title={t("Drafts")} onclose={() => (sheet = false)}>
-    <ul class="versions">
-      {#each versions as version (version.id)}
-        <li>
-          <span class="when">{version.savedAt === null ? "" : formatDate(version.savedAt, "datetime")}</span>
-          <span class="preview">{preview(version.notes)}</span>
-          <Button onclick={() => restore(version)}>{t("Restore draft")}</Button>
-        </li>
-      {/each}
-    </ul>
+  <Modal open={true} title={t("Drafts")} onclose={() => (sheet = false)} width={480}>
+    <Card label={t("Drafts")}>
+      <ul>
+        {#each versions as version (version.id)}
+          <li>
+            <span class="version">
+              <span class="preview">{preview(version.notes)}</span>
+              <span class="when">{version.savedAt === null ? "" : formatDate(version.savedAt, "datetime")}</span>
+            </span>
+            <Button size="small" onclick={() => restore(version)}>{t("Restore draft")}</Button>
+          </li>
+        {/each}
+      </ul>
+    </Card>
     {#snippet footer()}
       <Button onclick={() => (sheet = false)}>{t("Close")}</Button>
     {/snippet}
@@ -164,44 +173,27 @@
 {/if}
 
 <style>
-  .notes-form {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
+  strong {
+    font-weight: 600;
   }
-  .banner {
+  li {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius);
-    background: var(--hover);
+    gap: 10px;
+    min-height: 48px;
+    padding: 6px 10px 6px 14px;
   }
-  .banner span {
+  .version {
+    display: flex;
     flex: 1;
-  }
-  .versions {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    min-width: 380px;
-  }
-  .versions li {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 0;
-    border-bottom: var(--sep);
+    flex-direction: column;
+    min-width: 0;
   }
   .when {
-    flex: none;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   .preview {
-    flex: 1;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

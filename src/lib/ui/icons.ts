@@ -43,6 +43,21 @@ export const ICON_PATHS = {
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   window: "M2.5 3h11a1 1 0 011 1v8a1 1 0 01-1 1h-11a1 1 0 01-1-1V4a1 1 0 011-1z M1.5 5.8h13",
   sidebar: "M2 3h12a.5.5 0 01.5.5v9a.5.5 0 01-.5.5H2a.5.5 0 01-.5-.5v-9A.5.5 0 012 3z M6 3v10 M3.3 5.5h1 M3.3 7.5h1",
+  // The markdown toolbar, the up and down chevrons of a popup button, and small actions.
+  bold: "M5 3h3.8a2.4 2.4 0 010 4.8H5z M5 7.8h4.4a2.6 2.6 0 010 5.2H5z",
+  italic: "M7 3h4.5 M4.5 13H9 M9.4 3L6.6 13",
+  heading: "M4 3v10 M12 3v10 M4 8h8",
+  list: "M6 4h7.5 M6 8h7.5 M6 12h7.5 M3 4h.01 M3 8h.01 M3 12h.01",
+  code: "M5.5 4.5L2 8l3.5 3.5 M10.5 4.5L14 8l-3.5 3.5",
+  "up-down": "M5 6l3-3 3 3 M5 10l3 3 3-3",
+  "chevron-up": "M3.5 10L8 5.5l4.5 4.5",
+  "chevron-down": "M3.5 6L8 10.5 12.5 6",
+  refresh: "M13.5 8a5.5 5.5 0 11-1.7-4 M13.5 2v3h-3",
+  "arrow-right": "M3 8h10 M8.8 3.8L13 8l-4.2 4.2",
+  info: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M8 7.3v3.6 M8 5.1v.2",
+  browser: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c2 1.8 2.8 3.8 2.8 6S10 12.2 8 14c-2-1.8-2.8-3.8-2.8-6S6 3.8 8 2z",
+  appearance: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M8 2v12 M8 5l3.8-1.4 M8 8h6 M8 11l3.8 1.4",
+  vault: "M4 2.5h8A1.5 1.5 0 0113.5 4v8a1.5 1.5 0 01-1.5 1.5H4A1.5 1.5 0 012.5 12V4A1.5 1.5 0 014 2.5z M8 5.7a2.3 2.3 0 100 4.6 2.3 2.3 0 000-4.6z M8 3.8v1.9 M8 10.3v1.9 M3.8 8h1.9 M10.3 8h1.9",
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;

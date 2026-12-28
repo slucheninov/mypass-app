@@ -82,9 +82,12 @@ describe("generating", () => {
   it("generate_displays_value_with_digit_and_symbol_spans", async () => {
     const user = userEvent.setup();
     const { fake } = await mount();
-    expect(screen.queryByTestId("generated-value")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Generate" }));
+    // The first value is there without a click; Generate replaces it.
     await waitFor(() => expect(shown().textContent).toHaveLength(20));
+    const first = shown().textContent;
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(calls(fake, "generatorGenerate")).toHaveLength(2));
+    await waitFor(() => expect(shown().textContent).not.toBe(first));
     const value = shown().textContent!;
     expect(shown().querySelectorAll('[data-class="digit"]').length).toBeGreaterThan(0);
     expect(shown().querySelectorAll('[data-class="symbol"]').length).toBeGreaterThan(0);
@@ -136,13 +139,9 @@ describe("generating", () => {
   });
 
   it("effective_length_hint_shown_when_clamped", async () => {
-    const user = userEvent.setup();
     await mount({ host: "limited.test" }, (fake) => {
       fake.state.generatorRules["limited.test"] = SITE_RULES;
     });
-    await screen.findByText(/This website requires:/);
-    expect(screen.queryByText("Limited to 15 characters by this website")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Generate" }));
     expect(await screen.findByText("Limited to 15 characters by this website")).toBeTruthy();
     expect(shown().textContent).toHaveLength(15);
   });
@@ -169,6 +168,41 @@ describe("generating", () => {
     });
     await user.click(screen.getByRole("button", { name: "Generate" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Turn on at least one character type in the generator");
+  });
+});
+
+describe("the value follows the choices", () => {
+  it("a_committed_choice_replaces_the_value_and_half_a_drag_does_not", async () => {
+    const user = userEvent.setup();
+    const { fake } = await mount();
+    await waitFor(() => expect(shown().textContent).toHaveLength(20));
+    const slider = screen.getByRole("slider", { name: "Length" });
+    await fireEvent.input(slider, { target: { value: "33" } });
+    expect(calls(fake, "generatorGenerate")).toHaveLength(1);
+    await fireEvent.change(slider, { target: { value: "33" } });
+    await waitFor(() => expect(shown().textContent).toHaveLength(33));
+    await user.click(screen.getByRole("switch", { name: "Symbols" }));
+    await waitFor(() => expect(shown().querySelector('[data-class="symbol"]')).toBeNull());
+  });
+
+  it("a_website_with_rules_replaces_the_value_and_one_without_keeps_it", async () => {
+    const user = userEvent.setup();
+    const { fake } = await mount({}, (fake) => {
+      fake.state.generatorRules["limited.test"] = SITE_RULES;
+    });
+    await waitFor(() => expect(shown().textContent).toHaveLength(20));
+    await user.type(screen.getByRole("textbox", { name: "For website" }), "limited.test");
+    await waitFor(() => expect(shown().textContent).toHaveLength(15));
+    expect(calls(fake, "generatorGenerate")).toHaveLength(2);
+  });
+
+  it("no_character_type_left_drops_the_value", async () => {
+    const user = userEvent.setup();
+    await mount();
+    await waitFor(() => expect(shown().textContent).toHaveLength(20));
+    for (const name of ["Lowercase", "Uppercase", "Digits", "Symbols"]) await user.click(screen.getByRole("switch", { name }));
+    expect(screen.queryByTestId("generated-value")).toBeNull();
+    expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -212,7 +246,9 @@ describe("copy and use", () => {
 
   it("copy_and_use_are_disabled_until_a_value_exists", async () => {
     let used: string | null = null;
-    await mount({ onuse: (v) => (used = v) });
+    await mount({ onuse: (v) => (used = v) }, (fake) => {
+      fake.handlers.generatorGenerate = () => new Promise(() => {});
+    });
     expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Use password" }) as HTMLButtonElement).disabled).toBe(true);
     expect(used).toBeNull();
@@ -554,8 +590,8 @@ describe("review fixes", () => {
     await user.type(field(), "12");
     expect(field().value).toBe("12");
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(calls(fake, "generatorGenerate")).toHaveLength(1));
-    expect(calls(fake, "generatorGenerate")[0]!.args.req.options.length).toBe(12);
+    await waitFor(() => expect(shown().textContent).toHaveLength(12));
+    expect(calls(fake, "generatorGenerate").at(-1)!.args.req.options.length).toBe(12);
   });
 
   it("an_unrelated_settings_change_keeps_a_half_typed_length", async () => {
@@ -619,7 +655,7 @@ describe("review fixes", () => {
     expect(screen.getByRole("button", { name: "Generate" })).toBeTruthy();
   });
 
-  it("generate_is_disabled_while_a_request_is_in_flight", async () => {
+  it("generate_sends_one_request_at_a_time", async () => {
     const user = userEvent.setup();
     let release: () => void = () => undefined;
     const { fake } = await mount({}, (f) => {
@@ -629,11 +665,10 @@ describe("review fixes", () => {
         return original(args);
       };
     });
-    await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect((screen.getByRole("button", { name: "Generate" }) as HTMLButtonElement).disabled).toBe(true));
+    // The first request started with the panel; more clicks wait for its answer.
+    await user.dblClick(screen.getByRole("button", { name: "Generate" }));
     release();
     await waitFor(() => expect(shown().textContent).toHaveLength(20));
-    expect((screen.getByRole("button", { name: "Generate" }) as HTMLButtonElement).disabled).toBe(false);
     expect(calls(fake, "generatorGenerate")).toHaveLength(1);
   });
 
