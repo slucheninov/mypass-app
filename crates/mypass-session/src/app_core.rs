@@ -530,8 +530,7 @@ impl AppCore {
     }
 
     pub fn vault_lock(&self) -> Result<(), ApiError> {
-        self.session.lock(LockReason::Manual);
-        Ok(())
+        Ok(self.session.try_lock(LockReason::Manual)?)
     }
 
     /// `.kdbx` files below `roots` (the command supplies the roots), newest first.

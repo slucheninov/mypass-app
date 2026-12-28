@@ -33,8 +33,7 @@
 //!
 //! - **A vault that could not be opened again is never written.** Opening counts the bytes behind
 //!   every attachment reference, history included (`Database::check_size`). Edits are measured
-//!   before they are committed ([`VaultSession::mutate`]) and merges before they are applied, so
-//!   the live vault always fits and `lock`, the kept bytes and the quit copy always work. When only
+//!   before they are committed ([`VaultSession::mutate`]) and merges before they are applied. When
 //!   the MERGE with a newer file is too large, the save fails with `VaultTooLarge`: the live edits
 //!   stay unsaved, the file is untouched and keeps its old stamp (nothing overwrites it later), and
 //!   the retries succeed once the user has deleted enough. An unlock that meets the same merge
@@ -79,7 +78,8 @@
 //! callers on a UI or event thread must not call it directly from a platform event sink:
 //! `AutoLock` hands system events to the scheduler for that reason. If the save on lock fails,
 //! the re-encryption into `pending_bytes` runs under the session lock (one KDF); `status()`
-//! blocks for that time, which only happens on that failure path.
+//! blocks for that time, which only happens on that failure path. If recovery serialization
+//! also fails, the session reports the error and keeps the edits accessible.
 //!
 //! # Recovery when the kept edits cannot be merged
 //!
@@ -698,12 +698,16 @@ impl VaultSession {
     /// path. If the save fails, the encrypted bytes are kept (see the module docs). Works while
     /// quitting.
     pub fn lock(&self, reason: LockReason) {
+        let _ = self.try_lock(reason);
+    }
+
+    pub(crate) fn try_lock(&self, reason: LockReason) -> Result<(), SessionError> {
         {
             let mut inner = lock(&self.0.inner);
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
-                return;
+                return Ok(());
             }
             inner.cancel_save_job();
         }
@@ -714,18 +718,27 @@ impl VaultSession {
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
-                return;
+                return Ok(());
             }
             inner.cancel_save_job();
             if inner.is_dirty() {
-                if let (Some(db), Some(password)) = (&inner.db, &inner.password) {
-                    // Only fails when the OS has no randomness left; nothing more can be kept.
-                    inner.pending_bytes = db.save(password).ok();
-                }
-                if inner.pending_bytes.is_some() {
-                    inner.pending_file = inner.file.take();
-                    self.schedule_job(&mut inner, PENDING_RETRY, true);
-                }
+                let recovery = match (&inner.db, &inner.password) {
+                    (Some(db), Some(password)) => db.save(password).map_err(SessionError::from),
+                    _ => Err(file_unavailable()),
+                };
+                let bytes = match recovery {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        out.save(inner.set_save(SaveStatus::failed(&error, error.to_string())));
+                        self.schedule_job(&mut inner, PENDING_RETRY, false);
+                        drop(inner);
+                        self.emit(out);
+                        return Err(error);
+                    }
+                };
+                inner.pending_bytes = Some(bytes);
+                inner.pending_file = inner.file.take();
+                self.schedule_job(&mut inner, PENDING_RETRY, true);
             }
             inner.db = None;
             inner.password = None;
@@ -736,6 +749,7 @@ impl VaultSession {
             out.state_changed = true;
         }
         self.emit(out);
+        Ok(())
     }
 
     /// Writes the kept edits while locked, only over an unchanged file. `Ok` when nothing is
@@ -842,7 +856,7 @@ impl VaultSession {
     /// unsaved; an `Err` means no copy could be written (the caller exits anyway: the user
     /// consented). Works while quitting.
     pub fn keep_unsaved_for_quit(&self) -> Result<Option<PathBuf>, SessionError> {
-        self.lock(LockReason::Quit);
+        self.try_lock(LockReason::Quit)?;
         let kept = lock(&self.0.inner).pending_bytes.is_some();
         if kept {
             self.keep_unsaved_copy().map(Some)
@@ -1579,6 +1593,27 @@ mod tests {
         assert_eq!(f.state(), SaveState::Idle);
         f.session.unlock(pw("pw")).unwrap();
         assert_eq!(f.titles(), v(&["A", "first"]));
+    }
+
+    #[test]
+    fn a_failed_recovery_encode_does_not_discard_live_edits() {
+        let f = setup();
+        f.add("unsaved").unwrap();
+        let original = f.session.with_db(|db| db.root.created).unwrap();
+        f.session
+            .touch(|db, _| db.root.created = Timestamp(i64::MAX))
+            .unwrap();
+
+        f.session.lock(LockReason::Manual);
+        assert_eq!(f.session.status().state, SessionState::Unlocked);
+        assert_eq!(f.state(), SaveState::Failed);
+        assert_eq!(f.titles(), v(&["first", "unsaved"]));
+        assert_eq!(f.disk(), v(&["first"]));
+
+        f.session.touch(|db, _| db.root.created = original).unwrap();
+        f.session.lock(LockReason::Manual);
+        assert_eq!(f.session.status().state, SessionState::Locked);
+        assert_eq!(f.disk(), v(&["first", "unsaved"]));
     }
 
     #[test]
