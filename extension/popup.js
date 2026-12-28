@@ -2607,7 +2607,16 @@ if (typeof document !== 'undefined') {
     }
     ordinaryPopupInitialized = true;
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!pendingPasskeyOwnsPopup) loadForActiveTab(tabs[0]);
+      const tab = tabs[0];
+      if (!pendingPasskeyOwnsPopup) {
+        if (tab && !isSiteUrl(tab.url)) {
+          // A programmatic open from inline Unlock may not receive the activeTab URL grant.
+          chrome.runtime.sendMessage({ type: 'resolveInlineUnlockTab', tabId: tab.id }, (reply) => {
+            const resolved = !chrome.runtime.lastError && reply?.type === 'inlineUnlockTab';
+            if (!pendingPasskeyOwnsPopup) loadForActiveTab(resolved ? { ...tab, url: reply.url } : tab);
+          });
+        } else loadForActiveTab(tab);
+      }
       // Not awaited: the ordinary list shows at once and a pending prompt takes over when the
       // background answers, so a slow app lookup cannot delay the popup.
       requestPendingPrompt(false, tabs[0]);

@@ -221,7 +221,14 @@ impl Request {
     /// user gesture (a trusted click in the content script, or a popup button).
     pub fn resets_auto_lock_timer(&self) -> bool {
         match self {
-            Self::CheckSubmittedLogin { update_binding, .. } => update_binding.is_some(),
+            Self::CheckSubmittedLogin {
+                update_binding,
+                context,
+                ..
+            } => {
+                update_binding.is_some()
+                    || context.as_ref().is_some_and(|c| c.save_binding.is_some())
+            }
             // Gesture-gated: a popup button click (`fillCredential`, `getTotp`,
             // `proposeSaveLogin`, `proposeSaveTotp`, `passkeyCreateConfirm`,
             // `passkeyGetApprove`, `requestUnlock`, the list and search screens and the
@@ -688,6 +695,7 @@ mod tests {
             Response::Totp { code: "1".into() },
             Response::SaveProposalAccepted,
             Response::LoginSaveNeeded {
+                vault_binding: None,
                 update_binding: None,
             },
             Response::UnlockPresented,

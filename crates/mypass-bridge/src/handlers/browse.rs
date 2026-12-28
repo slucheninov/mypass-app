@@ -259,6 +259,45 @@ mod tests {
     }
 
     #[test]
+    fn inline_preference_reorders_only_a_same_site_non_popup_listing() {
+        let now = mypass_kdbx::Timestamp(1);
+        let mut db = mypass_session::testing::fast_database("Test");
+        let root = db.root_id();
+        for name in ["Alice", "Bob"] {
+            let mut entry = Entry::new(now);
+            entry.set_field("Title", name, false);
+            entry.set_field("UserName", name, false);
+            entry.set_field("Password", "fixture-password", true);
+            entry.set_field("URL", "https://example.test/", false);
+            db.add_entry(root, entry, now).unwrap();
+        }
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let url = "https://app.example.test/password";
+        let normal = send(&f, creds(url));
+        let baseline = credential_rows(&normal);
+        assert_eq!(baseline.len(), 2);
+
+        let query = |source: &str, for_popup| {
+            send(&f, |token, pairing| Request::GetCredentials {
+                token,
+                pairing,
+                for_popup,
+                url: url.into(),
+                inline_preference: Some(InlineLoginPreference {
+                    id: baseline[1].id.clone(),
+                    url: source.into(),
+                }),
+            })
+        };
+        let preferred = query("https://login.example.test/username", false);
+        assert_eq!(credential_rows(&preferred)[0].id, baseline[1].id);
+        let cross_site = query("https://other.test/", false);
+        assert_eq!(credential_rows(&cross_site)[0].id, baseline[0].id);
+        let popup = query("https://login.example.test/username", true);
+        assert_eq!(credential_rows(&popup)[0].id, baseline[0].id);
+    }
+
+    #[test]
     fn passkeys_category_count_matches_list_and_bridge_summary() {
         use mypass_session::dto::{Category, EntryQuery, Scope, SortKey};
         use mypass_session::queries::{self, SearchScope};

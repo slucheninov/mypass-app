@@ -293,17 +293,29 @@ export function scenarios(browser, bridge, artifact) {
     return `Generated ${password.length} characters and filled both password controls`;
   });
 
+  for (const path of ['localized-login', 'unhinted-login', 'mislabeled-login', 'two-masked-login', 'split-shadow-login']) {
+    test('login-finding-' + path, 'Inline fill on ' + path, async () => {
+      await go('/' + path);
+      const identifier = path === 'localized-login' || path === 'unhinted-login';
+      await inline(identifier ? 'identifier' : 'pass');
+      return values(page, { [identifier ? 'identifier' : 'user']: credentials.user, pass: credentials.pass });
+    });
+  }
+
   let lastLoginSubmit = 0;
-  async function submitLogin(host, password, expectedPrompt = true, path = '/save-inline', username = 'alice') {
+  async function submitLogin(host, password, expectedPrompt = true, path = '/save-inline', username = 'alice', prepare) {
     await go(path, host);
     await page.locator('#pass').focus();
     await until('the extension initialized on the password control', () => inlineIcon(page, page.locator('#pass')));
-    await page.locator('#user').fill(username);
-    if (path === '/change-inline') {
+    const user = page.locator('#user, #identifier');
+    if (await user.count()) await user.fill(username);
+    const change = path.startsWith('/change-');
+    if (change && !prepare) {
       await page.locator('#new').fill(password);
       await page.locator('#confirm').fill(password);
     }
-    await page.locator('#pass').fill(path === '/change-inline' ? credentials.pass : password);
+    if (prepare) await prepare();
+    await page.locator('#pass').fill(change ? credentials.pass : password);
     // Independent cases share a tab. Exercise each outside the compare throttle, except the
     // repeated-submission tests which explicitly issue multiple attempts from one gesture.
     await sleep(Math.max(0, 2550 - (Date.now() - lastLoginSubmit)));
@@ -313,6 +325,14 @@ export function scenarios(browser, bridge, artifact) {
       return records.filter(record => record.kind === 'saveLogin').map(record => record.id);
     });
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    if (path === '/login-landing-slow') {
+      await sleep(900);
+      const early = await browser.worker.evaluate(async ids => {
+        const { pendingPrompts = [] } = await chrome.storage.session.get('pendingPrompts');
+        return pendingPrompts.some(record => record.kind === 'saveLogin' && !ids.includes(record.id));
+      }, previous);
+      assert.equal(early, false, 'the prompt must wait for the landing document');
+    }
     await page.locator('#submitted').waitFor();
     let pending;
     try {
@@ -321,7 +341,7 @@ export function scenarios(browser, bridge, artifact) {
           const records = (await chrome.storage.session.get('pendingPrompts')).pendingPrompts || [];
           const record = records.find(record => record.kind === 'saveLogin' && !ids.includes(record.id));
           return record?.id;
-        }, previous), expectedPrompt ? 3500 : 1600);
+        }, previous), expectedPrompt ? 5000 : 1600);
     } catch (error) {
       if (!error.message.startsWith('Timed out waiting for a save record')) throw error;
       throw new Observation('Submitted login completed without a visible save/update prompt');
@@ -351,6 +371,27 @@ export function scenarios(browser, bridge, artifact) {
     await popup.locate('.pc-card h1');
     return popup;
   }
+
+  for (const [id, host, path, prepare] of [
+    ['sibling', 'shop.example.test', '/login-landing-sibling'],
+    ['slow', 'change.test', '/login-landing-slow'],
+    ['no-user', 'change.test', '/change-no-user'],
+    ['localized-save', 'change.test', '/localized-save'],
+    ['generated-change', 'change.test', '/change-inline', () => inline('new', /Generate password/i)],
+    ['revealed', 'change.test', '/revealed-login', () => page.locator('#reveal').click()],
+  ]) {
+    test('login-finding-' + id, 'Password update on ' + id, async () => {
+      const popup = await submitLogin(host, 'replacement-fixture-password', true, path, 'alice', prepare);
+      await popup.locate('.pc-card button', 'Update password');
+      await popup.click('.pc-card button', 'Not now');
+      return 'The password update reached the browser prompt';
+    });
+  }
+
+  test('login-finding-still-form', 'A visible login form prevents a success inference', async () => {
+    await assert.rejects(submitLogin('change.test', 'wrong-guess', false, '/still-login'), Observation);
+    return 'No prompt was created while the password form remained visible';
+  });
 
   test('login-save', 'Save new login prompt reaches AppCore proposal UI', async () => {
     const popup = await submitLogin('save.test', 'new-fixture-password');
@@ -404,6 +445,8 @@ export function scenarios(browser, bridge, artifact) {
   test('login-never-save', 'Never suppresses saves and Clear exceptions restores them', async () => {
     const popup = await submitLogin('never.test', 'never-fixture-password');
     await popup.click('.pc-card button', 'Never for this site');
+    await until('the toolbar Never exception to persist', () => browser.worker.evaluate(async () =>
+      (await chrome.storage.local.get('loginSaveNeverHosts')).loginSaveNeverHosts?.includes('never.test')));
     await assert.rejects(submitLogin('never.test', 'another-fixture-password', false), Observation);
     await go('/tokens');
     const preferences = await browser.popup();
@@ -458,8 +501,13 @@ export function scenarios(browser, bridge, artifact) {
       await shadowClick(browser, menu, /Unlock MyPass/i);
       const popup = await browser.popup({open: false});
       assert.ok(!bridge.events.slice(cursor).some(event => event.event === 'unlockRequested'));
-      await unlockPopup(popup);
-      return 'Inline Unlock opened a browser password prompt and unlocked the vault';
+      try {
+        await unlockPopup(popup);
+      } catch (error) {
+        const panel = await popup.evaluate('document.body.innerText.trim().split("\n").slice(0, 8).join(" | ")').catch(() => '');
+        throw new Error(`${error.message}. First popup displayed: ${panel}`);
+      }
+      return 'The first popup opened by inline Unlock listed the site logins after unlocking';
     } finally { await bridge.command('unlock'); }
   });
 

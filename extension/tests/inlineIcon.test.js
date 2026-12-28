@@ -1178,6 +1178,35 @@ function attemptInlineFill(scene) {
   return { select, reply, requested };
 }
 
+test('a sole unhinted text field before the native password is its username', () => {
+  const { username, clickedPassword } = passwordStep();
+  username.getAttribute = (name) => name === 'type' ? 'text' : null;
+  assert.equal(snapshotLoginSelection(username, 'username').companion.input, clickedPassword);
+  assert.equal(snapshotLoginSelection(clickedPassword, 'password').companion.input, username);
+});
+
+test('open roots with separate fields group through their shared host ancestor', () => {
+  const { username, clickedPassword, documentRef } = passwordStep();
+  const section = {
+    ...fakeScope([]), tagName: 'SECTION', matches: (selector) => selector.includes('section'),
+    getRootNode: () => documentRef,
+  };
+  const hostFor = (input) => {
+    const host = { ...fakeScope([]), tagName: 'DIV', parentElement: section, getRootNode: () => documentRef, matches: () => false };
+    host.shadowRoot = { ...fakeScope([input]), host, firstElementChild: input };
+    Object.assign(input, {
+      form: null, closest: () => null, getRootNode: () => host.shadowRoot, parentElement: null,
+    });
+    return host;
+  };
+  const userHost = hostFor(username);
+  const passHost = hostFor(clickedPassword);
+  section.firstElementChild = userHost;
+  userHost.nextElementSibling = passHost;
+  assert.equal(snapshotLoginSelection(username, 'username').companion.input, clickedPassword);
+  assert.equal(snapshotLoginSelection(clickedPassword, 'password').companion.input, username);
+});
+
 test('inline_reply_fills_the_same_form_with_the_clicked_password_or_its_unique_replacement', () => {
   for (const detach of [false, true]) {
     const scene = passwordStep();

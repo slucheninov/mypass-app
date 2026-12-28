@@ -173,6 +173,20 @@ pub struct InlineLoginPreference {
     pub url: String,
 }
 
+/// Landing and account evidence held by the extension worker for an ordinary submission.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmittedLoginContext {
+    pub landing_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_password: Option<WirePassword>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference: Option<InlineLoginPreference>,
+    /// Present only on confirmation of a new Login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_binding: Option<String>,
+}
+
 /// A request from the extension. Every variant carries the endpoint `token`; the ones the Swift app
 /// accepts a pairing secret on end with `pairing`.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -315,6 +329,8 @@ pub enum Request {
         url: String,
         username: String,
         password: WirePassword,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<SubmittedLoginContext>,
         /// Present only on confirmation of an update decided by this bridge instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update_binding: Option<String>,
@@ -588,6 +604,9 @@ pub enum Response {
     },
     SaveProposalAccepted,
     LoginSaveNeeded {
+        /// Proves this bridge checked the landing site and binds a new save to this vault.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_binding: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update_binding: Option<String>,
     },

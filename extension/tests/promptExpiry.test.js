@@ -88,6 +88,11 @@ const at = (ms) => { Date.now = () => ms; };
   assert.strictEqual(bg.PROMPT_EXPIRY_ALARM, 'mypass-prompt-expiry');
   assert.strictEqual(typeof alarmListener, 'function', 'the worker listens for the expiry alarm at load');
 
+  badgeText = '!';
+  await bg.sweepExpiredPrompts();
+  await settle();
+  assert.strictEqual(badgeText, '', 'worker start clears a stale badge even without stored metadata');
+
   // --- creating a record arms the expiry alarm without putting the password in storage ---
   const T0 = realNow();
   at(T0);
@@ -163,6 +168,19 @@ const at = (ms) => { Date.now = () => ms; };
     assert.strictEqual(badgeText, '', action + ' clears the badge');
     assert.strictEqual(alarms[bg.PROMPT_EXPIRY_ALARM], undefined, action + ' clears the alarm');
   }
+
+  // The host Never list covers both ordinary and registration prompts and clears in More.
+  reset();
+  at(T0);
+  await dispatch(loginRequest, contentSender());
+  await dispatch({ type: 'consumePrompt', promptId: session[KEY][0].id, action: 'never' }, uiSender);
+  assert.deepStrictEqual(local.loginSaveNeverHosts, ['login.example.com']);
+  assert.strictEqual((await dispatch(loginRequest, contentSender())).created, false);
+  const sibling = 'https://app.example.com/signin';
+  assert.strictEqual((await dispatch({ ...loginRequest, url: sibling }, { ...contentSender(), url: sibling })).created, true);
+  await dispatch({ type: 'clearSocialSignInNeverAsk' }, uiSender);
+  assert.deepStrictEqual(local.loginSaveNeverHosts, []);
+  assert.strictEqual((await dispatch(loginRequest, contentSender())).created, true);
 
   // --- a pending retrieval after expiry returns nothing ---
   reset();

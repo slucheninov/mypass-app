@@ -630,7 +630,7 @@
   // `usernameIsEmail` says the username came from the form's email field. The dedupe key covers
   // the field values too (fingerprinted like the password, never kept in plain text), so a
   // corrected retry of the same form within the dedupe window still asks again.
-  function requestSavePrompt(url, username, password, state, sendMessage, now, fields, usernameIsEmail, evaluateLogin) {
+  function requestSavePrompt(url, username, password, state, sendMessage, now, fields, usernameIsEmail, evaluateLogin, currentPassword) {
     const at = typeof now === 'number' ? now : Date.now();
     const extras = Array.isArray(fields) && fields.length > 0 ? fields : null;
     const extrasKey = extras || usernameIsEmail === true
@@ -648,6 +648,7 @@
     if (timer && typeof timer.unref === 'function') timer.unref();
     const message = { type: 'requestPrompt', kind: 'saveLogin', url, username, password };
     if (evaluateLogin) message.evaluateLogin = true;
+    if (currentPassword) message.currentPassword = currentPassword;
     if (extras) message.fields = extras;
     if (usernameIsEmail === true && username) message.usernameIsEmail = true;
     sendMessage(message, (response) => {
@@ -1491,6 +1492,7 @@
     cardNodes: (root) => shared.formDetection.checkoutCardNodes(root),
   });
   const passwordMemory = { wasPassword: passwordFieldMemory.wasPassword };
+  const loginPasswordMemory = { wasPassword: passwordFieldMemory.wasPasswordControl };
 
   // `cardNodes` is the sweep's live checkout set when the caller already has one.
   function rememberPasswordFields(root, cardNodes) {
@@ -2473,6 +2475,7 @@
     // shadow roots (up to six levels deep). Use observers for edits to discovered roots.
     // attachShadow() itself emits no mutation, so also discover roots while the tab is visible.
     let openRoots = [];
+    const loginLandingStarted = Date.now();
     let cardSubmitWatcher;
     function bindCardEvents(root, bind) {
       if (!cardSubmitWatcher) return;
@@ -2486,6 +2489,7 @@
       shadowSweep = setTimeout(() => {
         attachIcons();
         automaticCodePage.sweep();
+        reportLoginLandingAfterMutation();
       }, 400);
     });
     let shadowSweep;
@@ -3080,6 +3084,7 @@
       const pageUrl = location.href;
       const loginGroup = kind === 'password' ? shared.formDetection.loginGroup(input) : null;
       const isNewPassword = loginGroup?.fresh?.includes(input) || loginGroup?.confirm?.includes(input);
+      if (!isNewPassword && !snapshotLoginSelection(input, kind)) return;
       panelRequestId += 1;
       const requestId = panelRequestId;
       // Always re-ask rather than trusting state.lastCredentialList: the vault may have
@@ -3089,7 +3094,9 @@
         // Superseded by a later open, a close or a navigation while we were waiting, or the
         // field became a checkout card field meanwhile.
         if (requestId !== panelRequestId || location.href !== pageUrl || !iconStillFits(input, kind)) return;
-        const routed = isNewPassword && response?.type === 'credentialList'
+        const canFill = snapshotLoginSelection(input, kind);
+        if (!canFill && !isNewPassword) return;
+        const routed = !canFill && response?.type === 'credentialList'
           ? { panel: 'empty', entries: [] }
           : chooseInlinePanel(response, kind, pageAutofillSettings);
         // Handle for manual verification only (RUN.md) — never used as logic. Identity
@@ -3130,7 +3137,7 @@
                   closePanel();
                   return;
                 }
-                fillGeneratedPassword(input.getRootNode(), input, outcome.password, setNativeValue);
+                writeGeneratedLoginPassword(input.getRootNode(), input, outcome.password);
                 showSaveHint(input);
                 closePanel();
                 return;
@@ -3150,6 +3157,13 @@
 
     const editedLoginPasswords = new WeakMap();
     const inlineWritten = new WeakMap();
+
+    function writeGeneratedLoginPassword(root, input, password) {
+      return fillGeneratedPassword(root, input, password, (node, value) => {
+        setNativeValue(node, value);
+        if (node.value === value) editedLoginPasswords.set(node, passwordFingerprint(state, value));
+      });
+    }
     function writeInlineValue(input, value, companion) {
       if (companion && input.value && inlineWritten.get(input) !== passwordFingerprint(state, input.value)) return;
       setNativeValue(input, value);
@@ -3181,7 +3195,8 @@
       const input = event.composedPath?.()[0] || event.target;
       if (!isTrustedActivation(event) || input?.getRootNode?.() !== event.currentTarget) return;
       inlineWritten.delete(input);
-      if (runsHere('saveBanner') && input.type === 'password' && !shared.formDetection.isLiveCardField(input)) {
+      if (runsHere('saveBanner') && shared.formDetection.isLoginPasswordControl(input, loginPasswordMemory)
+        && !shared.formDetection.isLiveCardField(input) && !shared.formDetection.isOtpControl(input)) {
         editedLoginPasswords.set(input, passwordFingerprint(state, input.value));
       }
     }
@@ -3195,14 +3210,16 @@
         || (gesture.submitter && event.submitter !== gesture.submitter)) return;
       loginGesture = null;
       if (registrationSaveTarget(form, event.submitter)) return;
-      const { username, current, fresh, confirm, ambiguous } = shared.formDetection.loginGroup(form);
+      const { username, current, fresh, confirm, ambiguous } = shared.formDetection.loginGroup(form, {
+        ...loginPasswordMemory, submitter: event.submitter,
+      });
       if (ambiguous || !fresh) return;
       const candidate = fresh.length || confirm.length ? fresh[0] : current;
       if (!candidate || !candidate.value || [...fresh.slice(1), ...confirm].some((node) => node.value !== candidate.value)
         || editedLoginPasswords.get(candidate) !== passwordFingerprint(state, candidate.value)) return;
-      lastSubmittedLogin = { username, candidate };
+      lastSubmittedLogin = { username, candidate, at: Date.now() };
       requestSavePrompt(location.href, username?.value || '', candidate.value, state, sendRuntimeMessage,
-        undefined, undefined, undefined, true);
+        undefined, undefined, undefined, true, fresh.length ? current?.value : undefined);
     }
 
     function bindLoginEvents(root, bind) {
@@ -3219,9 +3236,27 @@
       const shown = shared.formDetection.isControlShown;
       if ([lastSubmittedLogin?.username, lastSubmittedLogin?.candidate].some((node) =>
         node?.getAttribute('aria-invalid') === 'true' && shown(node))) return true;
-      const rejection = /(?:incorrect|invalid|wrong|unknown) (?:username|email|password|credentials)|(?:password|credentials) (?:is |are )?(?:incorrect|invalid)|sign[ -]?in failed|login failed|anmeldung fehlgeschlagen|falsches passwort|\u043d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 \u043f\u0430\u0440\u043e\u043b\u044c|\u043d\u0435\u0432\u0435\u0440\u043d\u044b\u0439 \u043f\u0430\u0440\u043e\u043b\u044c/i;
       return fieldRoots().some((root) => Array.from(root.querySelectorAll('[role="alert"], [aria-live], .error, .error-message'))
-        .slice(0, 32).some((node) => shown(node) && rejection.test((node.textContent || '').slice(0, 512))));
+        .slice(0, 32).some((node) => shown(node)
+          && shared.formDetection.isLoginRejectionText((node.textContent || '').slice(0, 512))));
+    }
+
+    function hasVisibleLoginForm() {
+      const detection = shared.formDetection;
+      const { cardNodes } = liveCardSets();
+      return fieldRoots().some((root) => Array.from(root.querySelectorAll('input'))
+        .some((node) => detection.isLoginPasswordControl(node, loginPasswordMemory)
+          && !cardNodes.has(node) && !detection.isOtpControl(node) && detection.isControlShown(node)));
+    }
+
+    // Only the worker decides whether a submission is pending. The report carries no page data.
+    function reportLoginLanding() {
+      if (!runsHere('saveBanner') || !shared.urlMatch.isHttpsAddressPage(location.href)) return;
+      sendRuntimeMessage({ type: 'loginLandingReady' }, () => void chrome.runtime.lastError);
+    }
+
+    function reportLoginLandingAfterMutation() {
+      if (Date.now() - (lastSubmittedLogin?.at ?? loginLandingStarted) < 20_000) reportLoginLanding();
     }
 
     // The registration form whose submit may raise a save prompt, or null: https top frame,
@@ -3231,8 +3266,8 @@
       if (!runsHere('saveBanner') || !pageAutofillSettings.offerSaveLogin
         || !shared.urlMatch.isHttpsAddressPage(location.href)) return null;
       const scope = node.getRootNode();
-      const group = shared.formDetection.loginGroup(node);
-      if (group.current && group.fresh?.length) return null;
+      const group = shared.formDetection.loginGroup(node, { ...loginPasswordMemory, submitter });
+      if (group.current && !group.signup) return null;
       rememberPasswordFields(scope);
       const options = { wasPassword: passwordMemory.wasPassword };
       if (submitter) options.submitter = submitter;
@@ -3288,6 +3323,11 @@
     document.addEventListener('input', (event) => passwordFieldMemory.observe(event.target), true);
     window.addEventListener('pagehide', submitWatcher.onPageHide, true);
     window.addEventListener('popstate', submitWatcher.onUrlChange, true);
+    for (const type of ['load', 'pageshow', 'popstate', 'hashchange', 'focus']) {
+      window.addEventListener(type, reportLoginLanding, true);
+    }
+    document.addEventListener('visibilitychange', reportLoginLanding);
+    reportLoginLanding();
     window.addEventListener('hashchange', submitWatcher.onUrlChange, true);
 
     let addressSnapshot = null;
@@ -3346,7 +3386,11 @@
       if (message.type === 'promptStillValid') {
         if (_sender && _sender.id !== chrome.runtime.id) return;
         sendResponse({ type: 'ok', url: location.href,
-          ...(message.checkLoginRejection && { loginRejected: hasVisibleLoginRejection() }) });
+          ...(message.checkLoginRejection && {
+            loginRejected: hasVisibleLoginRejection(),
+            loginFormPresent: hasVisibleLoginForm(),
+            loginLoading: document.readyState !== 'complete',
+          }) });
         return;
       }
       if (message.type === 'queryAddressForm') {
@@ -3485,7 +3529,7 @@
           && (message.fillTarget === 'newPassword' || shared.formDetection.loginGroup(passwordInput).current === passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
-            const written = fillGeneratedPassword(scope, passwordInput, message.password, setNativeValue);
+            const written = writeGeneratedLoginPassword(scope, passwordInput, message.password);
             wrotePassword = written.includes(passwordInput);
             if (wrotePassword) showSaveHint(passwordInput);
           } else {
@@ -3497,7 +3541,7 @@
           const filledPage = location.href;
           void writeOneTimeCode(otpInput, message.totp, () => location.href === filledPage);
         }
-        sendResponse({ passwordWritten: wrotePassword && message.fillTarget !== 'newPassword' });
+        sendResponse({ passwordWritten: wrotePassword && message.fillTarget !== 'newPassword', usernameWritten: wroteUsername });
         // Opt-in only. click() is not a trusted user click; some sites ignore it.
         // A generated password (fillTarget newPassword) and a code-only fill do not submit.
         if (wrotePassword) {
@@ -3704,6 +3748,7 @@
         attachIcons();
         automaticCodePage.sweep();
         if (autofillSettingsReady) offerPage?.sweep();
+        reportLoginLandingAfterMutation();
       }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
     );
 

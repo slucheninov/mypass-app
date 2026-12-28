@@ -404,6 +404,7 @@ pub(crate) fn all_requests(pairing: Option<&str>) -> Vec<Request> {
             url: "https://a.example".into(),
             username: s(),
             password: crate::protocol::WirePassword::new(s()),
+            context: None,
             update_binding: None,
             pairing: p(),
         },

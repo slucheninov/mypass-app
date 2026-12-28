@@ -88,6 +88,10 @@ function isAddressContactField(input, scope) {
   return scopeHasAddressField(form || scope);
 }
 
+function mentionsUsername(value) {
+  return /user|login|email|benutzername|anmeldename|лог[іи]н|ім['’]?я користувача|имя пользователя/i.test(value);
+}
+
 function scoreUsernameLikeness(input, scope) {
   let score = 0;
   const autocomplete = (input.getAttribute('autocomplete') || '').toLowerCase();
@@ -112,8 +116,8 @@ function scoreUsernameLikeness(input, scope) {
   // name and id keep their original, independent +2 each — a field matching BOTH still
   // outscores one matching only name, which matters because findBestUsernameInput picks
   // the single highest scorer among candidates, not just whichever clears the floor.
-  const nameMatches = /user|login|email/.test(name) || mentionsPhone(name);
-  const idMatches = /user|login|email/.test(id) || mentionsPhone(id);
+  const nameMatches = mentionsUsername(name) || mentionsPhone(name);
+  const idMatches = mentionsUsername(id) || mentionsPhone(id);
   if (nameMatches) score += 2;
   if (idMatches) score += 2;
   // placeholder / aria-label / an associated <label>'s text are weaker hints than name/id
@@ -128,7 +132,7 @@ function scoreUsernameLikeness(input, scope) {
   // only by placeholder/aria-label/label), and the icon stays inert until clicked.
   if (!nameMatches && !idMatches) {
     const hasNewHint = [placeholder, ariaLabel, labelText].some((value) =>
-      /user|login|email/.test(value) || mentionsPhone(value)
+      mentionsUsername(value) || mentionsPhone(value)
     );
     if (hasNewHint) score += 2;
   }
@@ -338,11 +342,12 @@ function findFillableFields(root, options) {
   }
 
   const formScope = (passwords[0] && passwords[0].closest && passwords[0].closest('form')) || scope;
-  const usernameCandidates = Array.from(
-    formScope.querySelectorAll(
-      'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
-    )
-  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isOtpControl(input, codeBoxes)
+  const usernameCandidates = Array.from(formScope.querySelectorAll('input')).filter((input) => {
+    const type = input.type || input.getAttribute('type') || 'text';
+    return ['text', 'email', 'tel'].includes(type)
+      || (input.getAttribute('inputmode') || '').toLowerCase() === 'tel'
+      || (input.getAttribute('autocomplete') || '').includes('username');
+  }).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isOtpControl(input, codeBoxes)
     && !isAddressContactField(input, formScope));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
@@ -370,57 +375,87 @@ function findFillableFields(root, options) {
   return fields;
 }
 
-// A native form owns its associated controls. In formless markup, pair only fields in the
-// nearest small ancestor with one recognizable username and one current-password candidate.
-function loginGroup(anchor) {
+// A native form owns its associated controls. In formless markup, look for a small shared
+// ancestor across open shadow roots, without borrowing controls that belong to a native form.
+function loginGroup(anchor, options = {}) {
   const form = anchor.tagName === 'FORM' ? anchor : anchor.form;
-  if (form) return classifyLoginControls(formControlList(form), form);
+  if (form) return classifyLoginControls(formControlList(form), form, options);
+  const parentOf = (node) => node.parentElement || node.getRootNode?.().host;
   let nearest = {};
-  for (let scope = anchor.parentElement, depth = 0; scope && depth < 4; scope = scope.parentElement, depth++) {
-    if (['BODY', 'HTML'].includes(scope.tagName) || scope.querySelector('form')) break;
-    const controls = scope.querySelectorAll('input');
-    if (controls.length > 32) break;
-    const group = classifyLoginControls(Array.from(controls).filter((node) => !node.form), scope);
+  for (let scope = parentOf(anchor), depth = 0; scope && depth < 8; scope = parentOf(scope), depth++) {
+    if (['BODY', 'HTML', 'FORM'].includes(scope.tagName) || scope.querySelector('form')) break;
+    const controls = [];
+    const descendants = [scope];
+    for (let i = 0; i < descendants.length && descendants.length <= 128; i++) {
+      const node = descendants[i];
+      if (node.tagName === 'FORM') continue;
+      if (node.tagName === 'INPUT' && !node.form) controls.push(node);
+      for (const root of [node, node.shadowRoot]) {
+        for (let child = root?.firstElementChild; child && descendants.length <= 128; child = child.nextElementSibling) {
+          descendants.push(child);
+        }
+      }
+    }
+    if (descendants.length > 128 || controls.length > 32) break;
+    const group = classifyLoginControls(controls, scope, options);
     if (!nearest.scope) nearest = group;
     if (group.ambiguous || (group.username && group.current)
-      || scope.matches('fieldset, section, [role="form"], [role="group"]')) return group;
+      || (scope.matches('fieldset, section, [role="form"], [role="group"]')
+        && (group.current || group.fresh?.length))) return group;
+  }
+  if (!nearest.current && anchor.type === 'password') {
+    return classifyLoginControls([anchor], anchor, options);
   }
   return nearest;
 }
 
-function classifyLoginControls(controls, scope) {
+function isLoginPasswordControl(node, options = {}) {
+  return node?.tagName === 'INPUT' && (node.type === 'password'
+    || (node.type === 'text' && options.wasPassword?.(node)))
+    && !isSensitivePasswordHint(node)
+    && !controlHints(node).some((hint) => /(?:^| )(?:memorable (?:word|answer|phrase|information)|security answer)(?: |$)/.test(hint));
+}
+
+function classifyLoginControls(controls, scope, options) {
   if (controls.length > 128) return {};
-  const cardNodes = scope.tagName === 'FORM'
-    ? cardFormModule()?.formCardFieldNodes(controls) : checkoutCardNodes(scope);
+  const nativeForm = scope.tagName === 'FORM';
+  const cardNodes = nativeForm ? cardFormModule()?.formCardFieldNodes(controls) : checkoutCardNodes(scope);
   const codeBoxes = new Set(otpBoxesModule()?.find(scope, { cardNodes }).flatMap(({ nodes }) => nodes));
   const fields = controls.filter((node) => node.tagName === 'INPUT' && !cardNodes?.has(node)
-    && !isOtpControl(node, codeBoxes));
-  const passwords = fields.filter((node) => node.type === 'password' && !isSensitivePasswordHint(node)
-    && isControlShown(node));
-  const current = [];
-  const fresh = [];
-  const confirm = [];
-  for (const password of passwords) {
-    const tokens = offerAutocompleteTokens(password);
-    if (isConfirmPasswordHint(password)) confirm.push(password);
-    else if (tokens.includes('new-password')) fresh.push(password);
-    else if (controlHints(password).some((hint) => NEW_PASSWORD_HINT.test(hint))) fresh.push(password);
-    else if (tokens.includes('current-password') || isCurrentPasswordHint(password)) current.push(password);
-    else if (isNewPasswordCandidate(password, passwords)) fresh.push(password);
-    else current.push(password);
+    && !isOtpControl(node, codeBoxes) && isControlShown(node) && !isEffectivelyDisabled(node));
+  const passwords = fields.filter((node) => isLoginPasswordControl(node, options));
+  const explicitCurrent = passwords.filter((node) => hasOfferAutocomplete(node, 'current-password') || isCurrentPasswordHint(node));
+  const looksNew = (node) => controlHints(node).some((hint) => NEW_PASSWORD_HINT.test(hint));
+  const confirm = passwords.filter((node) => !explicitCurrent.includes(node) && isConfirmPasswordHint(node));
+  const signupButton = options.submitter || (nativeForm && controls.find((node) => node.form === scope
+    && (node.type === 'submit' || node.type === 'image')));
+  const signup = !!signupButton && isRegistrationActionText([
+    signupButton.textContent, signupButton.value, signupButton.getAttribute('aria-label'), signupButton.getAttribute('title'),
+  ].filter(Boolean).join(' '));
+  const fresh = passwords.filter((node) => !explicitCurrent.includes(node) && !confirm.includes(node)
+    && (looksNew(node) || ((signup || explicitCurrent.length || confirm.length)
+      && hasOfferAutocomplete(node, 'new-password'))));
+  if (!fresh.length && (signup || confirm.length)) {
+    const first = passwords.find((node) => !confirm.includes(node) && !explicitCurrent.includes(node));
+    if (first) fresh.push(first);
   }
+  const current = explicitCurrent.length
+    ? explicitCurrent : passwords.filter((node) => !fresh.includes(node) && !confirm.includes(node));
+  const ordinaryMaskedPair = nativeForm && current.length === 2 && !explicitCurrent.length && !fresh.length && !confirm.length;
+  const primary = current.length === 1 || ordinaryMaskedPair ? current[0] : null;
   const usernames = fields.filter((node) => ['text', 'email', 'tel'].includes(node.type)
-    && isControlShown(node) && !isEffectivelyDisabled(node)
-    && !isAddressContactField(node, scope) && !isSensitiveFieldHint(node)
-    && scoreOtpLikeness(node, { includeUnwritable: true }) < MIN_OTP_FIELD_SCORE
-    && scoreUsernameLikeness(node, scope) >= MIN_USERNAME_FIELD_SCORE);
-  const best = findBestUsernameInput(usernames, scope);
-  const unique = best && (scope.tagName === 'FORM'
-    ? !usernames.some((node) => node !== best && scoreUsernameLikeness(node, scope) === scoreUsernameLikeness(best, scope))
-    : usernames.length === 1);
+    && !isLoginPasswordControl(node, options) && !isAddressContactField(node, scope) && !isSensitiveFieldHint(node)
+    && scoreOtpLikeness(node, { includeUnwritable: true }) < MIN_OTP_FIELD_SCORE);
+  const hinted = usernames.filter((node) => scoreUsernameLikeness(node, node.getRootNode?.() || scope) >= MIN_USERNAME_FIELD_SCORE);
+  const best = findBestUsernameInput(hinted, scope);
+  const unique = best && (nativeForm
+    ? !hinted.some((node) => node !== best && scoreUsernameLikeness(node, scope) === scoreUsernameLikeness(best, scope))
+    : hinted.length === 1);
+  const before = nativeForm && primary
+    ? usernames.filter((node) => fields.indexOf(node) < fields.indexOf(primary)) : [];
   return {
-    scope, username: unique ? best : null, current: current.length === 1 ? current[0] : null,
-    fresh, confirm, ambiguous: (best && !unique) || current.length > 1,
+    scope, username: unique ? best : (!best && before.length === 1 ? before[0] : null),
+    current: primary, fresh, confirm, signup, ambiguous: (best && !unique) || (current.length > 1 && !ordinaryMaskedPair),
   };
 }
 
@@ -430,7 +465,11 @@ function isInlineLoginUsername(node) {
     && !isOtpControl(node) && !isSensitiveFieldHint(node)
     && scoreOtpLikeness(node, { includeUnwritable: true }) < MIN_OTP_FIELD_SCORE
     && !isAddressContactField(node, scope) && !isLiveCardField(node)
-    && scoreUsernameLikeness(node, scope) >= MIN_USERNAME_FIELD_SCORE;
+    && (scoreUsernameLikeness(node, scope) >= MIN_USERNAME_FIELD_SCORE || loginGroup(node).username === node);
+}
+
+function isLoginRejectionText(text) {
+  return /(?:incorrect|invalid|wrong|unknown) (?:username|login|e-?mail|password|credentials)|(?:password|credentials)(?: you entered)? (?:is |are )?(?:incorrect|invalid|wrong)|sign[ -]?in failed|login failed|anmeldung fehlgeschlagen|falsches passwort|passwort (?:ist )?(?:falsch|ungültig)|(?:неправильн\p{L}*|невірн\p{L}*|некоректн\p{L}*|неверн\p{L}*) (?:лог[іи]н|пароль|облікові дані|учётные данные|учетные данные)|пароль (?:неправильн\p{L}*|невірн\p{L}*|невер\p{L}*)/iu.test(text);
 }
 
 // Kept for applyFill's existing contract. Rebuilt on findFillableFields so the two
@@ -914,7 +953,7 @@ var mypassFormDetection = {
   isNewPasswordCandidate,
   findFillableFields,
   findLoginForm,
-  loginGroup, isInlineLoginUsername, isOtpControl,
+  loginGroup, isLoginPasswordControl, isLoginRejectionText, isInlineLoginUsername, isOtpControl,
   findAutofillOfferFields,
   addressFieldHint,
   labelTexts,

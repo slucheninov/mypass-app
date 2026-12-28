@@ -641,11 +641,13 @@ fn apply(
 ///   This covers the entry that was deleted alone and the one deleted with its group.
 pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid, SessionError> {
     let id = model.id.as_deref().map(parse_id).transpose()?;
+    // Restoring or recreating a reviewed Login changes how the entry is found, but the
+    // browser proposal still authorizes a write only in the original vault incarnation.
     let browser_session = model
         .browser_update_session
         .as_deref()
         .map(|session| {
-            if id.is_none() || model.entry_type != EntryTypeDto::Login || model.restore {
+            if model.entry_type != EntryTypeDto::Login {
                 return Err(SessionError::NotFound);
             }
             session.parse::<u64>().map_err(|_| SessionError::NotFound)
@@ -1464,7 +1466,7 @@ mod tests {
             model.password = "old-password".into();
         });
         let incarnation = f.session.unlocked_incarnation().unwrap().to_string();
-        let editor = |password: &str| {
+        let editor = |password: &str| -> EntryEditModel {
             let mut wire = serde_json::to_value(f.model(id)).unwrap();
             wire["password"] = serde_json::json!(password);
             wire["browserUpdateSession"] = serde_json::json!(incarnation);
@@ -1485,6 +1487,43 @@ mod tests {
             .unwrap();
         assert!(save_entry(&f.session, stale).is_err());
         assert_eq!(f.entry(id).field("Password"), Some("new-password"));
+    }
+
+    #[test]
+    fn browser_password_review_can_restore_or_recreate_only_in_the_original_unlock() {
+        let f = fx();
+        let id = f.create(|model| model.title = "Existing account".into());
+        let mut restore = f.model(id);
+        restore.browser_update_session =
+            Some(f.session.unlocked_incarnation().unwrap().to_string());
+        restore.restore = true;
+        restore.password = "reviewed-password".into();
+        let mut recreate = restore.clone();
+        recreate.id = None;
+        recreate.restore = false;
+
+        delete_entry(&f.session, id).unwrap();
+        assert_eq!(save_entry(&f.session, restore.clone()).unwrap(), id);
+        delete_entry(&f.session, id).unwrap();
+        purge_entry(&f.session, id).unwrap();
+        let recreated = save_entry(&f.session, recreate.clone()).unwrap();
+        assert_ne!(recreated, id);
+        assert_eq!(
+            f.entry(recreated).field("Password"),
+            Some("reviewed-password")
+        );
+
+        // Exercise stale restore on an existing, binned entry and stale recreate without an id.
+        let mut stale_restore = restore;
+        stale_restore.id = Some(recreated.to_string());
+        delete_entry(&f.session, recreated).unwrap();
+        f.session.lock(crate::session::LockReason::Manual);
+        f.session
+            .unlock(SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert!(save_entry(&f.session, recreate).is_err());
+        assert!(save_entry(&f.session, stale_restore).is_err());
+        assert!(f.db(|db| db.is_in_recycle_bin(recreated)));
     }
 
     impl Fx {

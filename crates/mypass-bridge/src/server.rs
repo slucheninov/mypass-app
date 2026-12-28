@@ -420,6 +420,7 @@ struct SubmittedLoginRequest {
     url: String,
     username: String,
     password: WirePassword,
+    context: Option<crate::protocol::SubmittedLoginContext>,
     update_binding: Option<String>,
     pairing: Option<String>,
 }
@@ -434,6 +435,7 @@ fn decode_submitted_login_request(frame: &[u8]) -> Option<Request> {
         url: request.url,
         username: request.username,
         password: request.password,
+        context: request.context,
         update_binding: request.update_binding,
         pairing: request.pairing,
     })

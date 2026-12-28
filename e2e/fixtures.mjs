@@ -145,6 +145,24 @@ function passkeyPage() {
 function fixture({ pathname, searchParams, hostname }) {
   switch (pathname) {
     case '/plain': return html('Plain login', form(plain, 'Sign in', '/done'));
+    case '/localized-login': return html('Localized login', form(field('identifier', 'Benutzername', 'type="text"') + password));
+    case '/unhinted-login': return html('Unhinted login', form(field('identifier', 'Account', 'type="text"') + password));
+    case '/mislabeled-login': return html('Mislabeled login', form(login.replace('current-password', 'new-password')));
+    case '/two-masked-login': return html('Two masked fields', form(login.replace(' autocomplete="current-password"', '') + field('word', 'Memorable word', 'type="password"')));
+    case '/split-shadow-login': return html('Split shadow login', '<section><div id="a"></div><div id="b"></div></section>', `
+      for (const [id, markup] of [['a', ${JSON.stringify(username)}], ['b', ${JSON.stringify(password)}]]) {
+        document.querySelector('#' + id).attachShadow({mode:'open'}).innerHTML = '<style>input{width:12em;height:32px}</style>' + markup;
+      }`);
+    case '/login-landing-sibling': return html('Sibling login', form(login), `
+      document.querySelector('form').addEventListener('submit', event => {
+        event.preventDefault();
+        location.href = 'https://app.example.test:8443/done';
+      });`);
+    case '/login-landing-slow': return html('Slow login', form(login), `
+      document.querySelector('form').addEventListener('submit', event => {
+        event.preventDefault();
+        setTimeout(() => location.href = '/done', 1600);
+      });`);
     case '/tokens': return html('Autocomplete login', form(login));
     case '/tokens-get': return html('Autocomplete login with toolbar fill', form(login).replace('method="post"', 'method="get"'));
     case '/two-login-forms': return html('Two login forms', form(login)
@@ -160,15 +178,24 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/repeated-login':
     case '/rejected-login':
     case '/change-inline':
+    case '/change-no-user':
+    case '/revealed-login':
+    case '/still-login':
+    case '/localized-save':
     case '/save-inline': {
-      const capture = pathname === '/change-inline' ? login + signup.slice(signup.indexOf('<label>New password')) : login;
+      const change = pathname.startsWith('/change-');
+      const capture = (pathname === '/change-no-user' ? password : pathname === '/localized-save'
+        ? field('identifier', 'Benutzername', 'type="text"') + password : login)
+        + (change ? signup.slice(signup.indexOf('<label>New password')) : '');
       // The repeated case uses a real user click outside the form. The site tries requestSubmit
       // twice with live activation, but neither submit came from a sign-in control.
       const retry = '<button type="button" id="retry">Sign in</button>';
       return html('Login captured in the same document', form(capture, pathname === '/repeated-login' ? 'Continue' : 'Sign in')
         + (pathname === '/repeated-login' ? retry : '')
+        + (pathname === '/revealed-login' ? '<button id="reveal">Show password</button>' : '')
         + '<output id="submitted" role="alert" hidden></output>', `
         const form = document.querySelector('form');
+        document.querySelector('#reveal')?.addEventListener('click', () => document.querySelector('#pass').type = 'text');
         document.querySelector('#retry')?.addEventListener('click', () => {
           form.requestSubmit();
           form.requestSubmit();
@@ -180,6 +207,7 @@ function fixture({ pathname, searchParams, hostname }) {
           result.textContent = rejected ? 'Incorrect username or password' : 'Local form received';
           result.hidden = false;
           if (rejected) document.querySelector('#pass').setAttribute('aria-invalid', 'true');
+          if (!rejected && !${pathname === '/still-login'}) form.hidden = true;
         });`);
     }
     case '/steps-inline': return html('Two steps', field('user', 'Username', 'autocomplete="username"')

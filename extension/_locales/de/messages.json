@@ -1297,10 +1297,10 @@
     "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten löschen"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten gelöscht."
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten gelöscht."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten konnten nicht gelöscht werden."
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten konnten nicht gelöscht werden."
   },
   "socialSignInPopupRow": {
     "message": "Zuletzt mit $PROVIDER$ angemeldet",

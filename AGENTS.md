@@ -622,24 +622,28 @@ change is done.
   hosts the master-password input.
 
   An ordinary sign-in or password change needs a trusted same-form submit gesture, live activation,
-  and a password that still matches the last trusted edit in that control. Each gesture is consumed
-  once. A password change compares the new password, with any visible confirmation fields agreeing.
-  The worker checks for visible rejection after 650 ms, then at prompt display and confirmation.
-  A visible submitted credential with `aria-invalid="true"`, or a visible alert or error with
-  recognized rejection text, suppresses the prompt. A same-origin landing can qualify. Comparison
-  is limited to one attempt per tab per 2.5 seconds and never resets the idle timer. The paired,
-  unlocked bridge compares the submitted password with live URL-matched Logins for the exact
-  username. An unchanged value and ambiguous duplicate usernames yield no prompt. An unknown
-  username yields Save. A changed value for a unique Login yields Update password and a binding
-  to the bridge instance, unlocked vault incarnation and entry. No stored password or account data
-  comes back. Only the worker receives the verdict, and it signals a waiting prompt with a toolbar
-  badge without opening a popup, changing page DOM or focusing a window.
-  The trusted popup confirmation rechecks the binding and account before sending an update into
-  the existing desktop editor. The editor's Save checks the vault incarnation inside the write
-  and records the old entry in history according to the vault's retention settings.
-  Login prompt passwords and update bindings stay in the worker's memory, at most 32 records for
-  up to 120 seconds or until the worker stops. Session storage holds only the prompt id, kind,
-  tab and expiry. Registration retains its existing signup-success evidence and prompt opener.
+  and a password that still matches the last trusted edit or MyPass generator write in that
+  control. Each gesture is consumed once. A password change compares the new password, with any
+  visible confirmation fields agreeing. The worker keeps a capture for up to 20 seconds and
+  checks again when the landing document reports in. It starts at 650 ms and requires a loaded
+  document with the password form gone. A visible submitted credential with
+  `aria-invalid="true"` or a recognized visible rejection retires the capture.
+  The paired, unlocked bridge checks the submit and landing sites against the Public Suffix List
+  and compares the submitted password with live URL-matched Logins. Email-like usernames compare
+  case-insensitively. A change without a username can resolve to a recent selected Login, the sole
+  candidate, or the unique candidate matching the submitted current password. Unchanged values
+  and ambiguous matches yield no prompt. An unknown username yields Save. A changed value for a
+  unique Login yields Update password. Both decisions bind to the bridge instance and unlocked
+  vault incarnation; an update also binds to its entry. No stored credential data comes back.
+  Only the worker receives the verdict, and it signals a waiting prompt with a toolbar badge
+  without opening a popup, changing page DOM or focusing a window. The popup confirmation rechecks
+  the page and binding. The desktop editor checks the vault incarnation inside the write, including
+  when it restores a binned Login or recreates a purged Login. Updates retain the old values in
+  history according to the vault's retention settings.
+  Login prompt passwords and bindings stay in the worker's memory, at most 32 prompts for up to
+  120 seconds or until the worker stops. Session storage holds only the prompt id, kind, tab and
+  expiry. A restart drops all login prompts, including registration prompts, and sweeps their
+  metadata and any orphaned badge. Registration retains its signup-success evidence and opener.
   **Never for this site** covers both save and update for the canonical exact HTTPS host
   (`loginSaveNeverHosts`, newest 500). More actions clears it with the other site exceptions.
 

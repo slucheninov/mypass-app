@@ -1302,10 +1302,10 @@
     "message": "Clear sign-in, autofill, password save and card exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt, offer and card exceptions cleared."
+    "message": "Sign-in, autofill, password save and card exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt, offer and card exceptions."
+    "message": "Could not clear sign-in, autofill, password save and card exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",

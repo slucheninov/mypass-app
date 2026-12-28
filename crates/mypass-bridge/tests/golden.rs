@@ -171,6 +171,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 url: s("https://x.example"),
                 username: s("u"),
                 password: WirePassword::new(s("p")),
+                context: None,
                 update_binding: so("binding"),
                 pairing: so("pair"),
             },
@@ -1090,12 +1091,14 @@ fn response_cases() -> Vec<(Response, Value)> {
         ),
         (
             Response::LoginSaveNeeded {
+                vault_binding: None,
                 update_binding: None,
             },
             json!({"type":"loginSaveNeeded"}),
         ),
         (
             Response::LoginSaveNeeded {
+                vault_binding: None,
                 update_binding: so("binding"),
             },
             json!({"type":"loginSaveNeeded","updateBinding":"binding"}),

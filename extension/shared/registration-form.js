@@ -233,6 +233,13 @@ var mypassRegistrationForm = (() => {
       const card = excluded || cardNodes(root);
       for (const node of passwords) record(node, card.has(node));
     }
+    function wasPasswordControl(node) {
+      const previous = records.get(node);
+      if (!previous) return false;
+      if (fieldIdentity(node) === previous.identity) return true;
+      records.delete(node);
+      return false;
+    }
     function wasPassword(node) {
       const record = records.get(node);
       if (!record) return false;
@@ -248,7 +255,7 @@ var mypassRegistrationForm = (() => {
       if (record.hash === null) return false;
       return valueHash(value) === record.hash || hasRevealToggle(node);
     }
-    return { observe, observeAll, wasPassword };
+    return { observe, observeAll, wasPassword, wasPasswordControl };
   }
 
   function cleanText(text) {

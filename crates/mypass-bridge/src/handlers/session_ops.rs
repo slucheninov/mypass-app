@@ -8,12 +8,14 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::credential_candidates;
+use mypass_kdbx::Entry;
 use mypass_session::queries::address_of;
 use mypass_session::session::LockReason;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::browse::{https_page, live_entries};
+use super::browse::live_entries;
+use super::cards::https_site;
 use super::text::{
     is_clean_line, is_clean_text, MAX_OTP_CHARS, MAX_PASSWORD_CHARS, MAX_URL_CHARS,
     MAX_USERNAME_CHARS,
@@ -21,7 +23,7 @@ use super::text::{
 use crate::pairing::StartOutcome;
 use crate::protocol::{
     BrowserDiagnosticsReport, ExtraFieldKind, NewEntryKind, ProposalExtraField, Response,
-    WirePassword,
+    SubmittedLoginContext, WirePassword,
 };
 use crate::service::Ctx;
 use crate::ui::{Proposal, ProposalExtra};
@@ -236,52 +238,124 @@ pub(crate) fn propose_save_login(
     Response::SaveProposalAccepted
 }
 
-/// Compare only matching live Login entries and return no stored value or account metadata. An
-/// ambiguous duplicate must be resolved in the app rather than proposing a write to either entry.
+fn same_login_username(saved: &str, submitted: &str) -> bool {
+    fn is_email_like(username: &str) -> bool {
+        username.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.is_empty()
+                && !domain.contains('@')
+                && !username.contains(char::is_whitespace)
+        })
+    }
+
+    saved == submitted
+        || (is_email_like(saved)
+            && is_email_like(submitted)
+            && saved.to_lowercase() == submitted.to_lowercase())
+}
+
+fn unique_login<'a>(mut entries: impl Iterator<Item = &'a Entry>) -> Option<&'a Entry> {
+    let first = entries.next()?;
+    entries.next().is_none().then_some(first)
+}
+
+fn selected_login<'a>(
+    candidates: &[&'a Entry],
+    username: &str,
+    site: Option<&str>,
+    context: Option<&SubmittedLoginContext>,
+) -> Option<&'a Entry> {
+    if !username.is_empty() {
+        return unique_login(
+            candidates.iter().copied().filter(|entry| {
+                same_login_username(entry.field("UserName").unwrap_or(""), username)
+            }),
+        );
+    }
+
+    let current = context.and_then(|ctx| ctx.current_password.as_ref());
+    let preferred = context
+        .and_then(|ctx| ctx.preference.as_ref())
+        .filter(|choice| site.is_some() && https_site(&choice.url).as_deref() == site)
+        .and_then(|choice| parse_wire_id(&choice.id))
+        .and_then(|id| candidates.iter().copied().find(|entry| entry.uuid == id));
+    preferred
+        .filter(|entry| current.is_none_or(|value| entry.field("Password") == Some(value.as_str())))
+        .or_else(|| unique_login(candidates.iter().copied()))
+        .or_else(|| {
+            let current = current?;
+            unique_login(
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|entry| entry.field("Password") == Some(current.as_str())),
+            )
+        })
+}
+
+/// Compare only live, site-matched Login entries, and return no stored value or account metadata.
 pub(crate) fn check_submitted_login(
     ctx: &Ctx<'_>,
     url: &str,
     username: &str,
     password: &str,
+    context: Option<&SubmittedLoginContext>,
     update_binding: Option<&str>,
 ) -> Response {
+    let site = https_site(url);
     if !is_clean_line(url, MAX_URL_CHARS)
-        || !https_page(url).is_some_and(|page| page.has_host())
+        || site.is_none()
         || !is_clean_line(username, MAX_USERNAME_CHARS)
         || password.is_empty()
         || !is_clean_text(password, MAX_PASSWORD_CHARS, false)
     {
         return error(INVALID);
     }
+    if let Some(context) = context {
+        if !is_clean_line(&context.landing_url, MAX_URL_CHARS)
+            || site != https_site(&context.landing_url)
+        {
+            return error("login_landing_mismatch");
+        }
+        if context.current_password.as_ref().is_some_and(|current| {
+            current.as_str().is_empty()
+                || !is_clean_text(current.as_str(), MAX_PASSWORD_CHARS, false)
+        }) || (context.save_binding.is_some() && update_binding.is_some())
+        {
+            return error(INVALID);
+        }
+    }
+
     let Ok((decision, incarnation, entry_id)) =
         ctx.deps.session.with_db_and_incarnation(|db, incarnation| {
-            let candidates = credential_candidates(db, url);
-            let mut matches = candidates.iter().filter(|entry| {
-                entry.entry_type() == EntryType::Login
-                    && entry.field("UserName").unwrap_or("") == username
-            });
-            let (decision, entry_id) = match matches.next() {
-                Some(entry)
-                    if !username.is_empty()
-                        && matches.next().is_none()
-                        && entry.field("Password") != Some(password) =>
-                {
-                    let binding =
-                        format!("{}:{}", ctx.vault_binding(incarnation), entry.uuid.simple());
-                    (
-                        Response::LoginSaveNeeded {
-                            update_binding: Some(binding),
-                        },
-                        Some(entry.uuid),
-                    )
-                }
+            let candidates: Vec<_> = credential_candidates(db, url)
+                .into_iter()
+                .filter(|entry| entry.entry_type() == EntryType::Login)
+                .collect();
+            let entry = selected_login(&candidates, username, site.as_deref(), context);
+            let vault_binding = ctx.vault_binding(incarnation);
+            let (decision, entry_id) = match entry {
+                Some(entry) if entry.field("Password") != Some(password) => (
+                    Response::LoginSaveNeeded {
+                        update_binding: Some(format!("{vault_binding}:{}", entry.uuid.simple())),
+                        vault_binding: context.map(|_| vault_binding),
+                    },
+                    Some(entry.uuid),
+                ),
                 Some(_) => (Response::Acknowledged, None),
-                None if username.is_empty() && !candidates.is_empty() => {
+                None if (username.is_empty()
+                    && (!candidates.is_empty()
+                        || context.is_some_and(|context| context.current_password.is_some())))
+                    || candidates.iter().any(|entry| {
+                        same_login_username(entry.field("UserName").unwrap_or(""), username)
+                    }) =>
+                {
                     (Response::Acknowledged, None)
                 }
                 None => (
                     Response::LoginSaveNeeded {
                         update_binding: None,
+                        vault_binding: context.map(|_| vault_binding),
                     },
                     None,
                 ),
@@ -291,28 +365,45 @@ pub(crate) fn check_submitted_login(
     else {
         return Response::Locked;
     };
-    let Some(wanted_binding) = update_binding else {
-        return decision;
-    };
-    let (
-        Response::LoginSaveNeeded {
-            update_binding: Some(binding),
-        },
-        Some(entry_id),
-    ) = (decision, entry_id)
-    else {
-        return error("login_update_stale");
-    };
-    if binding != wanted_binding {
-        return error("login_update_stale");
-    }
-    let Some(id) = ctx.deps.session.configure_if_incarnation(incarnation, || {
-        ctx.deps.proposals.put(Proposal::UpdateLogin {
+    let save_binding = context.and_then(|context| context.save_binding.as_deref());
+    let proposal = match (update_binding, save_binding, decision, entry_id) {
+        (None, None, decision, _) => return decision,
+        (
+            Some(wanted),
+            None,
+            Response::LoginSaveNeeded {
+                update_binding: Some(binding),
+                ..
+            },
+            Some(entry_id),
+        ) if wanted == binding => Proposal::UpdateLogin {
             entry_id,
             incarnation,
             password: Zeroizing::new(password.to_owned()),
-        })
-    }) else {
+        },
+        (
+            None,
+            Some(wanted),
+            Response::LoginSaveNeeded {
+                update_binding: None,
+                vault_binding: Some(binding),
+            },
+            None,
+        ) if wanted == binding => Proposal::Login {
+            url: url.to_owned(),
+            username: username.to_owned(),
+            password: Zeroizing::new(password.to_owned()),
+            extras: Vec::new(),
+            offer_address: false,
+            username_is_email: false,
+        },
+        _ => return error("login_update_stale"),
+    };
+    let Some(id) = ctx
+        .deps
+        .session
+        .configure_if_incarnation(incarnation, || ctx.deps.proposals.put(proposal))
+    else {
         return Response::Locked;
     };
     ctx.deps.ui.save_login_proposal(&id, url, username);
@@ -559,6 +650,11 @@ mod tests {
             request(pairing, "unknown", "changed", None),
             serde_json::json!({"type": "loginSaveNeeded"})
         );
+        assert_eq!(
+            request(pairing, "", "changed", None)["type"],
+            "loginSaveNeeded",
+            "the sole matching Login can receive a new password without a username",
+        );
         let changed = request(pairing, &username, "changed", None);
         let binding = changed
             .get("updateBinding")
@@ -587,6 +683,110 @@ mod tests {
         );
         let id = last_arg(&f, "save_login_proposal");
         assert!(format!("{:?}", f.proposals.take(&id)).starts_with("Some(Proposal::UpdateLogin"));
+    }
+
+    #[test]
+    fn username_free_change_uses_only_unambiguous_login_evidence() {
+        let now = mypass_kdbx::Timestamp(1);
+        let mut alice = Entry::new(now);
+        alice.set_field("UserName", "alice@example.test", false);
+        alice.set_field("Password", "alice-current", true);
+        let mut bob = Entry::new(now);
+        bob.set_field("UserName", "bob@example.test", false);
+        bob.set_field("Password", "bob-current", true);
+        let both = [&alice, &bob];
+        let site = Some("example.test");
+        let context = |url: &str, password: Option<&str>| SubmittedLoginContext {
+            landing_url: "https://app.example.test/".into(),
+            current_password: password.map(|p| WirePassword::new(p.into())),
+            preference: Some(crate::protocol::InlineLoginPreference {
+                id: wire_id(alice.uuid),
+                url: url.into(),
+            }),
+            save_binding: None,
+        };
+        let resolve = |choice: Option<SubmittedLoginContext>| {
+            selected_login(&both, "", site, choice.as_ref()).map(|entry| entry.uuid)
+        };
+        assert_eq!(resolve(None), None);
+        assert_eq!(
+            resolve(Some(context("https://login.example.test/", None))),
+            Some(alice.uuid)
+        );
+        assert_eq!(
+            resolve(Some(context("https://unrelated.test/", None))),
+            None
+        );
+        assert_eq!(
+            resolve(Some(context(
+                "https://unrelated.test/",
+                Some("bob-current")
+            ))),
+            Some(bob.uuid)
+        );
+        assert_eq!(
+            resolve(Some(context(
+                "https://login.example.test/",
+                Some("bob-current")
+            ))),
+            Some(bob.uuid)
+        );
+        assert_eq!(
+            selected_login(&both, "ALICE@EXAMPLE.TEST", site, None).map(|entry| entry.uuid),
+            Some(alice.uuid)
+        );
+        assert!(!same_login_username("Alice", "alice"));
+        bob.set_field("Password", "alice-current", true);
+        assert!(selected_login(
+            &[&alice, &bob],
+            "",
+            site,
+            Some(&context("https://unrelated.test/", Some("alice-current")))
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn submit_landing_uses_the_public_suffix_list_and_binds_new_saves() {
+        let f = fx();
+        let request = |url: &str, landing_url: &str, save_binding: Option<&str>| {
+            let frame = serde_json::json!({
+                "type": "checkSubmittedLogin", "token": "tok", "pairing": f.secret.as_str(),
+                "url": url, "username": "new-user", "password": "replacement-fixture",
+                "context": { "landingUrl": landing_url, "saveBinding": save_binding }
+            });
+            f.svc.handle(serde_json::from_value(frame).unwrap())
+        };
+        assert_eq!(
+            error_message(&request(
+                "https://alice.github.io/",
+                "https://bob.github.io/",
+                None
+            )),
+            "login_landing_mismatch"
+        );
+        let url = "https://login.example.test/";
+        let landing = "https://app.example.test/";
+        let Response::LoginSaveNeeded {
+            vault_binding: Some(binding),
+            update_binding: None,
+        } = request(url, landing, None)
+        else {
+            panic!("no bound Save")
+        };
+        assert!(f.ui.calls().is_empty());
+        assert_eq!(
+            request(url, landing, Some(&binding)),
+            Response::SaveProposalAccepted
+        );
+        f.session.lock(LockReason::Manual);
+        f.session
+            .unlock(secrecy::SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert_eq!(
+            error_message(&request(url, landing, Some(&binding))),
+            "login_update_stale"
+        );
     }
 
     #[test]

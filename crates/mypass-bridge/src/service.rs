@@ -293,6 +293,7 @@ impl BridgeService {
                 url,
                 username,
                 password,
+                context,
                 update_binding,
                 ..
             } => session_ops::check_submitted_login(
@@ -300,6 +301,7 @@ impl BridgeService {
                 url,
                 username,
                 password.as_str(),
+                context.as_ref(),
                 update_binding.as_deref(),
             ),
             Request::AddEntryIdentifier {

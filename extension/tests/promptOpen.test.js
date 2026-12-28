@@ -70,6 +70,9 @@ global.chrome = {
     },
     onRemoved: { addListener: (fn) => { tabRemovedListeners.push(fn); } }
   },
+  webNavigation: {
+    getFrame: async () => ({ documentId: 'DOC-1', url: 'https://login.example.com/signin' }),
+  },
   windows: {
     get: async () => ({ focused: behavior.windowFocused }),
     create: async (opts) => {
@@ -217,17 +220,25 @@ function dispatch(message, sender) {
   behavior.windowFocused = true;
 
 
-  // Ordinary login comparison changes the browser badge and prompt only. Repeated requests
+  // Ordinary login comparison leaves a toolbar fallback without opening browser UI. Repeated requests
   // inside the per-tab throttle do not cause another bridge check or replace the pending update.
   session = {};
   resetLogs();
   behavior.openPopup = 'ok';
   behavior.nativeReply = (msg) => msg.updateBinding
-    ? { type: 'saveProposalAccepted' } : { type: 'loginSaveNeeded', updateBinding: 'bound-update' };
+    ? { type: 'saveProposalAccepted' } : { type: 'loginSaveNeeded', updateBinding: 'bound-update', vaultBinding: 'bound-vault' };
   const evaluated = { ...loginRequest, evaluateLogin: true };
+  const loginTestClock = Date.now;
+  const submittedAt = loginTestClock();
+  Date.now = () => submittedAt;
   const submitted = dispatch(evaluated, contentSender());
   const repeated = dispatch({ ...evaluated, password: 'another-attempt' }, contentSender());
   assert.deepStrictEqual(await Promise.all([submitted, repeated]), [{ type: 'ok' }, { type: 'ok' }]);
+  assert.strictEqual(log.native.length, 0, 'capture does not compare before the landing check');
+  Date.now = () => submittedAt + 650;
+  await dispatch({ type: 'loginLandingReady' }, contentSender());
+  await new Promise(setImmediate);
+  Date.now = loginTestClock;
   assert.strictEqual(log.native.filter((msg) => msg.type === 'checkSubmittedLogin').length, 1);
   assert.strictEqual(log.popup.length + log.windowsCreated.length, 0, 'comparison does not focus browser UI');
   assert.ok(log.badge.includes('!'));
@@ -245,6 +256,11 @@ function dispatch(message, sender) {
   await dispatch({ type: 'requestInlineUnlock' }, contentSender());
   assert.deepStrictEqual(log.popup, [{ windowId: 3 }]);
   assert.ok(!log.native.some((msg) => msg.type === 'requestUnlock'));
+  const resolveTab = { type: 'resolveInlineUnlockTab', tabId: 7 };
+  assert.deepStrictEqual(await dispatch(resolveTab, contentSender()), { type: 'unavailable' });
+  assert.deepStrictEqual(await dispatch(resolveTab, uiSender),
+    { type: 'inlineUnlockTab', url: 'https://login.example.com/signin' });
+  assert.deepStrictEqual(await dispatch(resolveTab, uiSender), { type: 'unavailable' });
   behavior.openPopup = 'reject';
   await dispatch({ type: 'requestInlineUnlock' }, contentSender());
   assert.strictEqual(log.native.at(-1).type, 'requestUnlock');
