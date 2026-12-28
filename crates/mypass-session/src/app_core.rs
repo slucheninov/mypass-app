@@ -1069,12 +1069,15 @@ impl AppCore {
     /// reloaded and every draft is dropped (they belong to the replaced content).
     pub fn backup_restore(&self, id: &str) -> Result<(), ApiError> {
         self.writable()?;
-        let vault_id = self.vault_id()?;
+        let (incarnation, vault_id, password) = self.session.identity_with_password()?;
         let bytes = self.backups.read(&vault_id, id)?;
-        let restored = self.session.restore_from_backup(&bytes);
+        let mut written = false;
+        let restored =
+            self.session
+                .restore_from_backup_for(&bytes, incarnation, &password, &mut written);
         // A reload failure after the write locks the session: the file already holds the
         // restored content, so the drafts are dropped in that case too.
-        if restored.is_ok() || !self.session.is_unlocked() {
+        if written {
             let _serial = lock(&self.drafts);
             // `clear_all` needs no key; the zero key only satisfies the constructor.
             self.draft_store(&vault_id, [0u8; 32])?.clear_all();

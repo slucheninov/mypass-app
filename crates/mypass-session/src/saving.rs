@@ -226,6 +226,7 @@ impl<'a> InFlight<'a> {
     fn restore(&mut self, inner: &mut Inner) {
         inner.in_flight = false;
         inner.recovering = false;
+        inner.restoring = false;
         if let Some(file) = self.file.take() {
             match self.slot {
                 Slot::File => inner.file = Some(file),
@@ -378,6 +379,16 @@ fn wrong_password_message() -> String {
 
 fn file_unavailable() -> SessionError {
     SessionError::Io("the vault file is not available".into())
+}
+
+fn close_unlocked(inner: &mut Inner, reason: LockReason, out: &mut Outbox) {
+    inner.db = None;
+    inner.password = None;
+    inner.file = None;
+    inner.incarnation = inner.incarnation.wrapping_add(1);
+    inner.lock_reason = Some(reason);
+    inner.device_unlock_attempts = Default::default();
+    out.state_changed = true;
 }
 
 impl VaultSession {
@@ -740,13 +751,7 @@ impl VaultSession {
                 inner.pending_file = inner.file.take();
                 self.schedule_job(&mut inner, PENDING_RETRY, true);
             }
-            inner.db = None;
-            inner.password = None;
-            inner.file = None;
-            inner.incarnation = inner.incarnation.wrapping_add(1);
-            inner.lock_reason = Some(reason);
-            inner.device_unlock_attempts = Default::default();
-            out.state_changed = true;
+            close_unlocked(&mut inner, reason, &mut out);
         }
         self.emit(out);
         Ok(())
@@ -924,8 +929,23 @@ impl VaultSession {
     /// database is the replaced content, and unlocking reads the restored file.
     pub fn restore_from_backup(&self, backup: &[u8]) -> Result<(), SessionError> {
         self.check_not_quitting()?;
-        let password = self.with_db_and_password(|_, p| p.clone())?;
-        let backup_kdf = match Database::open(backup, &password) {
+        let (incarnation, _, password) = self.identity_with_password()?;
+        let mut written = false;
+        self.restore_from_backup_for(backup, incarnation, &password, &mut written)
+    }
+
+    pub(crate) fn restore_from_backup_for(
+        &self,
+        backup: &[u8],
+        incarnation: u64,
+        password: &SecretString,
+        written: &mut bool,
+    ) -> Result<(), SessionError> {
+        self.check_not_quitting()?;
+        if !self.is_incarnation(incarnation) {
+            return Err(SessionError::ChangedOnDisk);
+        }
+        let backup_kdf = match Database::open(backup, password) {
             Ok(db) => db.settings.kdf,
             Err(KdbxError::WrongPassword) => {
                 return Err(SessionError::InvalidInput(
@@ -936,9 +956,12 @@ impl VaultSession {
         };
         self.flush()?;
         let (mut guard, vault_id) = {
-            let mut inner = self.wait_idle(lock(&self.0.inner));
+            let mut inner = self.wait_quiescent(lock(&self.0.inner));
             if inner.quitting {
                 return Err(SessionError::Quitting);
+            }
+            if inner.incarnation != incarnation {
+                return Err(SessionError::ChangedOnDisk);
             }
             if inner.db.is_none() {
                 return Err(inner.not_unlocked());
@@ -953,6 +976,8 @@ impl VaultSession {
                 return Err(file_unavailable());
             };
             inner.cancel_save_job();
+            inner.recovering = true;
+            inner.restoring = true;
             let vault_id = inner.vault_id.clone();
             (
                 InFlight::begin(self, &mut inner, file, Slot::File),
@@ -960,7 +985,6 @@ impl VaultSession {
             )
         };
         let now = self.now().0;
-        let written = std::sync::atomic::AtomicBool::new(false);
         let result = guard.run(|file| {
             if let Some(id) = &vault_id {
                 // `first_write_of_session`: always due, so the file being replaced is kept.
@@ -968,35 +992,39 @@ impl VaultSession {
                     .backups
                     .snapshot_before_save(id, file.path(), now, true);
             }
-            file.io().write_atomic(file.path(), backup)?;
-            written.store(true, std::sync::atomic::Ordering::SeqCst);
+            if file.replace_checked_bytes(backup)? == SaveOutcome::ChangedOnDisk {
+                return Err(SessionError::ChangedOnDisk);
+            }
+            *written = true;
             let known = file.clone();
-            file.reload_with_limits(&password, KdfLimits::remote(Some(&backup_kdf)))
+            file.reload_with_limits(password, KdfLimits::remote(Some(&backup_kdf)))
                 .map(|db| (db, known))
+                .map_err(SessionError::from)
         });
         let mut out = Outbox::default();
         let r = {
             let mut inner = guard.finish();
-            match result {
+            let result = match result {
                 None => Err(file_unavailable()),
-                Some(Err(e)) => Err(e.into()),
+                Some(Err(e)) => Err(e),
                 Some(Ok((db, known))) => {
                     let applied = self.apply_remote(&mut inner, &db, known, &mut out);
                     if applied.is_ok() {
+                        inner.incarnation = inner.incarnation.wrapping_add(1);
                         // The restored content is on disk: nothing is pending.
                         out.save(inner.set_save(SaveStatus::idle()));
                     }
                     applied.map(|_| ())
                 }
+            };
+            if result.is_err() && *written {
+                // The backup was installed, but readback failed. Close this incarnation while
+                // still holding the reservation so the old content cannot be saved over it.
+                close_unlocked(&mut inner, LockReason::Manual, &mut out);
             }
+            result
         };
         self.emit(out);
-        if r.is_err() && written.load(std::sync::atomic::Ordering::SeqCst) {
-            // The backup is on disk but the live database is still the old content: lock, so
-            // nothing can later merge the old database over the restored file. Unlocking reads
-            // the restored file.
-            self.lock(LockReason::Manual);
-        }
         r
     }
 
@@ -2522,6 +2550,77 @@ mod tests {
                 .unwrap_or(false)
         }));
         assert_ne!(fs::read(&f.path).unwrap(), before);
+    }
+
+    #[test]
+    fn backup_restore_cannot_land_in_a_vault_opened_during_flush() {
+        let f = setup();
+        let other = another_vault(&f);
+        let original = fs::read(&other).unwrap();
+        let session = f.session.weak();
+        let switched_path = other.clone();
+        let switch = std::sync::atomic::AtomicBool::new(true);
+        f.session.add_observer(Arc::new(move |event| {
+            if matches!(event, SessionEvent::SaveChanged(save) if save.state == SaveState::Idle)
+                && switch.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                VaultSession(session.upgrade().unwrap())
+                    .open_vault(&switched_path, pw("x"))
+                    .unwrap();
+            }
+        }));
+        f.add("flush me").unwrap();
+
+        assert_eq!(
+            f.session.restore_from_backup(&vault_bytes(&["old"], "pw")),
+            Err(SessionError::ChangedOnDisk)
+        );
+        assert_eq!(
+            f.session.vault_path(),
+            Some(fs::canonicalize(&other).unwrap())
+        );
+        assert_eq!(fs::read(&other).unwrap(), original);
+        assert_eq!(f.disk(), v(&["first", "flush me"]));
+    }
+
+    #[test]
+    fn backup_restore_does_not_replace_an_external_write_after_flush() {
+        let f = setup();
+        let path = f.path.clone();
+        let competitor = vault_bytes(&["external"], "pw");
+        let expected = competitor.clone();
+        let replace = std::sync::atomic::AtomicBool::new(true);
+        f.session.add_observer(Arc::new(move |event| {
+            if matches!(event, SessionEvent::SaveChanged(save) if save.state == SaveState::Idle)
+                && replace.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                fs::write(&path, &competitor).unwrap();
+            }
+        }));
+        f.add("flush me").unwrap();
+
+        assert_eq!(
+            f.session.restore_from_backup(&vault_bytes(&["old"], "pw")),
+            Err(SessionError::ChangedOnDisk)
+        );
+        assert_eq!(fs::read(&f.path).unwrap(), expected);
+    }
+
+    #[test]
+    fn backup_restore_refuses_edits_while_the_replacement_is_in_flight() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        io.arm();
+        let session = f.session.clone();
+        let restore =
+            std::thread::spawn(move || session.restore_from_backup(&vault_bytes(&["old"], "pw")));
+        io.wait_entered();
+        let edit = f.add("edit during restore");
+        io.release();
+        assert_eq!(edit, Err(SessionError::ChangedOnDisk));
+        restore.join().unwrap().unwrap();
+        assert_eq!(f.titles(), v(&["old"]));
+        assert_eq!(f.disk(), v(&["old"]));
     }
 
     #[test]

@@ -521,13 +521,15 @@ impl VaultFile {
     }
     /// Writes already encrypted pending edits using the same transaction guard as `save`.
     pub fn save_checked_bytes(&mut self, bytes: &[u8]) -> Result<SaveOutcome> {
-        let outcome = self
-            .io
-            .write_checked(&self.path, &self.stamp.sha256, bytes)?;
+        let outcome = self.replace_checked_bytes(bytes)?;
         if outcome == SaveOutcome::Saved {
             self.stamp = stamp(self.io.metadata(&self.path)?, bytes);
         }
         Ok(outcome)
+    }
+    /// Guarded replacement when the caller will explicitly reload the installed file.
+    pub fn replace_checked_bytes(&self, bytes: &[u8]) -> Result<SaveOutcome> {
+        self.io.write_checked(&self.path, &self.stamp.sha256, bytes)
     }
     /// Serialize and replace without checking for external changes.
     /// Uses the permission policy of [`write_atomic`]. An error after commit keeps

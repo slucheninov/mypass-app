@@ -438,6 +438,8 @@ pub(crate) struct Inner {
     pub(crate) publishing: u32,
     /// Recovery owns the write slot; new checkpoint publications must wait for installation.
     pub(crate) recovering: bool,
+    /// A backup is replacing the live contents. Mutations must wait for the user to retry them.
+    pub(crate) restoring: bool,
     /// The next save is the first since this vault was opened or unlocked (always snapshots).
     pub(crate) first_write_of_session: bool,
     /// The file was created by this session; its first save takes no snapshot (there is
@@ -485,6 +487,7 @@ impl Inner {
             in_flight: false,
             publishing: 0,
             recovering: false,
+            restoring: false,
             first_write_of_session: false,
             fresh_file: false,
             save_job_id: 0,
@@ -1445,6 +1448,9 @@ impl VaultSession {
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
+            if inner.restoring {
+                return Err(SessionError::ChangedOnDisk);
+            }
             let current_incarnation = inner.incarnation;
             let Some(db) = &mut inner.db else {
                 return Err(inner.not_unlocked());
@@ -1559,7 +1565,10 @@ impl VaultSession {
     /// locked, switched or relocated since) and is not quitting.
     pub fn is_incarnation(&self, incarnation: u64) -> bool {
         let inner = lock(&self.0.inner);
-        !inner.quitting && inner.db.is_some() && inner.incarnation == incarnation
+        !inner.quitting
+            && !inner.restoring
+            && inner.db.is_some()
+            && inner.incarnation == incarnation
     }
 
     /// Commit a small configuration result only for the same unlocked session incarnation.
