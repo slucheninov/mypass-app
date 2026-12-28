@@ -378,7 +378,17 @@ change is done.
   expiry and unprotected holder. Live codes in the Codes view come from
   `entry_totps`, in batches of up to 256 visible rows (the detail uses `entry_totp`), so the TOTP secret stays
   in Rust. Polling stops while the window is hidden and a code goes at the expiry the backend names.
-  The Security badge counts the flagged logins.
+  The Security badge counts the flagged logins. While Security is open with no entry selected, the detail pane
+  holds `SecurityPane.svelte`: a dashboard with one tile per problem the backend reports (reused, weak, no
+  password, insecure website) plus possible duplicates, and an "all good" state when there is none. A tile sets
+  `navigation.securityFilter`; the list shows only those logins, with a chip that clears the filter, and names
+  each row's problems, the filtered one first. Tile counts come from the same rows as the list. Possible
+  duplicates have a tile but do not raise the badge, because a duplicate need not be flagged.
+  The duplicates tile opens `PossibleDuplicates.svelte`, one pair at a time side by side in the detail pane,
+  stacked when the pane is too narrow for two columns (a container query). `entry_duplicate_differences` names
+  the withheld fields that differ and answers only for a live duplicate pair; it never returns a value. A value
+  is read with `entry_reveal` after a click and dropped on hide, lock, a hidden window, a minute without focus
+  and when the pair changes.
   Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
   controls); colours, radii and spacing come only from the tokens in `src/app.css`.
   The editors, settings panes, unlock screens, dialogs and the tray panel are built from the same primitives.
