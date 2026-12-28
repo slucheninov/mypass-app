@@ -394,6 +394,13 @@ fn close_unlocked(inner: &mut Inner, reason: LockReason, out: &mut Outbox) {
 }
 
 impl VaultSession {
+    pub(crate) fn finish_idle(&self) -> Finished<'_> {
+        Finished {
+            session: self,
+            inner: self.wait_quiescent(lock(&self.0.inner)),
+        }
+    }
+
     fn weak(&self) -> Weak<Shared> {
         Arc::downgrade(&self.0)
     }

@@ -1243,7 +1243,13 @@ impl VaultSession {
                 let pending = inner.pending_bytes.clone();
                 let base = inner.disk_meta.clone();
                 let storage = inner.storage.clone();
-                let operation = crate::saving::InFlight::recovery(self, &mut inner);
+                // A locked retry can move the vault aside only when there are pending bytes.
+                // A clean local unlock leaves the slot free during its read and KDF, so a
+                // concurrent switch or relock can supersede the device authorization.
+                let needs_reservation =
+                    pending.is_some() || self.conflict_resolver_for(storage.as_ref()).is_some();
+                let operation =
+                    needs_reservation.then(|| crate::saving::InFlight::recovery(self, &mut inner));
                 (path, pending, base, storage, operation)
             };
             let storage = storage.unwrap_or_else(|| self.resolve_storage(&path));
@@ -1272,7 +1278,10 @@ impl VaultSession {
             let mut out = Outbox::default();
             let old_storage;
             let vault_id = {
-                let mut inner = operation.finish_unpublished();
+                let mut inner = match operation {
+                    Some(operation) => operation.finish_unpublished(),
+                    None => self.finish_idle(),
+                };
                 if inner.quitting {
                     return Err(SessionError::Quitting);
                 }
