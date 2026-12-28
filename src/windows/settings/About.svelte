@@ -6,6 +6,9 @@
   import { toasts } from "../../lib/stores/toasts.svelte";
   import { i18n } from "../../lib/i18n/index.svelte";
   import type { UpdateFailure } from "../../lib/bindings";
+  import AppIcon from "../../lib/ui/AppIcon.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import FieldRow from "../../lib/ui/FieldRow.svelte";
   import Button from "../../lib/ui/Button.svelte";
   import Toggle from "../../lib/ui/Toggle.svelte";
   import Row from "./Row.svelte";
@@ -24,40 +27,67 @@
   const NOTICES = "https://github.com/slucheninov/mypass-app/blob/main/THIRD_PARTY_NOTICES.md";
 </script>
 
-<section class="about">
-  <p class="name">{"MyPass"}</p>
-  {#if platform.version}<p>{t("Version %@", [platform.version])}</p>{/if}
-  <p>{t("Licensed under Apache-2.0")}</p>
-  <p class="address">{REPOSITORY}</p>
-  <p class="label">{t("Third-party notices")}</p>
-  <p class="address">{NOTICES}</p>
-<Button disabled={status.state === "checking"} onclick={() => void update.check()}>{t("Check for Updates")}</Button>
-  <p role="status">
-    {#if status.state === "failed"}{failures[status.kind]}
-    {:else if status.state === "checking"}{t("Checking…")}
-    {:else if status.state === "upToDate"}{t("Up to date")}{#if status.checkedAt != null} · {t("Checked %@", [relativeTime(status.checkedAt)])}{/if}
-    {:else if status.state === "available"}{t("MyPass %@ available…", [status.version])}{/if}
-  </p>
-  {#if status.state === "available" || update.status.banner}<Button onclick={() => void update.open()}>{t("View release")}</Button>{/if}
+<header>
+  <AppIcon size={64} />
+  <div>
+    <p class="name">{"MyPass"}</p>
+    {#if platform.version}<p>{t("Version %@", [platform.version])}</p>{/if}
+    <p class="muted">{t("Licensed under Apache-2.0")}</p>
+  </div>
+</header>
+
+<Card heading={t("Updates")} level={2} note={t("Only the app version is sent to GitHub.")}>
   {#if settings.value}<Row label={t("Check for updates automatically")}><Toggle checked={settings.value.updateCheckEnabled} label={t("Check for updates automatically")} onchange={updateCheckEnabled => void settings.update({ updateCheckEnabled }).catch(e => toasts.reportError(e))} /></Row>{/if}
-  <p>{t("Only the app version is sent to GitHub.")}</p>
-</section>
+  <div class="check">
+    <p role="status">
+      {#if status.state === "failed"}{failures[status.kind]}
+      {:else if status.state === "checking"}{t("Checking…")}
+      {:else if status.state === "upToDate"}{t("Up to date")}{#if status.checkedAt != null} · {t("Checked %@", [relativeTime(status.checkedAt)])}{/if}
+      {:else if status.state === "available"}{t("MyPass %@ available…", [status.version])}{/if}
+    </p>
+    {#if status.state === "available" || update.status.banner}<Button variant="primary" onclick={() => void update.open()}>{t("View release")}</Button>{/if}
+    <Button disabled={status.state === "checking"} onclick={() => void update.check()}>{t("Check for Updates")}</Button>
+  </div>
+</Card>
+
+<Card label={t("About")}>
+  <FieldRow label={t("Source code")}><span class="address">{REPOSITORY}</span></FieldRow>
+  <FieldRow label={t("Third-party notices")}><span class="address">{NOTICES}</span></FieldRow>
+</Card>
 
 <style>
-  .about p {
-    margin: 4px 0;
+  header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    margin: 0 0 var(--space-7);
+  }
+  header p {
+    margin: 0;
   }
   .name {
-    font-size: 16px;
-    font-weight: 600;
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    letter-spacing: -0.2px;
   }
-  .label {
-    margin-top: 12px;
+  .muted {
     color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    padding: var(--space-4) 14px;
+  }
+  .check p {
+    flex: 1 1 140px;
+    margin: 0;
   }
   .address {
-    color: var(--text-2);
+    font-size: var(--font-size-md);
     word-break: break-all;
-    user-select: text;
   }
 </style>

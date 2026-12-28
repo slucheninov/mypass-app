@@ -14,6 +14,7 @@
   import { createRevealGroup } from "../lib/secret.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import IconButton from "../lib/ui/IconButton.svelte";
   import Modal from "../lib/ui/Modal.svelte";
 
@@ -207,7 +208,7 @@
   }
 </script>
 
-<Modal {open} title={t("History")} {onclose}>
+<Modal {open} title={t("History")} width={460} {onclose}>
   {#if items !== null && items.length === 0}
     <p class="note" role="status">{t("No earlier versions")}</p>
   {:else if items !== null}
@@ -246,7 +247,7 @@
     {#if current}
       {@const values = revealable(current)}
       {#if values.length > 0}
-        <div class="values" role="group" aria-label={when(current)}>
+        <div class="values"><Card label={when(current)}>
           {#each values as value (value.key)}
             {@const id = `${current.revision}:${value.key}`}
             {@const text = shownKey === id ? shown.value : null}
@@ -260,7 +261,7 @@
               />
             </div>
           {/each}
-        </div>
+        </Card></div>
       {/if}
     {/if}
   {/if}
@@ -286,56 +287,63 @@
   .versions {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    min-width: 340px;
-    max-height: 340px;
+    gap: var(--space-1);
+    max-height: 300px;
+    margin: 0 calc(-1 * var(--space-4));
+    padding: var(--space-1);
     overflow-y: auto;
-    border-radius: var(--radius);
+    border-radius: var(--radius-row);
   }
   .version {
     display: flex;
+    flex: none;
     flex-direction: column;
-    gap: 2px;
-    padding: 6px 10px;
-    border-radius: var(--radius);
-    cursor: default;
+    gap: 1px;
+    padding: 7px 10px;
+    border-radius: var(--radius-row);
+    transition: background-color var(--motion-fast);
+  }
+  .version:hover {
+    background: var(--hover);
   }
   .version[aria-selected="true"] {
-    background: var(--accent);
-    color: var(--accent-text);
+    background: var(--selected-tint);
   }
   .when {
     font-weight: 600;
   }
+  .title {
+    overflow-wrap: anywhere;
+  }
   .fields {
-    font-size: 12px;
-    opacity: 0.85;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
   .values {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: var(--sep);
+    margin: var(--space-5) 1px 0;
   }
   .value {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
+    min-height: 38px;
+    padding: var(--space-2) 8px var(--space-2) 14px;
   }
   .value .label {
     flex: 0 0 110px;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
   }
   .value .secret {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
   }
   .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--mono);
   }
   .note {
     margin: 0;

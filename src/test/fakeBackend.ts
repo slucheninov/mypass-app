@@ -48,6 +48,8 @@ import type {
 } from "../lib/bindings";
 import {
   BIN_GROUP_ID,
+  blockOf,
+  cardDto,
   FIXTURE_MASTER_PASSWORD,
   FIXTURE_PASSKEY_CREDENTIAL_ID,
   PERSONAL_GROUP_ID,
@@ -160,8 +162,8 @@ export interface FakeState {
   recycleBinEnabled: boolean;
   /** Refuse a merge when the vault cannot retain the pre-merge snapshot. */
   historyCannotRetain: boolean;
-  /** What `entry_totp` answers (and `entry_reveal`/`entry_copy` resolve a `totp` field to). */
-  totp: TotpDto;
+  /** What `entry_totp` answers, valid for `secondsRemaining` from the call on (and what `entry_reveal`/`entry_copy` resolve a `totp` field to). */
+  totp: { code: string; secondsRemaining: number; period: number };
   /** Makes `attachment_export` answer `false`, like a cancelled save dialog. */
   exportCancelled: boolean;
   /** What the window plugin's `is_minimized` answers (only reachable after `mockWindows`). */
@@ -281,6 +283,10 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
   let csvRemembered: CsvPreview | null = null;
   // The real backend emits its events as a side effect of a command; so does the fake.
   const publish = (event: EventName, payload: unknown) => void emit(kebab(event), payload ?? null);
+  const currentTotp = (): TotpDto => {
+    const { code, secondsRemaining, period } = state.totp;
+    return { code, period, expiresAt: Date.now() + secondsRemaining * 1000 };
+  };
   const requireUnlocked = () => {
     if (state.session.state !== "unlocked") throw apiError("locked");
   };
@@ -376,6 +382,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         return model.notes;
       case "cardNumber":
         return model.card?.number ?? "";
+      case "cardHolder":
+        return model.card?.holder ?? "";
+      case "cardExpiry":
+        return model.card?.expiry ?? "";
+      case "block":
+        return blockOf(model).join("\n");
       case "cardCvv":
         return model.card?.cvv ?? "";
       case "address":
@@ -616,6 +628,24 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       return structuredClone(state.drafts[entryId] ?? []).reverse();
     },
     // The value goes to the (fake) clipboard inside Rust and never reaches the webview.
+    // Like `editing::clone_entry`: a copy without passkey, history and favorite, in the same group.
+    entryClone: ({ id }) => {
+      requireUnlocked();
+      const source = findEntry(id);
+      if (source.summary.inRecycleBin) throw apiError("invalidInput");
+      const copy = structuredClone(source);
+      const copyId = `e-copy-${++groupSeq}`;
+      const taken = new Set(state.entries.map((e) => e.summary.title));
+      let n = 2;
+      while (taken.has(`${source.summary.title} (${n})`)) n += 1;
+      const title = `${source.summary.title} (${n})`;
+      Object.assign(copy.summary, { id: copyId, title, favorite: false, hasPasskey: false });
+      Object.assign(copy.model, { id: copyId, title, favorite: false, passkey: null, passkeyRef: null });
+      Object.assign(copy, { history: [], passkey: null, usageCount: 0 });
+      state.entries.push(copy);
+      changed();
+      return copyId;
+    },
     entryCopy: ({ id, field }) => {
       requireUnlocked();
       secretOf(findEntry(id), field);
@@ -626,6 +656,30 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       deleteLikeBackend(findEntry(id));
       changed();
       return null;
+    },
+    // Like `queries::duplicate_differences`: names, never values, and only for a live pair.
+    entryDuplicateDifferences: ({ request }) => {
+      duplicateGate();
+      const { keeperId: leftId, donorId: rightId } = request;
+      const left = liveDuplicateEntry(leftId);
+      const right = liveDuplicateEntry(rightId);
+      if (!left || !right) throw apiError("notFound");
+      if (leftId === rightId || !state.duplicateGroups.some(({ memberIds }) => memberIds.includes(leftId) && memberIds.includes(rightId))) {
+        throw apiError("invalidInput", "The entries are not duplicates");
+      }
+      if (request.sessionRef !== String(sessionRef) || request.keeperRevision !== duplicateRevision(left)
+        || request.donorRevision !== duplicateRevision(right)) throw staleDuplicate();
+      const [a, b] = [left.model, right.model];
+      const differs = (x: unknown, y: unknown) => JSON.stringify(x) !== JSON.stringify(y);
+      const valueOf = (model: typeof a, key: string) => model.customFields.find((f) => f.key === key)?.value ?? "";
+      return {
+        password: a.password !== b.password,
+        totp: a.totp !== b.totp,
+        passkey: differs(left.passkey ?? null, right.passkey ?? null),
+        notes: a.notes !== b.notes,
+        attachments: differs(a.attachments, b.attachments),
+        customFields: [...new Set([...a.customFields, ...b.customFields].map((f) => f.key))].filter((key) => valueOf(a, key) !== valueOf(b, key)),
+      };
     },
     entryDuplicates: () => {
       duplicateGate();
@@ -657,9 +711,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       if (count > 0) changed();
       return count;
     },
-    entryGet: ({ id }) => {
+    entryGet: ({ id, expected }) => {
       requireUnlocked();
-      return detailOf(findEntry(id), state.entries);
+      const entry = findEntry(id);
+      if (expected && (expected.sessionRef !== String(sessionRef)
+        || entry.summary.inRecycleBin || expected.revision !== duplicateRevision(entry))) throw staleDuplicate();
+      return detailOf(entry, state.entries);
     },
     // Newest first; `changedFields` names what the next newer version (or the entry) changed.
     entryHistory: ({ id }) => {
@@ -828,9 +885,12 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
       if (field.kind === "totp") throw apiError("invalidInput");
       return secretOf({ ...found, model: version.model }, field);
     },
-    entryReveal: ({ id, field }) => {
+    entryReveal: ({ id, field, expected }) => {
       requireUnlocked();
-      return secretOf(findEntry(id), field);
+      const entry = findEntry(id);
+      if (expected && (expected.sessionRef !== String(sessionRef)
+        || entry.summary.inRecycleBin || expected.revision !== duplicateRevision(entry))) throw staleDuplicate();
+      return secretOf(entry, field);
     },
     // Creates (no id) or replaces the entry like `Database::save_entry`: the title is trimmed (an
     // address with none takes its label), attachment ops are applied in order with the real limits
@@ -925,6 +985,8 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
         found.summary.inRecycleBin = locate(model.groupId)?.node.isRecycleBin ?? false;
         found.summary.attachmentCount = attachments.length;
         found.summary.hasTotp = model.totp !== "";
+        if (model.card) found.summary.card = cardDto(model.card);
+        else delete found.summary.card;
         // Like `set_sign_in_provider`: another provider drops the recorded last use.
         if ((signInProvider ?? null) !== (storedSignIn ?? null)) found.signInLastUsed = null;
         if (signInProvider) found.summary.signInProvider = signInProvider;
@@ -964,7 +1026,14 @@ export function createFakeBackend(opts: FakeBackendOptions = {}): FakeBackend {
     entryTotp: ({ id }) => {
       requireUnlocked();
       if (!findEntry(id).summary.hasTotp) throw apiError("invalidInput");
-      return { ...state.totp };
+      return currentTotp();
+    },
+    entryTotps: ({ ids }) => {
+      requireUnlocked();
+      return ids.map((id: string) => {
+        const summary = state.entries.find((e) => e.summary.id === id)?.summary;
+        return summary?.hasTotp && !summary.inRecycleBin ? currentTotp() : null;
+      });
     },
     // The value goes to the (fake) clipboard inside Rust; with a record URL the history is written first.
     generatorCopy: ({ value, recordUrl }) => {

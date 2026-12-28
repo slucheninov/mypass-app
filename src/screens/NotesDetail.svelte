@@ -9,11 +9,11 @@
   import type { RevealGroup } from "../lib/secret.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   let { entryId, group }: { entryId: string; group: RevealGroup } = $props();
 
-  const uid = $props.id();
   const BLUR_HIDE_MS = 60_000;
   const secret = untrack(() => group.create());
   onDestroy(() => secret.hide());
@@ -44,36 +44,27 @@
 
 <svelte:window {onblur} onfocus={clearBlurTimer} />
 
-<section class="notes" aria-labelledby="notes-heading-{uid}">
-  <div class="head">
-    <h3 id="notes-heading-{uid}">{t("Protected notes")}</h3>
-    <Button onclick={toggle}>{secret.value === null ? t("Reveal notes") : t("Hide notes")}</Button>
+<Card heading={t("Protected notes")}>
+  {#snippet actions()}
+    <Button variant="plain" size="small" onclick={toggle}>{secret.value === null ? t("Reveal notes") : t("Hide notes")}</Button>
+  {/snippet}
+  <div class="body">
+    {#if secret.value !== null}
+      <MarkdownView source={secret.value} />
+    {:else}
+      <span class="mask" aria-hidden="true">••••••••••••</span>
+    {/if}
   </div>
-  {#if secret.value !== null}
-    <MarkdownView source={secret.value} />
-  {/if}
-</section>
+</Card>
 
 <style>
-  .notes {
-    margin-top: 16px;
-    padding: 12px;
-    border: var(--sep);
-    border-radius: var(--radius);
+  .body {
+    padding: 11px 14px;
+    font-size: var(--font-size-value);
   }
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  h3 {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 600;
+  .mask {
     color: var(--text-2);
-  }
-  .notes :global(.markdown) {
-    margin-top: 12px;
+    font-family: var(--mono);
+    letter-spacing: 0.3px;
   }
 </style>

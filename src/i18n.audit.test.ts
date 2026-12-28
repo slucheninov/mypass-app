@@ -61,7 +61,7 @@ const SAME_IN_EVERY_LANGUAGE = new Set(["MyPass", "URL", "English", "Bitwarden",
 
 // German shares these loanwords and proper names with English, so identical text is correct there.
 const SAME_IN_GERMAN = new Set([
-  "%lld s", "Browser", "Code", "Codes", "Details", "Emoji", "Link", "OK", "Optional: macOS AutoFill", "Passkey", "Passkeys",
+  "%lld s", "Browser", "Code", "Codes", "Details", "Emoji", "Link", "OK", "Optional: macOS AutoFill", "Passkey", "Passkeys", "Person",
   "Region", "System", "Version %@", "Website", "Websites",
 ]);
 

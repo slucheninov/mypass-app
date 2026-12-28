@@ -1,4 +1,4 @@
-//! `fillCredential`, `fillAddress`, `fillPerson`, `getTotp`.
+//! `fillCredential`, `fillAddress`, `fillPerson`, `getTotp`, `getAutomaticTotp`.
 //!
 //! The TOTP code is computed from the entry's own `otp` parameters (digits, period, algorithm), so
 //! an `otpauth://` entry with 8 digits or SHA-256 fills the right code. The earlier app hard-coded
@@ -25,7 +25,14 @@ use crate::protocol::Response;
 use crate::service::Ctx;
 use crate::views::{address, error, parse_wire_id, person, session_error_response};
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
 use super::browse::{https_page, OFFER_ID_PREFIX};
+
+/// Prefix of the reference a login fill hands out for the code of the next step.
+const TOTP_HANDLE_PREFIX: &str = "totp-v1:";
 
 const NOT_FOUND: &str = "entry not found or domain mismatch";
 
@@ -61,6 +68,7 @@ fn touch(ctx: &Ctx<'_>, id: Uuid) -> Result<(), Response> {
 
 struct Filled {
     id: Uuid,
+    login: bool,
     username: Zeroizing<String>,
     password: Zeroizing<String>,
     totp: Option<Zeroizing<String>>,
@@ -73,7 +81,56 @@ fn parse_offer_reference(ctx: &Ctx<'_>, reference: &str) -> Option<(u64, Uuid)> 
     Some((ctx.bound_incarnation(binding)?, Uuid::parse_str(id).ok()?))
 }
 
-pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
+const AUTOMATIC_TOTP_TTL: Duration = Duration::from_secs(120);
+const MAX_AUTOMATIC_TOTP: usize = 128;
+
+#[derive(Default)]
+pub(crate) struct AutomaticTotpGrants(Mutex<VecDeque<AutomaticTotpGrant>>);
+
+struct AutomaticTotpGrant {
+    id: Uuid,
+    entry: Uuid,
+    browser: Uuid,
+    incarnation: u64,
+    site: String,
+    expires_at: Duration,
+    wall_expires_at: std::time::SystemTime,
+}
+
+impl AutomaticTotpGrants {
+    fn issue(&self, mut grant: AutomaticTotpGrant) -> String {
+        grant.id = Uuid::new_v4();
+        let handle = format!("{TOTP_HANDLE_PREFIX}{}", grant.id);
+        let mut grants = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if grants.len() >= MAX_AUTOMATIC_TOTP {
+            grants.pop_front();
+        }
+        grants.push_back(grant);
+        handle
+    }
+
+    fn claim(&self, handle: &str, browser: Uuid) -> Option<AutomaticTotpGrant> {
+        let wire_id = handle.strip_prefix(TOTP_HANDLE_PREFIX)?;
+        let id = Uuid::parse_str(wire_id).ok()?;
+        let mut grants = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = grants
+            .iter()
+            .position(|grant| grant.id == id && grant.browser == browser)?;
+        grants.remove(index)
+    }
+}
+
+fn automatic_totp_site(page: &url::Url) -> Option<String> {
+    let host = page.host_str()?;
+    Some(mypass_core::psl::registrable_domain(host).unwrap_or_else(|| host.to_owned()))
+}
+
+pub(crate) fn fill_credential(
+    ctx: &Ctx<'_>,
+    id: &str,
+    url: &str,
+    pairing: Option<&str>,
+) -> Response {
     let now = unix_secs(ctx);
     let url = url.trim();
     let page = https_page(url);
@@ -110,6 +167,7 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
         Ok(CredentialUse {
             result: Filled {
                 id: entry.uuid,
+                login: entry.entry_type() == EntryType::Login,
                 username: Zeroizing::new(entry.field("UserName").unwrap_or("").to_owned()),
                 password: Zeroizing::new(password.to_owned()),
                 totp: live_totp(entry, now),
@@ -120,6 +178,10 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
         })
     };
     let session = &ctx.deps.session;
+    // The handle is issued only when the vault the login came from is still the unlocked one: the
+    // incarnation only grows, so the same number before and after the fill means one vault.
+    let current = || session.with_db_and_incarnation(|_, number| number).ok();
+    let before = current();
     let found = match incarnation {
         Some(incarnation) => session.use_credential_if_incarnation(incarnation, settings, resolve),
         None => session.use_credential(settings, resolve),
@@ -130,11 +192,29 @@ pub(crate) fn fill_credential(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
         Err(e) => return session_error_response(&e),
     };
     ctx.deps.ui.credential_filled(filled.id);
+    let totp_handle = (|| {
+        let incarnation = before.filter(|number| current() == Some(*number))?;
+        let site = automatic_totp_site(page.as_ref()?)?;
+        let browser = ctx.deps.pairing.authorized_browser(pairing)?.id;
+        if !filled.login || filled.password.is_empty() || filled.totp.is_none() {
+            return None;
+        }
+        Some(ctx.automatic_totp.issue(AutomaticTotpGrant {
+            id: Uuid::nil(),
+            entry: filled.id,
+            browser,
+            incarnation,
+            site,
+            expires_at: ctx.deps.scheduler.monotonic_now() + AUTOMATIC_TOTP_TTL,
+            wall_expires_at: ctx.now + AUTOMATIC_TOTP_TTL,
+        }))
+    })();
     Response::Credential {
         username: take(filled.username),
         password: take(filled.password),
         totp: filled.totp.map(take),
         urls: filled.urls,
+        totp_handle,
     }
 }
 
@@ -250,6 +330,46 @@ pub(crate) fn get_totp(ctx: &Ctx<'_>, id: &str, url: &str) -> Response {
     }
 }
 
+/// The code of the step after a login fill. No click stands behind this request, so it takes only a
+/// handle that fill issued, for a Login of the same unlocked vault that matches the https page
+/// `url`. It records no use: the fill already did.
+pub(crate) fn get_automatic_totp(
+    ctx: &Ctx<'_>,
+    handle: &str,
+    url: &str,
+    pairing: Option<&str>,
+) -> Response {
+    let Some(browser) = ctx.deps.pairing.authorized_browser(pairing) else {
+        return Response::PairingRequired;
+    };
+    let Some(grant) = ctx.automatic_totp.claim(handle, browser.id) else {
+        return error(NOT_FOUND);
+    };
+    let url = url.trim();
+    let site = https_page(url).as_ref().and_then(automatic_totp_site);
+    if site.as_deref() != Some(grant.site.as_str())
+        || ctx.deps.scheduler.monotonic_now() >= grant.expires_at
+        || ctx.now >= grant.wall_expires_at
+    {
+        return error(NOT_FOUND);
+    }
+    let now = unix_secs(ctx);
+    let found = ctx.deps.session.with_db_and_incarnation(|db, current| {
+        if current != grant.incarnation {
+            return None;
+        }
+        credential_candidates(db, url)
+            .into_iter()
+            .find(|e| e.uuid == grant.entry && e.entry_type() == EntryType::Login)
+            .and_then(|e| live_totp(e, now))
+    });
+    match found {
+        Ok(Some(code)) => Response::Totp { code: take(code) },
+        Ok(None) => error(NOT_FOUND),
+        Err(_) => Response::Locked,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -340,6 +460,7 @@ mod tests {
             password,
             totp,
             urls,
+            ..
         } = r
         else {
             panic!("expected Credential, got {r:?}");
@@ -545,10 +666,128 @@ mod tests {
             password: "p".into(),
             totp: None,
             urls: vec![],
+            totp_handle: None,
         })
         .unwrap();
         assert!(json.get("urls").is_none());
         assert!(json.get("totp").is_none());
+        assert!(json.get("totpHandle").is_none());
+    }
+
+    fn handle(r: &Response) -> Option<String> {
+        let Response::Credential { totp_handle, .. } = r else {
+            panic!("expected Credential, got {r:?}");
+        };
+        totp_handle.clone()
+    }
+
+    fn automatic<'a>(
+        id: &'a str,
+        url: &'static str,
+    ) -> impl FnOnce(String, Option<String>) -> Request + 'a {
+        move |token, pairing| Request::GetAutomaticTotp {
+            token,
+            id: id.into(),
+            url: url.into(),
+            pairing,
+        }
+    }
+
+    #[test]
+    fn a_login_fill_hands_out_a_handle_for_the_next_code() {
+        let (f, ids) = fx_otp(OTPAUTH, 59);
+        let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+        let count = || {
+            f.session
+                .with_db(|db| db.find_entry(ids.a).unwrap().usage_count)
+                .unwrap()
+        };
+        let before = count();
+        // Another host of the entry's site, through the Public Suffix List.
+        let next = "https://two-factor.github.com/code";
+        let code = expected(OTPAUTH, 109);
+        assert!(!resets_timer(&f, || {
+            let reply = send(&f, automatic(&id, next));
+            assert_eq!(reply, Response::Totp { code });
+            assert_eq!(msg(&send(&f, automatic(&id, next))), NOT_FOUND);
+        }));
+        f.session.unlock(secrecy::SecretString::from("pw")).unwrap();
+        assert_eq!(count(), before);
+        assert_eq!(f.ui.calls(), ["credential_filled"]);
+    }
+
+    #[test]
+    fn an_unclaimed_grant_expires_even_if_the_vault_stays_unlocked() {
+        let (f, ids) = fx_otp(PLAIN, 59);
+        let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+        f.sched.jump_wall_clock(Duration::from_secs(120));
+        assert_eq!(msg(&send(&f, automatic(&id, GITHUB))), NOT_FOUND);
+    }
+
+    #[test]
+    fn a_handle_needs_an_https_fill_and_a_one_time_code() {
+        let (f, ids) = fx_otp(PLAIN, 59);
+        assert!(handle(&send(&f, fill(ids.a, GITHUB))).is_some());
+        assert_eq!(
+            handle(&send(&f, fill(ids.a, "github.com/login"))),
+            None,
+            "a target without a scheme is no https page"
+        );
+        let (f, ids) = fx_otp("", 59);
+        assert_eq!(handle(&send(&f, fill(ids.a, GITHUB))), None);
+    }
+
+    #[test]
+    fn the_automatic_code_is_refused_off_site_without_https_and_for_other_ids() {
+        let (f, ids) = fx_otp(PLAIN, 59);
+        for url in [
+            "https://evil.example/code",
+            "https://github.com.evil.example/code",
+            "http://github.com/code",
+            "github.com/code",
+            "",
+        ] {
+            let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+            assert_eq!(msg(&send(&f, automatic(&id, url))), NOT_FOUND, "{url}");
+        }
+        let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+        let offer = autofill_offer_id(&f, GITHUB);
+        let foreign = format!(
+            "{TOTP_HANDLE_PREFIX}{}:1:{}",
+            Uuid::new_v4(),
+            wire_id(ids.a)
+        );
+        for id in [
+            wire_id(ids.a),
+            offer,
+            foreign,
+            format!("{id}:x"),
+            String::new(),
+        ] {
+            assert_eq!(msg(&send(&f, automatic(&id, GITHUB))), NOT_FOUND);
+        }
+    }
+
+    #[test]
+    fn the_automatic_code_ends_with_the_unlocked_vault_and_the_entry() {
+        use mypass_session::session::LockReason;
+        use secrecy::SecretString;
+
+        let (f, ids) = fx_otp(PLAIN, 59);
+        let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+        f.session.lock(LockReason::Manual);
+        assert_eq!(send(&f, automatic(&id, GITHUB)), Response::Locked);
+        f.session.unlock(SecretString::from("pw")).unwrap();
+        assert_eq!(msg(&send(&f, automatic(&id, GITHUB))), NOT_FOUND);
+
+        let id = handle(&send(&f, fill(ids.a, GITHUB))).unwrap();
+        f.session
+            .mutate(|db, now| {
+                db.delete_entry(ids.a, now)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(msg(&send(&f, automatic(&id, GITHUB))), NOT_FOUND);
     }
 
     #[test]

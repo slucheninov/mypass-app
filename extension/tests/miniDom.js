@@ -247,6 +247,7 @@ class Document extends Node {
   get body() { return this.documentElement ? this.documentElement.querySelector('body') : null; }
   get head() { return this.documentElement ? this.documentElement.querySelector('head') : null; }
   createElement(tag) { return new Element(this, tag); }
+  createElementNS(namespace, tag) { return this.createElement(tag); }
   createTextNode(text) { return new Text(this, text); }
   // Not through this.querySelectorAll, which a suite may wrap to record the page's own queries.
   getElementById(id) { return Document.prototype.querySelectorAll.call(this, '[id]').find((node) => node.id === id) || null; }

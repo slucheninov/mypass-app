@@ -44,6 +44,7 @@ var mypassTheme = (function () {
 })();
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined') {
+  if (typeof mypassDesign !== 'undefined') mypassDesign.applyToDocument(document);
   mypassTheme.readAndApplyAppearanceTheme();
 }
 

@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The password generator, in two shapes of one component: a popover under the editor's password
-  // field (`onuse` present: the Use button hands the value to the form) and the toolbar's dialog
-  // (`onuse` absent). The generated value is a display value by contract: it lives in this
+  // The password generator, in two shapes of one component: a panel under the editor's password
+  // field (`onuse` present: the Use button hands the value to the form) and the menu's dialog
+  // (`onuse` absent). The result stays on top; it is made at once and again after every committed
+  // choice, so nobody sees a value that does not match the switches. The generated value is a display value by contract: it lives in this
   // component's state only, is dropped on lock, when the window hides and when the component is
   // destroyed, and reaches the clipboard only through the backend. Generating never records
   // anything; copying with a website does (the backend writes the history first). The history
@@ -18,8 +19,14 @@
   import { settings } from "../lib/stores/settings.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
+  import FieldPair from "../lib/ui/FieldPair.svelte";
+  import FieldRow from "../lib/ui/FieldRow.svelte";
+  import IconButton from "../lib/ui/IconButton.svelte";
+  import StrengthMeter from "../lib/ui/StrengthMeter.svelte";
   import TextField from "../lib/ui/TextField.svelte";
   import Toggle from "../lib/ui/Toggle.svelte";
+  import { passwordStrength } from "../lib/strength";
   import { announceCopied } from "./detail-actions";
 
   let {
@@ -38,6 +45,7 @@
   const MAX = 64;
   type ClassName = "lowercase" | "uppercase" | "digits" | "symbols";
   const CLASSES: ClassName[] = ["lowercase", "uppercase", "digits", "symbols"];
+  const PAIRS: [ClassName, ClassName][] = [["lowercase", "uppercase"], ["digits", "symbols"]];
   const MASK = "•".repeat(12);
 
   const remembered = settings.value?.generator;
@@ -60,6 +68,8 @@
   let busy = $state(false);
   /** A Use request is in flight. */
   let using = $state(false);
+  /** The website the last request was made for. */
+  let madeFor = "";
   /** The number field's text while it is being typed; null shows the clamped length. */
   let draft = $state<string | null>(null);
   let tab = $state<"generate" | "history">("generate");
@@ -69,6 +79,7 @@
   /** Our own settings writes still in flight. */
   let writes = 0;
   let genSeq = 0;
+  let clearSeq = 0;
   let useSeq = 0;
   let historySeq = 0;
   const group = createRevealGroup();
@@ -117,19 +128,28 @@
   $effect(() => {
     const text = site;
     const mine = ++ruleSeq;
+    const secrets = clearSeq;
     if (text === "") {
-      rules = null;
+      untrack(() => applyRules(null, text, secrets));
       return;
     }
     api
       .generatorRulesSummary(text)
       .then((found) => {
-        if (mine === ruleSeq) rules = found;
+        if (mine !== ruleSeq) return;
+        applyRules(found, text, secrets);
       })
       .catch(() => {
-        if (mine === ruleSeq) rules = null;
+        if (mine === ruleSeq) applyRules(null, text, secrets);
       });
   });
+
+  function applyRules(next: RulesSummary_Serialize | null, text: string, secrets: number) {
+    const constrained = rules !== null || next !== null;
+    rules = next;
+    // Both adding and removing site rules changes which passwords the controls describe.
+    if (secrets === clearSeq && constrained && madeFor !== text) refresh();
+  }
 
   // The remembered defaults may load or change (another window) after mount.
   // Only the settings value is tracked. Nothing is adopted while the user is mid-edit (a half-typed
@@ -149,10 +169,12 @@
       if (same) return;
       length = g.length;
       chosen = { lowercase: g.lowercase, uppercase: g.uppercase, digits: g.digits, symbols: g.symbols };
+      if (value !== null || busy) refresh();
     });
   });
 
   function clearSecrets() {
+    clearSeq++;
     genSeq++;
     busy = false;
     useSeq++;
@@ -163,6 +185,7 @@
   }
 
   onMount(() => {
+    refresh();
     const offLock = session.onLocked(() => {
       clearSecrets();
       history = null;
@@ -206,6 +229,7 @@
       draft = null;
     }
     persist();
+    refresh();
   }
 
   function typeDraft(text: string) {
@@ -217,15 +241,30 @@
   function toggle(name: ClassName, on: boolean) {
     chosen[name] = on;
     persist();
+    refresh();
+  }
+
+  /** The choices changed: a value made for the old ones is replaced, or dropped when no character
+   *  type is left. An answer still under way is superseded. */
+  function refresh() {
+    if (anyOn) {
+      void generate();
+      return;
+    }
+    genSeq++;
+    busy = false;
+    value = null;
+    error = null;
   }
 
   async function generate() {
-    if (busy) return;
+    if (session.status.state !== "unlocked" || document.visibilityState === "hidden") return;
     const mine = ++genSeq;
     const unchanged = lockGuard();
     error = null;
     busy = true;
     const asked = length;
+    madeFor = site;
     try {
       const made = await api.generatorGenerate({
         options: { length: asked, lowercase: chosen.lowercase, uppercase: chosen.uppercase, digits: chosen.digits, symbols: chosen.symbols },
@@ -249,7 +288,7 @@
   const recordTarget = $derived(site === "" ? null : site === host && recordUrl !== null ? recordUrl : site);
 
   async function copy() {
-    if (value === null) return;
+    if (value === null || busy) return;
     const current = value;
     await toasts.guard(async () => {
       await api.generatorCopy(current, recordTarget);
@@ -343,8 +382,8 @@
   const when = (item: GeneratorHistoryItem) => (item.created === null ? t("Unknown date") : formatDate(item.created, "datetime"));
 </script>
 
-<div class="generator">
-  <div class="tabs" role="tablist" aria-label={t("Password Generator…")}>
+<div class="generator" class:dialog={!onuse}>
+  <div class="tabs" role="tablist" aria-label={t("Password Generator")}>
     {#each TABS as name, i (name)}
       <button
         type="button"
@@ -362,103 +401,125 @@
   </div>
 
   {#if tab === "generate"}
-    <div class="panel" role="tabpanel" id={`${tabId("generate")}-panel`} aria-labelledby={tabId("generate")}>
-      <div class="row">
-        <span class="caption">{t("Length")}</span>
-        <input
-          type="range"
-          aria-label={t("Length")}
-          min={lowest}
-          max={highest}
-          value={shownLength}
-          oninput={(e) => {
-            draft = null;
-            setLength(e.currentTarget.valueAsNumber);
-          }}
-          onchange={(e) => {
-            setLength(e.currentTarget.valueAsNumber);
-            persist();
-          }}
-        />
-        <input
-          type="number"
-          class="number"
-          aria-label={t("Length")}
-          min={lowest}
-          max={highest}
-          value={draft ?? shownLength}
-          oninput={(e) => typeDraft(e.currentTarget.value)}
-          onchange={commitDraft}
-          onblur={() => draft !== null && commitDraft()}
-          onkeydown={(e) => e.key === "Enter" && commitDraft()}
-        />
-      </div>
-
-      <div class="toggles">
-        {#each CLASSES as name (name)}
-          <div class="row toggle-row">
-            <span class="caption">{classLabel(name)}</span>
-            <Toggle checked={isOn(name)} label={classLabel(name)} disabled={locked(name)} onchange={(on) => toggle(name, on)} />
+    <div role="tabpanel" id={`${tabId("generate")}-panel`} aria-labelledby={tabId("generate")}>
+      <Card label={t("Password")}>
+        <div class="result">
+          <div class="output">
+            {#if error !== null}
+              <p class="error" role="alert">{error}</p>
+            {:else if value !== null}
+              <code class="value" data-testid="generated-value" translate="no">{#each segments as seg, i (i)}<span data-class={seg.cls} class={seg.cls}>{seg.text}</span>{/each}</code>
+              <div class="under">
+                <StrengthMeter strength={passwordStrength(value)} />
+                {#if effectiveLength < sentLength}
+                  <span class="hint" role="status">{t("Limited to %lld characters by this website", effectiveLength)}</span>
+                {/if}
+              </div>
+            {:else}
+              <span class="mask" aria-hidden="true">{MASK}</span>
+            {/if}
           </div>
-        {/each}
-      </div>
+          <!-- Not disabled while a request runs: a disabled button would drop the keyboard focus. -->
+          <IconButton icon="refresh" label={t("Generate")} disabled={!anyOn} onclick={() => busy || void generate()} />
+        </div>
+      </Card>
 
-      <TextField label={t("For website")} bind:value={website} autocomplete="off" />
-
-      {#if requirements !== ""}
-        <p class="rules">{t("This website requires: %@", [requirements])}</p>
-      {/if}
-
-      <div class="actions">
-        <Button variant="primary" disabled={!anyOn || busy} onclick={() => void generate()}>{t("Generate")}</Button>
-      </div>
-
-      {#if error !== null}<p class="error" role="alert">{error}</p>{/if}
-
-      {#if value !== null}
-        <code class="value" data-testid="generated-value" translate="no">{#each segments as seg, i (i)}<span data-class={seg.cls} class={seg.cls}>{seg.text}</span>{/each}</code>
-        {#if effectiveLength < sentLength}
-          <p class="hint" role="status">{t("Limited to %lld characters by this website", effectiveLength)}</p>
-        {/if}
-      {/if}
-
-      <div class="actions">
-        <Button disabled={value === null} onclick={() => void copy()}>{t("Copy")}</Button>
+      <div class="buttons">
         {#if onuse}
+          <Button disabled={value === null || busy} onclick={() => void copy()}>{t("Copy")}</Button>
           <Button variant="primary" disabled={value === null || using || busy} onclick={() => void use()}>{t("Use password")}</Button>
+        {:else}
+          <Button variant="primary" disabled={value === null || busy} onclick={() => void copy()}>{t("Copy")}</Button>
         {/if}
       </div>
+
+      <Card label={t("Options")}>
+        <FieldRow label={t("Length")} layout="inline">
+          <span class="length">
+            <input
+              type="range"
+              aria-label={t("Length")}
+              min={lowest}
+              max={highest}
+              value={shownLength}
+              oninput={(e) => {
+                draft = null;
+                setLength(e.currentTarget.valueAsNumber);
+              }}
+              onchange={(e) => {
+                setLength(e.currentTarget.valueAsNumber);
+                persist();
+                refresh();
+              }}
+            />
+            <input
+              type="number"
+              class="number"
+              aria-label={t("Length")}
+              min={lowest}
+              max={highest}
+              value={draft ?? shownLength}
+              oninput={(e) => typeDraft(e.currentTarget.value)}
+              onchange={commitDraft}
+              onblur={() => draft !== null && commitDraft()}
+              onkeydown={(e) => e.key === "Enter" && commitDraft()}
+            />
+          </span>
+        </FieldRow>
+        {#each PAIRS as pair (pair[0])}
+          <FieldPair>
+            {#each pair as name (name)}
+              <FieldRow label={classLabel(name)} layout="inline">
+                <Toggle checked={isOn(name)} label={classLabel(name)} disabled={locked(name)} onchange={(on) => toggle(name, on)} />
+              </FieldRow>
+            {/each}
+          </FieldPair>
+        {/each}
+        <TextField bare label={t("For website")} bind:value={website} placeholder={"example.com"} autocomplete="off">
+          {#snippet below()}
+            {#if requirements !== ""}<p class="hint">{t("This website requires: %@", [requirements])}</p>{/if}
+          {/snippet}
+        </TextField>
+      </Card>
     </div>
   {:else}
-    <div class="panel" role="tabpanel" id={`${tabId("history")}-panel`} aria-labelledby={tabId("history")}>
+    <div role="tabpanel" id={`${tabId("history")}-panel`} aria-labelledby={tabId("history")}>
       {#if history !== null && history.length === 0}
         <p class="empty">{t("No generated passwords yet")}</p>
       {:else if history !== null}
-        <ul class="history" aria-label={t("Generated passwords")}>
-          {#each history as item (item.id)}
-            {@const r = revealers.get(item.id)}
-            <li>
-              <div class="info">
-                {#if item.title !== "" || item.url !== ""}
-                  <span class="title">{item.title === "" ? item.url : item.title}</span>
-                {:else}
-                  <span class="title muted">{t("No website")}</span>
-                {/if}
-                <span class="date">{when(item)}</span>
-                {#if r && r.value !== null}
-                  <code class="secret" translate="no">{r.value}</code>
-                {:else}
-                  <span class="mask" aria-hidden="true">{MASK}</span>
-                {/if}
-              </div>
-              <div class="row-actions">
-                <Button onclick={() => void toggleReveal(item.id)}>{r && r.value !== null ? t("Hide") : t("Reveal")}</Button>
-                <Button onclick={() => void copyHistory(item.id)}>{t("Copy")}</Button>
-                <Button variant="danger" onclick={() => void removeHistory(item.id)}>{t("Delete")}</Button>
-              </div>
-            </li>
-          {/each}
-        </ul>
+        <Card label={t("Recently generated")}>
+          <ul aria-label={t("Generated passwords")}>
+            {#each history as item (item.id)}
+              {@const r = revealers.get(item.id)}
+              <li>
+                <div class="info">
+                  <span class="line">
+                    {#if item.title !== "" || item.url !== ""}
+                      <span class="title">{item.title === "" ? item.url : item.title}</span>
+                    {:else}
+                      <span class="title muted">{t("No website")}</span>
+                    {/if}
+                    <span class="date">{when(item)}</span>
+                  </span>
+                  {#if r && r.value !== null}
+                    <code class="secret" translate="no">{r.value}</code>
+                  {:else}
+                    <span class="mask" aria-hidden="true">{MASK}</span>
+                  {/if}
+                </div>
+                <div class="row-actions">
+                  <IconButton
+                    icon={r && r.value !== null ? "eye-off" : "eye"}
+                    label={r && r.value !== null ? t("Hide") : t("Reveal")}
+                    onclick={() => void toggleReveal(item.id)}
+                  />
+                  <IconButton icon="copy" label={t("Copy")} onclick={() => void copyHistory(item.id)} />
+                  <IconButton icon="trash" label={t("Delete")} onclick={() => void removeHistory(item.id)} />
+                </div>
+              </li>
+            {/each}
+          </ul>
+        </Card>
       {/if}
     </div>
   {/if}
@@ -468,131 +529,170 @@
   .generator {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    min-width: 320px;
+    gap: var(--space-5);
+  }
+  .dialog {
+    width: min(400px, calc(100vw - 72px));
+  }
+  .generator :global(.group:last-child) {
+    margin-bottom: 0;
   }
   .tabs {
     display: flex;
     gap: 2px;
     padding: 2px;
-    border-radius: var(--radius);
-    background: var(--control-border);
+    border-radius: 8px;
+    background: var(--selected);
   }
   .tabs button {
     flex: 1;
-    padding: 3px 10px;
+    min-height: 24px;
+    padding: 1px 10px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 6px;
     background: transparent;
     color: var(--text);
+    transition: background-color var(--motion-fast);
+  }
+  .tabs button:hover:not([aria-selected="true"]) {
+    background: var(--hover);
   }
   .tabs button[aria-selected="true"] {
-    background: var(--bg);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    background: var(--segment);
+    box-shadow: 0 0 0 1px var(--separator), 0 1px 2px rgba(0, 0, 0, 0.14);
+    font-weight: 500;
   }
-  .panel {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .row {
+  .result {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-4);
+    padding: 12px 8px 12px 14px;
   }
-  .caption {
-    min-width: 76px;
-    color: var(--text-2);
-  }
-  .row input[type="range"] {
-    flex: 1;
-  }
-  .number {
-    width: 64px;
-    padding: 3px 6px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius);
-    background: var(--control-bg);
-    color: var(--text);
-  }
-  .toggle-row {
-    justify-content: space-between;
-  }
-  .rules,
-  .hint {
-    margin: 0;
-    color: var(--text-2);
-    font-size: 12px;
-  }
-  .error {
-    margin: 0;
-    color: var(--danger, #c4342d);
-  }
-  .actions {
+  /* Room for two lines, so a longer password does not move the controls under it. */
+  .output {
     display: flex;
-    gap: 8px;
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--space-3);
+    min-width: 0;
+    min-height: 66px;
+  }
+  .under {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-5);
   }
   .value,
   .secret {
     display: block;
-    padding: 8px 10px;
     overflow-wrap: anywhere;
-    border: var(--sep);
-    border-radius: var(--radius);
-    background: var(--list-bg);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 15px;
+    font-family: var(--mono);
+    font-size: var(--font-size-lg);
+    line-height: 22px;
     user-select: all;
+    -webkit-user-select: all;
+  }
+  .secret {
+    font-size: var(--font-size-md);
+    line-height: 20px;
   }
   .digit {
-    color: var(--accent);
+    color: var(--digit);
   }
   .symbol {
-    color: var(--danger, #c4342d);
+    color: var(--symbol);
+  }
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    margin: 0 0 14px;
+  }
+  .length {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+    min-width: 0;
+  }
+  .length input[type="range"] {
+    flex: 1;
+    width: min(200px, 28vw);
+    min-width: 0;
+    accent-color: var(--accent);
+  }
+  .number {
+    flex: none;
+    width: 52px;
+    min-height: 26px;
+    padding: 2px 6px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius);
+    background: var(--control-bg);
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+  .number::-webkit-inner-spin-button {
+    display: none;
+  }
+  .hint {
+    margin: 2px 0 0;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .error {
+    margin: 0;
+    color: var(--danger);
   }
   .empty {
     margin: 0;
+    padding: var(--space-8) 0;
     color: var(--text-2);
+    text-align: center;
   }
-  .history {
+  li {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: 320px;
-    overflow: auto;
-  }
-  .history li {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-bottom: 8px;
-    border-bottom: var(--sep);
+    align-items: center;
+    gap: var(--space-4);
+    min-height: 52px;
+    padding: 6px 8px 6px 14px;
   }
   .info {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 10px;
+    flex: 1;
+    min-width: 0;
   }
-  .muted {
-    color: var(--text-2);
+  .line {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-4);
   }
   .title {
-    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .date {
-    color: var(--text-2);
-    font-size: 12px;
-  }
+  .muted,
+  .date,
   .mask {
     color: var(--text-2);
+  }
+  .date {
+    flex: none;
+    font-size: var(--font-size-sm);
+  }
+  .mask {
     letter-spacing: 1px;
+    line-height: 20px;
   }
   .row-actions {
     display: flex;
-    gap: 6px;
+    flex: none;
   }
 </style>

@@ -1,5 +1,7 @@
 // Closed-shadow chrome and the shared trusted-click and visibility guard.
 var mypassPageSheet = (function () {
+  const design = typeof require === 'function' ? require('./design.js') : mypassDesign;
+  const i18n = typeof require === 'function' ? require('./i18n.js') : mypassI18n;
   const APPROVAL_VISIBLE_MS = 500;
   const MAX_FRAME_GAP_MS = 100;
   const RECT_EPSILON_PX = 1;
@@ -7,18 +9,9 @@ var mypassPageSheet = (function () {
 
   const SHEET_CSS = `
     section {
-      --surface: #fff;
-      --text: #182420;
-      --muted: #485a52;
-      --border: #d5dfd9;
-      --button: #f4f7f5;
-      --primary: #176247;
-      --danger: #a32e3c;
-      --focus: #127554;
-      color-scheme: light dark;
       color: var(--text);
-      background: var(--surface);
-      font: 14px/1.5 system-ui, sans-serif;
+      background: var(--popover);
+      font: var(--font-size-md)/var(--line-height) var(--font);
       direction: ltr;
       box-sizing: border-box;
       position: absolute;
@@ -30,12 +23,12 @@ var mypassPageSheet = (function () {
       overflow-y: auto;
       overscroll-behavior: contain;
       overflow-wrap: anywhere;
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      box-shadow: 0 8px 24px #0003;
-      padding: 20px;
+      border: var(--sep);
+      border-radius: var(--radius-sheet);
+      box-shadow: var(--shadow);
+      padding: var(--space-6);
       pointer-events: auto;
-      animation: enter 180ms ease-out;
+      animation: enter var(--motion);
     }
     /* Visibility tracking requires the entrance to use translation alone. */
     @keyframes enter {
@@ -43,45 +36,67 @@ var mypassPageSheet = (function () {
       to { transform: translateX(0); }
     }
     @media (prefers-reduced-motion: reduce) { section { animation: none; } }
-    @media (prefers-color-scheme: dark) {
-      section {
-        --surface: #18211d;
-        --text: #f0f7f3;
-        --muted: #b9c9c0;
-        --border: #46564d;
-        --button: #27352e;
-        --primary: #176247;
-        --danger: #a32e3c;
-        --focus: #8adebd;
-      }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-5);
+      margin: 0 0 var(--space-5);
     }
-    header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
-    h2 { margin: 0; font-size: 1.25em; }
-    p, dl, ul { margin: 16px 0; }
+    ${design.BRAND_CSS}
+    h2 { margin: 0; font-size: var(--font-size-lg); line-height: 1.3; }
+    p, dl, ul { margin: var(--space-5) 0; }
     .retry:empty { margin: 0; }
-    dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 12px; }
-    dt, .secondary { color: var(--muted); }
+    dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: var(--space-4) var(--space-5); }
+    dt, .secondary { color: var(--text-2); }
     dd { margin: 0; unicode-bidi: plaintext; }
-    ul { list-style: none; padding: 0; display: grid; gap: 8px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    ul { list-style: none; padding: 0; display: grid; gap: var(--space-2); }
+    .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
     button {
       cursor: pointer;
       font: inherit;
       color: var(--text);
-      background: var(--button);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 12px;
+      background: var(--control-bg);
+      border: 1px solid var(--control-border);
+      border-radius: var(--radius);
+      padding: var(--space-2) var(--space-4);
+      min-height: var(--field-height);
       text-align: start;
       overflow-wrap: anywhere;
     }
-    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-    button:hover { border-color: var(--focus); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button:hover { border-color: var(--accent); }
     button:disabled { cursor: default; opacity: .6; }
-    .primary, .danger { background: var(--primary); color: #fff; }
-    .danger { background: var(--danger); }
-    .close { font-size: 20px; line-height: 1; padding: 7px 10px; }
-    .candidate { display: grid; gap: 2px; width: 100%; }
+    .primary, .danger { font-weight: 600; }
+    .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+    .danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+    .primary:hover, .danger:hover { box-shadow: inset 0 0 0 1px currentColor; }
+    .close {
+      flex: none;
+      min-height: 26px;
+      min-width: 26px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      text-align: center;
+      font-size: 19px;
+      line-height: 1;
+    }
+    .close:hover { background: var(--hover); }
+    .candidate {
+      box-sizing: border-box;
+      display: grid;
+      gap: var(--space-1);
+      width: 100%;
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-row);
+    }
+    li.candidate { background: var(--canvas); }
+    button.candidate:hover, button.candidate:focus-visible { background: var(--selected-tint); }
+    .candidate > bdi:first-child { font-weight: 600; }
+    .candidate .secondary { font-size: var(--font-size-sm); }
+    button.candidate:hover .secondary, button.candidate:focus-visible .secondary { color: var(--text); }
     /* Resolve each generated label as its own bidi paragraph, including punctuation. */
     [data-label] { display: block; unicode-bidi: plaintext; }
     [data-label]::before { content: attr(data-label); }
@@ -117,7 +132,7 @@ var mypassPageSheet = (function () {
     host.style.setProperty('pointer-events', 'none', 'important');
     const root = host.attachShadow({ mode: 'closed' });
     const style = new view.CSSStyleSheet();
-    style.replaceSync(SHEET_CSS);
+    style.replaceSync(SHEET_CSS + design.tokens('section'));
     root.adoptedStyleSheets = [style];
 
     const dialog = element('section');
@@ -126,8 +141,9 @@ var mypassPageSheet = (function () {
     const header = element('header');
     const heading = element('h2');
     heading.setAttribute('id', 'mypass-sheet-title');
-    header.appendChild(heading);
+    header.appendChild(design.brand(document, i18n.t('extName')));
     dialog.appendChild(header);
+    dialog.appendChild(heading);
     root.appendChild(dialog);
 
     let priorFocus;

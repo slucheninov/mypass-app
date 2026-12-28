@@ -47,6 +47,10 @@ pub enum KdbxError {
     /// cannot be proved to be a copy of this vault that is safe to drop. Nothing was deleted.
     #[error("retained copy not deleted: {0}")]
     RetainedCopyRefused(crate::RetainedRefusal),
+    /// The vault would exceed the content limit every open enforces: it must not be written,
+    /// because it could not be opened again.
+    #[error("the vault would be too large to open again")]
+    VaultTooLarge,
     /// The caller asked for something the data model forbids.
     #[error("invalid operation: {0}")]
     InvalidOperation(String),

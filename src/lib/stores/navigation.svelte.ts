@@ -1,8 +1,11 @@
-import type { EntryEditModel_Serialize, Scope } from "../bindings";
+import type { EntryEditModel_Serialize, Scope, SecurityFlag } from "../bindings";
 import { api } from "../api";
 import { session } from "./session.svelte";
 
 export type Presentation = "browse" | "edit" | "create";
+
+/** One problem kind of the Security view: a flag of a login, or belonging to a possible duplicate. */
+export type SecurityFilter = SecurityFlag | "duplicates";
 
 const ALL: Scope = { kind: "category", category: "all" };
 
@@ -10,6 +13,9 @@ class NavigationStore {
   scope = $state<Scope>({ ...ALL });
   selectedId = $state<string | null>(null);
   presentation = $state<Presentation>("browse");
+  /** The one problem the Security list is narrowed to; `null` shows every flagged login. Set through
+   *  `entries.setSecurityFilter`, forgotten with the scope. */
+  securityFilter = $state<SecurityFilter | null>(null);
   /** The store-held secret: the editor's model carries the entry's password. Nulled on close,
    *  save and lock. */
   editModel = $state<EntryEditModel_Serialize | null>(null);
@@ -54,8 +60,19 @@ class NavigationStore {
    *  drops the selection, which belongs to the previous list. */
   setScope(scope: Scope): void {
     this.scope = scope;
+    this.securityFilter = null;
     if (this.presentation === "browse") this.selectedId = null;
     for (const cb of [...this.#scopeListeners]) cb(scope);
+  }
+
+  /** Whether the Security view is showing. */
+  get inSecurity(): boolean {
+    return this.scope.kind === "category" && this.scope.category === "security";
+  }
+
+  /** Whether the editor owns the detail pane. */
+  get editing(): boolean {
+    return this.presentation !== "browse" && this.editModel !== null;
   }
 
   select(id: string | null): void {
@@ -139,6 +156,7 @@ class NavigationStore {
   /** Back to the start state (All items, nothing selected, no editor). Listeners stay. */
   reset(): void {
     this.scope = { ...ALL };
+    this.securityFilter = null;
     this.selectedId = null;
     this.closeEditor();
   }

@@ -759,32 +759,19 @@ assert.strictEqual(
 assert.strictEqual(bareHost.shadow.children[0].textContent, PANEL_HOST_STYLE, 'buildShadowHost installs whichever sheet it is given');
 assert.notStrictEqual(PANEL_HOST_STYLE, ICON_HOST_STYLE, 'the two stylesheets are genuinely different');
 
-// What the panel stylesheet must actually provide — it is a list surface, not a 20x20 glyph.
-assert.ok(/:host\{all:initial\}/.test(PANEL_HOST_STYLE), 'the panel keeps :host{all:initial} isolation');
-assert.ok(/\.panel\{[^}]*background:#ffffff/.test(PANEL_HOST_STYLE), 'the panel has an opaque background');
-assert.ok(/\.panel\{[^}]*border:1px solid/.test(PANEL_HOST_STYLE), 'the panel has a border');
-assert.ok(/\.panel\{[^}]*border-radius:/.test(PANEL_HOST_STYLE), 'the panel has a border radius');
-assert.ok(/\.panel\{[^}]*min-width:/.test(PANEL_HOST_STYLE), 'the panel has a min width');
-assert.ok(/\.panel\{[^}]*max-width:/.test(PANEL_HOST_STYLE), 'the panel has a max width');
-assert.ok(/\.panel\{[^}]*padding:/.test(PANEL_HOST_STYLE), 'the panel has padding');
-assert.ok(/\.row\{[^}]*width:100%/.test(PANEL_HOST_STYLE), 'panel rows are full width');
-assert.ok(/\.row\{[^}]*text-align:left/.test(PANEL_HOST_STYLE), 'panel rows are left aligned');
-assert.ok(/\.row:hover/.test(PANEL_HOST_STYLE), 'panel rows have a hover state');
-assert.ok(!/\.row\{[^}]*height:20px/.test(PANEL_HOST_STYLE), 'panel rows are never the icon-sized 20x20 box');
-
-// Dark theme: string-level checks only — this node suite never renders CSS, so this proves
-// the dark rules are present in the stylesheet text, not that they actually render correctly
-// in a browser. That still has to be eyeballed manually (see RUN.md).
-assert.ok(
-  /@media \(prefers-color-scheme: dark\)\{[^]*\}/.test(PANEL_HOST_STYLE),
-  'the panel stylesheet has a prefers-color-scheme: dark block'
-);
-const darkBlockMatch = /@media \(prefers-color-scheme: dark\)\{([^]*)\}$/.exec(PANEL_HOST_STYLE.trim());
-assert.ok(darkBlockMatch, 'the dark media block is the trailing block in the stylesheet');
-assert.ok(
-  /\.panel\{[^}]*background:#(?!ffffff)[0-9a-f]{6}/.test(darkBlockMatch[1]),
-  'the dark block redefines .panel background to something other than the light #ffffff'
-);
+// The panel is an opaque, bounded list surface with full-width entries.
+assert.match(PANEL_HOST_STYLE, /:host\s*\{\s*all: initial;/);
+const [, panel] = PANEL_HOST_STYLE.match(/\.panel\s*\{([^}]*)\}/);
+assert.match(panel, /background: var\(--popover\);/);
+assert.match(panel, /border: var\(--sep\);/);
+assert.match(panel, /border-radius: var\(--radius-sheet\);/);
+for (const property of ['min-width:', 'max-width:', 'padding:']) assert.ok(panel.includes(property));
+const [, rowStyle] = PANEL_HOST_STYLE.match(/\.row\s*\{([^}]*)\}/);
+assert.match(rowStyle, /width: 100%;/);
+assert.match(rowStyle, /text-align: start;/);
+assert.doesNotMatch(rowStyle, /height:\s*20px/);
+assert.match(PANEL_HOST_STYLE, /\.row:hover/);
+assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\s*\{\s*\.panel\s*\{[^}]*--popover: #2a2a2d;/);
 console.log('inlineIcon.test.js: shadow host separation OK');
 
 const { buildPanelContent } = require('../content.js');
@@ -828,7 +815,7 @@ test('six_inline_matches_render_in_order_inside_a_scrollable_panel', () => {
   assert.deepEqual(renderedEntryIds('otp', { showLogins: true }), ['login-2', 'login-4', 'login-6']);
   assert.deepEqual(renderedEntryIds('password', { showLogins: false }), []);
   // RUN.md FX5 exercises physical scroll reachability with the fixture in Chromium.
-  assert.match(PANEL_HOST_STYLE, /\.panel\{[^}]*overflow-y:auto/);
+  assert.match(PANEL_HOST_STYLE, /\.panel\s*\{[^}]*overflow-y: auto/);
 });
 
 test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
@@ -843,8 +830,7 @@ test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
   assert.equal(svg.getAttribute('height'), '18');
   assert.equal(track.getAttribute('r'), '8');
   assert.equal(track.getAttribute('fill'), 'none');
-  assert.match(PANEL_HOST_STYLE.split('@media (prefers-color-scheme: dark)')[0], /\.ring-track\{stroke:#d2d2d7;\}/);
-  assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\{[\s\S]*\.ring-track\{stroke:#555558;\}/);
+  assert.match(PANEL_HOST_STYLE, /\.ring-track\s*\{\s*stroke: var\(--control-border\);/);
   assert.equal(track.getAttribute('stroke-width'), '2');
   assert.equal(track.getAttribute('stroke-dasharray'), null);
   assert.equal(track.style.strokeDashoffset, undefined);
@@ -855,7 +841,7 @@ test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
   assert.equal(numberOfAnimatedCircles, 1);
   assert.equal(content.ringCircles[0], arc);
   assert.ok(Number(arc.style.strokeDashoffset) > Number(arc.getAttribute('stroke-dasharray')) * 0.999);
-  assert.match(PANEL_HOST_STYLE, /\.ring\{[^}]*width:18px;height:18px/);
+  assert.match(PANEL_HOST_STYLE, /\.ring\s*\{[^}]*width: 18px; height: 18px/);
 });
 
 const selectCalls = [];
@@ -969,15 +955,15 @@ assert.strictEqual(selectCalls[1].entryId, '2', 'the second row reports the seco
 
 const emptyPanel = buildPanelContent(fakeDocument, { panel: 'empty', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(emptyPanel.rows.length, 0, 'the empty state has no selectable rows');
-assert.strictEqual(emptyPanel.root.children[0].textContent, 'No entries for this site', 'the empty state renders its message');
-assert.strictEqual(emptyPanel.root.children[0].getAttribute('class'), 'message', 'the message carries the .message class');
+assert.strictEqual(emptyPanel.root.children[1].textContent, 'No entries for this site', 'the empty state renders its message');
+assert.strictEqual(emptyPanel.root.children[1].getAttribute('class'), 'message', 'the message carries the .message class');
 
 const unlockCalls = [];
 const lockedPanel = buildPanelContent(fakeDocument, { panel: 'locked', entries: [] }, { onSelect: () => {}, onUnlock: (event) => unlockCalls.push(event) });
 assert.strictEqual(lockedPanel.rows.length, 0, 'the locked state offers no entries');
 assert.ok(lockedPanel.unlockButton, 'the locked state offers an unlock button');
 assert.strictEqual(lockedPanel.unlockButton.getAttribute('class'), 'unlock', 'the unlock button carries the .unlock class');
-assert.strictEqual(lockedPanel.root.children[0].textContent, 'MyPass is locked', 'the locked state renders its message');
+assert.strictEqual(lockedPanel.root.children[1].textContent, 'MyPass is locked', 'the locked state renders its message');
 
 const unlockClickEvent = { type: 'click' };
 lockedPanel.unlockButton.dispatch('click', unlockClickEvent);
@@ -986,19 +972,17 @@ assert.strictEqual(unlockCalls[0], unlockClickEvent, 'onUnlock receives the clic
 
 const pairingPanel = buildPanelContent(fakeDocument, { panel: 'pairingRequired', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(pairingPanel.unlockButton, null, 'the pairing state offers no unlock button');
-assert.strictEqual(pairingPanel.root.children[0].textContent, 'Pair MyPass to use it here', 'the pairing state renders its message');
+assert.strictEqual(pairingPanel.root.children[1].textContent, 'Pair MyPass to use it here', 'the pairing state renders its message');
 
 const unavailablePanel = buildPanelContent(fakeDocument, { panel: 'unavailable', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(unavailablePanel.unlockButton, null, 'the unavailable state offers no unlock button');
-assert.strictEqual(unavailablePanel.root.children[0].textContent, 'MyPass is not running', 'the unavailable state renders its message');
+assert.strictEqual(unavailablePanel.root.children[1].textContent, 'MyPass is not running', 'the unavailable state renders its message');
 
 const unknownPanel = buildPanelContent(fakeDocument, { panel: 'someUnknownState', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
-assert.strictEqual(unknownPanel.root.children[0].textContent, 'MyPass is not running', 'an unrecognized panel value falls back to the unavailable message');
+assert.strictEqual(unknownPanel.root.children[1].textContent, 'MyPass is not running', 'an unrecognized panel value falls back to the unavailable message');
 console.log('inlineIcon.test.js: panel content OK');
 
-// resolveFillTargets — the clicked-field-only fill decision. Clicking an icon must fill ONLY
-// the field whose icon was clicked; the popup's own fill path never calls this function at
-// all (it has no clicked target and falls back to findLoginForm), so that path is unaffected.
+// Single-control projection. The production inline credential path below adds a validated companion.
 const { resolveFillTargets } = require('../content.js');
 
 function fakeFillInput(name) {
@@ -1088,7 +1072,7 @@ assert.deepStrictEqual(
 
 console.log('inlineIcon.test.js: fill targeting OK');
 
-const { createInlineFillIntent, snapshotInlineControl, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
+const { createInlineFillIntent, snapshotLoginSelection, applyInlineCredential, setNativeValue, buildGeneratePasswordRow } = require('../content.js');
 
 // Event-listener contract for the icon builder. The fake DOM does not simulate native focus.
 test('icon_hover_does_not_request_a_panel', () => {
@@ -1107,7 +1091,9 @@ test('icon_hover_does_not_request_a_panel', () => {
 
 function passwordStep() {
   const writes = [];
-  const signIn = { isConnected: true, elements: [] };
+  const signInElements = [];
+  const signIn = Object.assign(Object.create({ elements: signInElements }), fakeScope(signInElements),
+    { isConnected: true, tagName: 'FORM' });
   const decoyInputs = [];
   const decoyForm = fakeScope(decoyInputs);
   const inputs = [];
@@ -1115,7 +1101,7 @@ function passwordStep() {
   const input = (attrs, form) => {
     const node = Object.assign(fakeInput(attrs, { form }), {
       ownerDocument: documentRef, form, isConnected: true, tagName: 'INPUT',
-      type: attrs.type, id: attrs.id, name: attrs.name, value: '',
+      type: attrs.type, id: attrs.id, name: attrs.name, value: '', getRootNode: () => documentRef,
       closest: (selector) => selector === 'form' ? form : null,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 40 }),
       dispatchEvent: (event) => {
@@ -1155,7 +1141,7 @@ const passwordPage = 'https://example.test/login';
 
 function attemptInlineFill(scene) {
   const { clickedPassword } = scene;
-  const target = snapshotInlineControl(clickedPassword, 'password');
+  const target = snapshotLoginSelection(clickedPassword, 'password');
   const intent = createInlineFillIntent();
   const requested = [];
   const select = (isTrusted) => intent.select(
@@ -1166,15 +1152,48 @@ function attemptInlineFill(scene) {
       type: 'applyFill', url: passwordPage, password: sentinelPassword, username: 'test-user',
     };
     if (requestId !== undefined) message.inlineRequestId = requestId;
-    const target = intent.take(message, page, root, now);
-    const { passwordInput, usernameInput } = resolveApplyFillTargets(message, target, root);
+    if (requestId !== undefined) {
+      const target = intent.take(message, page, root, now);
+      applyInlineCredential(message, target, root, () => page, setNativeValue);
+      return;
+    }
+    const { passwordInput, usernameInput } = resolveApplyFillTargets(message, null, root);
     if (passwordInput) setNativeValue(passwordInput, message.password);
     if (usernameInput) setNativeValue(usernameInput, message.username);
   };
   return { select, reply, requested };
 }
 
-test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replacement', () => {
+test('a sole unhinted text field before the native password is its username', () => {
+  const { username, clickedPassword } = passwordStep();
+  username.getAttribute = (name) => name === 'type' ? 'text' : null;
+  assert.equal(snapshotLoginSelection(username, 'username').companion.input, clickedPassword);
+  assert.equal(snapshotLoginSelection(clickedPassword, 'password').companion.input, username);
+});
+
+test('open roots with separate fields group through their shared host ancestor', () => {
+  const { username, clickedPassword, documentRef } = passwordStep();
+  const section = {
+    ...fakeScope([]), tagName: 'SECTION', matches: (selector) => selector.includes('section'),
+    getRootNode: () => documentRef,
+  };
+  const hostFor = (input) => {
+    const host = { ...fakeScope([]), tagName: 'DIV', parentElement: section, getRootNode: () => documentRef, matches: () => false };
+    host.shadowRoot = { ...fakeScope([input]), host, firstElementChild: input };
+    Object.assign(input, {
+      form: null, closest: () => null, getRootNode: () => host.shadowRoot, parentElement: null,
+    });
+    return host;
+  };
+  const userHost = hostFor(username);
+  const passHost = hostFor(clickedPassword);
+  section.firstElementChild = userHost;
+  userHost.nextElementSibling = passHost;
+  assert.equal(snapshotLoginSelection(username, 'username').companion.input, clickedPassword);
+  assert.equal(snapshotLoginSelection(clickedPassword, 'password').companion.input, username);
+});
+
+test('inline_reply_fills_the_same_form_with_the_clicked_password_or_its_unique_replacement', () => {
   for (const detach of [false, true]) {
     const scene = passwordStep();
     const { clickedPassword, replace, decoy, username, writes } = scene;
@@ -1186,8 +1205,8 @@ test('inline_reply_fills_only_the_clicked_password_control_or_its_unique_replace
     assert.equal(replacement.value, sentinelPassword);
     if (detach) assert.equal(clickedPassword.value, '');
     assert.equal(decoy.value, '');
-    assert.equal(username.value, '');
-    assert.deepStrictEqual(writes, ['password']);
+    assert.equal(username.value, 'test-user');
+    assert.deepStrictEqual(writes, ['password', 'username']);
     writes.length = 0;
     reply(inlineRequestId);
     assert.equal(writes.length, 0, 'the reply consumes the selection once');
@@ -1199,7 +1218,7 @@ test('inline_reply_accepts_query_and_fragment_changes_in_the_same_document', () 
   const { select, reply, requested } = attemptInlineFill(scene);
   select(true);
   reply(requested[0].inlineRequestId, passwordPage + '?step=2#password');
-  assert.deepEqual(scene.writes, ['password']);
+  assert.deepEqual(scene.writes, ['password', 'username']);
 });
 
 test('inline_reply_does_not_fill_the_original_password_after_it_becomes_css_hidden', () => {
@@ -1252,7 +1271,7 @@ test('inline_selection_requires_trust_and_popup_fill_remains_independent', () =>
   reply();
   assert.deepStrictEqual(scene.writes, ['decoy'], 'the popup still fills through normal form discovery');
   reply(requested[1].inlineRequestId);
-  assert.deepStrictEqual(scene.writes, ['decoy', 'password'], 'the popup did not consume the inline selection');
+  assert.deepStrictEqual(scene.writes, ['decoy', 'password', 'username'], 'the popup did not consume the inline selection');
 });
 
 test('inline_icon_and_generate_only_suppress_primary_trusted_pointer_focus', () => {

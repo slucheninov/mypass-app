@@ -15,31 +15,38 @@ function block(selector: string, from = 0): string {
 }
 
 describe("design tokens", () => {
-  it("tokens_match_style_a", () => {
+  it("tokens_match_the_design", () => {
     const root = block(":root {");
-    expect(root).toContain("--accent: #2f6feb");
-    expect(root).toContain("--radius: 6px");
-    expect(root).toContain("--sidebar-bg: #f5f5f7");
-    expect(root).toContain("--bg: #ffffff");
-    expect(root).toContain("--list-bg: #fbfbfc");
-    expect(root).toContain("--separator: #e3e3e6");
-    expect(root).toContain("--text: #1d1d1f");
-    expect(root).toContain("--text-2: #6e6e73");
-    expect(root).toContain("--sep: 1px solid var(--separator)");
     const dark = block(':root[data-theme="dark"]');
-    expect(dark).toContain("--bg: #1e1e20");
-    expect(dark).toContain("--sidebar-bg: #252528");
-    expect(dark).toContain("--list-bg: #212124");
-    expect(dark).toContain("--separator: #38383c");
-    expect(dark).toContain("--text: #f2f2f4");
-    expect(dark).toContain("--text-2: #9a9aa0");
+    const pairs = {
+      "--accent": ["#197652", "#45c48c"],
+      "--accent-text": ["#ffffff", "#06170f"],
+      "--bg": ["#ffffff", "#1c1c1e"],
+      "--canvas": ["#f6f6f7", "#161618"],
+      "--sidebar-bg": ["#ececef", "#252528"],
+      "--card": ["#ffffff", "#232326"],
+      "--separator": ["#e4e4e7", "#343438"],
+      "--text": ["#1d1d1f", "#f2f2f4"],
+      "--text-2": ["#5e5e63", "#a9a9b0"],
+      "--warning": ["#9a5b00", "#ffc53d"],
+      "--warning-bg": ["#fff4dc", "#3a2f16"],
+      "--danger": ["#c42f29", "#ff7b73"],
+    };
+    for (const [name, [light, night]] of Object.entries(pairs)) {
+      expect(root).toContain(`${name}: ${light};`);
+      expect(dark).toContain(`${name}: ${night};`);
+    }
+    for (const radius of ["--radius: 7px", "--radius-row: 9px", "--radius-card: 12px", "--radius-sheet: 14px"]) {
+      expect(root).toContain(radius);
+    }
+    expect(root).toContain("--sep: 1px solid var(--separator)");
   });
 
   it("dark_follows_system_only_when_theme_unset", () => {
     const media = css.indexOf("@media (prefers-color-scheme: dark)");
     expect(media).toBeGreaterThan(-1);
     const guarded = block(":root:not([data-theme])", media);
-    expect(guarded).toContain("--bg: #1e1e20");
+    expect(guarded).toContain("--bg: #1c1c1e");
     expect(css).toContain(':root[data-theme="dark"]');
     // The forced-dark block sits outside the media query.
     expect(css.indexOf(':root[data-theme="dark"]')).toBeGreaterThan(css.indexOf("}\n}", media));
@@ -92,33 +99,81 @@ describe("contrast", () => {
     }
   });
 
-  it("text_and_secondary_text_reach_aa_on_the_backgrounds", () => {
-    for (const body of [light, dark]) {
-      for (const bg of ["--bg", "--sidebar-bg", "--list-bg"]) {
-        expect(contrast(token(body, "--text"), token(body, bg))).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(token(body, "--text-2"), token(body, bg))).toBeGreaterThanOrEqual(4.5);
+  // Each surface with the row states drawn on it: the plain surface, a hovered row and the selection it uses.
+  const SURFACES = {
+    "--bg": ["--hover", "--selected-tint"],
+    "--card": ["--hover"],
+    "--canvas": ["--hover"],
+    "--popover": ["--hover"],
+    "--sidebar-bg": ["--hover", "--selected"],
+  } as const;
+  function* backgrounds(body: string, only?: (keyof typeof SURFACES)[]): Generator<[string, string]> {
+    for (const [surface, overlays] of Object.entries(SURFACES)) {
+      if (only && !(only as string[]).includes(surface)) continue;
+      const plain = token(body, surface);
+      yield [surface, plain];
+      for (const overlay of overlays) yield [`${surface} ${overlay}`, composite(body, overlay, plain)];
+    }
+  }
+  const THEMES = [["light", light], ["forced dark", dark], ["system dark", media]] as const;
+
+  it("filled danger buttons meet AA at rest, on hover and when pressed", () => {
+    for (const [theme, body] of THEMES) {
+      const foreground = token(body, "--danger-text");
+      const fill = token(body, "--danger");
+      for (const surface of [fill, composite(body, "--hover", fill), composite(body, "--selected", fill)]) {
+        expect(contrast(foreground, surface), theme).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
 
-  it("favorite_star_reaches_non_text_contrast_in_light_and_both_dark_blocks", () => {
-    for (const [theme, body] of [["light", light], ["forced dark", dark], ["system dark", media]] as const) {
-      const star = token(body, "--favorite");
-      const list = token(body, "--list-bg");
-      const detail = token(body, "--bg");
-      expect(contrast(star, list), `${theme} list`).toBeGreaterThanOrEqual(3);
-      expect(contrast(star, detail), `${theme} detail`).toBeGreaterThanOrEqual(3);
-      for (const overlay of ["--selected", "--hover"]) {
-        expect(contrast(star, composite(body, overlay, list)), `${theme} list ${overlay}`).toBeGreaterThanOrEqual(3);
+  it("text_reaches_aa_on_every_surface_hovered_and_selected_rows_included", () => {
+    for (const [theme, body] of THEMES) {
+      for (const [where, background] of backgrounds(body)) {
+        for (const name of ["--text", "--text-2"]) {
+          expect(contrast(token(body, name), background), `${theme} ${name} on ${where}`).toBeGreaterThanOrEqual(4.5);
+        }
       }
-      expect(contrast(star, composite(body, "--hover", detail)), `${theme} hovered detail`).toBeGreaterThanOrEqual(3);
     }
-    expect(token(dark, "--favorite")).toBe(token(media, "--favorite"));
   });
 
-  it("danger_text_and_close_hover_reach_aa", () => {
-    expect(contrast(token(light, "--danger"), token(light, "--bg"))).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(token(dark, "--danger"), token(dark, "--bg"))).toBeGreaterThanOrEqual(4.5);
+  it("coloured_text_reaches_aa_where_it_is_used", () => {
+    for (const [theme, body] of THEMES) {
+      for (const name of ["--accent", "--danger", "--digit", "--symbol", "--warning"]) {
+        for (const [where, background] of backgrounds(body, ["--bg", "--card", "--canvas", "--popover"])) {
+          expect(contrast(token(body, name), background), `${theme} ${name} on ${where}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      for (const name of ["--warning", "--text", "--text-2"]) {
+        expect(contrast(token(body, name), token(body, "--warning-bg")), `${theme} ${name} on the banner`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("icons_and_control_boundaries_reach_three_to_one_on_every_surface", () => {
+    for (const [theme, body] of THEMES) {
+      for (const [where, background] of backgrounds(body)) {
+        for (const name of ["--accent", "--favorite", "--warning"]) {
+          expect(contrast(token(body, name), background), `${theme} ${name} on ${where}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+      for (const surface of Object.keys(SURFACES)) {
+        expect(contrast(token(body, "--control-border"), token(body, surface)), `${theme} control on ${surface}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("the_search_field_is_bounded_by_the_control_border", () => {
+    // The fill alone is 1.12:1 in light and 1.18:1 in dark against the list.
+    const header = readFileSync(resolve(process.cwd(), "src/screens/ListHeader.svelte"), "utf8");
+    const rule = /\n  \.search \{([^}]*)\}/.exec(header)?.[1] ?? "";
+    expect(rule).toContain("border: 1px solid var(--control-border)");
+    for (const [theme, body] of THEMES) {
+      expect(contrast(token(body, "--control-border"), token(body, "--control-bg")), theme).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("close_hover_reaches_aa", () => {
     expect(contrast(token(light, "--danger-hover-text"), token(light, "--danger-hover"))).toBeGreaterThanOrEqual(4.5);
   });
 
@@ -134,7 +189,7 @@ describe("spacing tokens", () => {
     for (const name of ["--space-1", "--space-6", "--font-size-sm", "--font-size-md", "--row-height", "--field-height"]) {
       expect(root).toContain(`${name}:`);
     }
-    expect(root).toContain("--row-height: 32px");
+    expect(root).toContain("--row-height: 28px");
     expect(css).toMatch(/\nbody \{[^}]*font-size: var\(--font-size-md\)/);
   });
 

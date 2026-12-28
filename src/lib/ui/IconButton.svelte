@@ -56,20 +56,22 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 26px;
-    height: 26px;
+    flex: none;
+    width: 28px;
+    height: 28px;
     padding: 0;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
     color: var(--text-2);
+    transition: background var(--motion-fast), color var(--motion-fast);
   }
   .icon-btn:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
   }
   .icon-btn[aria-pressed="true"] {
-    background: var(--selected);
+    background: var(--selected-tint);
     color: var(--accent);
   }
   .icon-btn.favorite[aria-pressed="true"] {

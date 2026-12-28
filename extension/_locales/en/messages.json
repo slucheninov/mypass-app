@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Search vault"
+  },
+  "scopeWholeVault": {
+    "message": "Whole vault"
+  },
+  "addLogin": {
+    "message": "Add login"
+  },
+  "fill": {
+    "message": "Fill"
+  },
+  "openSite": {
+    "message": "Open site"
+  },
+  "openAndFill": {
+    "message": "Open and fill"
+  },
+  "copyUsername": {
+    "message": "Copy username"
+  },
+  "showVerificationCode": {
+    "message": "Show verification code"
+  },
+  "copyVerificationCode": {
+    "message": "Copy verification code"
+  },
+  "copyFailed": {
+    "message": "Couldn’t copy to clipboard."
+  },
+  "select": {
+    "message": "Select"
+  },
+  "neverForThisSite": {
+    "message": "Never for this site"
+  },
   "extName": {
     "message": "MyPass",
     "description": "Extension name; the product name is never translated."
@@ -173,9 +209,6 @@
   "emptyListTitle": {
     "message": "No saved logins for this site"
   },
-  "listHeader": {
-    "message": "Select an entry to autofill:"
-  },
   "noFavorites": {
     "message": "No favorites"
   },
@@ -184,6 +217,9 @@
   },
   "noMatches": {
     "message": "No matches"
+  },
+  "categoryFilter": {
+    "message": "Filter"
   },
   "categoryThisSite": {
     "message": "This site"
@@ -234,9 +270,6 @@
   },
   "passkeyBadge": {
     "message": "Passkey"
-  },
-  "totpCircleLabel": {
-    "message": "Reveal or copy verification code"
   },
   "openedInMyPass": {
     "message": "Opened in MyPass"
@@ -468,9 +501,6 @@
   "autofillOfferSignIn": {
     "message": "Sign in"
   },
-  "autofillOfferNever": {
-    "message": "Don’t offer on this site"
-  },
   "autofillOfferNeverFailed": {
     "message": "Couldn’t save the exception for this site."
   },
@@ -654,6 +684,12 @@
   },
   "autoSubmitHelper": {
     "message": "Click the form's sign-in button after MyPass fills a login and password. A generated password is not submitted."
+  },
+  "fillOneTimeCodesTitle": {
+    "message": "Fill one-time codes automatically"
+  },
+  "fillOneTimeCodesHelper": {
+    "message": "After MyPass fills a password, it can fill the authenticator code on the next step of the same website for up to two minutes. MyPass leaves submission to you."
   },
   "passkeyOfferTitle": {
     "message": "Offer to sign in with a passkey"
@@ -1042,6 +1078,15 @@
   "promptAutofillSettings": {
     "message": "MyPass autofill settings"
   },
+  "promptUpdatePassword": {
+    "message": "Update password?"
+  },
+  "updatePassword": {
+    "message": "Update password"
+  },
+  "loginSavePassword": {
+    "message": "Save password"
+  },
   "promptSavePassword": {
     "message": "Save password?"
   },
@@ -1154,9 +1199,6 @@
   },
   "cardSaveNotNow": {
     "message": "Not now"
-  },
-  "cardSaveNever": {
-    "message": "Never for this site"
   },
   "cardSaveSaved": {
     "message": "Card saved to MyPass"
@@ -1277,20 +1319,17 @@
   "socialSignInNotNow": {
     "message": "Not now"
   },
-  "socialSignInNever": {
-    "message": "Never on this site"
-  },
   "socialSignInActionFailed": {
     "message": "Could not update this sign-in prompt."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Clear sign-in prompt, offer and card exceptions"
+    "message": "Clear sign-in, autofill, password save and card exceptions"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Sign-in prompt, offer and card exceptions cleared."
+    "message": "Sign-in, autofill, password save and card exceptions cleared."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Could not clear sign-in prompt, offer and card exceptions."
+    "message": "Could not clear sign-in, autofill, password save and card exceptions."
   },
   "socialSignInPopupRow": {
     "message": "Signed in with $PROVIDER$ last time",
@@ -1300,5 +1339,66 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Fill card in payment frame"
+  },
+  "hostedCardChecking": {
+    "message": "Checking payment frames…"
+  },
+  "hostedCardChoose": {
+    "message": "Choose a card to send to this recipient."
+  },
+  "hostedCardChooseRecipient": {
+    "message": "Choose the payment recipient."
+  },
+  "hostedCardTop": {
+    "message": "Top page"
+  },
+  "hostedCardRecipient": {
+    "message": "Recipient"
+  },
+  "hostedCardVia": {
+    "message": "Inside a frame from"
+  },
+  "hostedCardFields": {
+    "message": "Fields: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "This fills $COUNT$ frames from the same origin. Each frame gets only its own field.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Card filled."
+  },
+  "hostedCardUnavailable": {
+    "message": "No card was filled. Check the visible payment form and try again."
+  },
+  "hostedCardNumber": {
+    "message": "Card number"
+  },
+  "hostedCardHolder": {
+    "message": "Cardholder"
+  },
+  "hostedCardExpiry": {
+    "message": "Expiry"
+  },
+  "hostedCardMonth": {
+    "message": "Expiry month"
+  },
+  "hostedCardYear": {
+    "message": "Expiry year"
+  },
+  "hostedCardCvc": {
+    "message": "Security code"
   }
 }

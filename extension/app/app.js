@@ -123,6 +123,7 @@
     const showCards = document.getElementById('suggest-cards');
     const showAddresses = document.getElementById('suggest-addresses');
     const autoSubmit = document.getElementById('autofill-auto-submit');
+    const fillCodes = document.getElementById('autofill-one-time-codes');
     const passkeyToggle = document.getElementById('autofill-passkey-signin');
     const passkeyError = document.getElementById('autofill-passkey-error');
     const key = autofillSettings.AUTOFILL_SETTINGS_KEY;
@@ -135,7 +136,8 @@
           showLogins: !!showLogins.checked,
           showCards: !!showCards.checked,
           showAddresses: !!showAddresses.checked,
-          autoSubmit: !!autoSubmit.checked
+          autoSubmit: !!autoSubmit.checked,
+          fillOneTimeCodes: !!fillCodes.checked
         }
       });
     }
@@ -148,8 +150,9 @@
       showCards.checked = settings.showCards;
       showAddresses.checked = settings.showAddresses;
       autoSubmit.checked = settings.autoSubmit;
+      fillCodes.checked = settings.fillOneTimeCodes;
     });
-    [offerSaveLogin, offerSaveTotp, showFieldIcon, showLogins, showCards, showAddresses, autoSubmit].forEach((toggle) => {
+    [offerSaveLogin, offerSaveTotp, showFieldIcon, showLogins, showCards, showAddresses, autoSubmit, fillCodes].forEach((toggle) => {
       toggle.addEventListener('change', persistAutofill);
     });
     window.addEventListener('focus', refreshAutofillPasskeyToggle);

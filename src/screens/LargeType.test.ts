@@ -27,7 +27,7 @@ describe("LargeType", () => {
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     await waitFor(() => expect(dialog.textContent).toContain(FIXTURE_LOGIN_PASSWORD));
     expect(fake.calls.filter((c) => c.command === "entryReveal")).toEqual([
-      { command: "entryReveal", args: { id: "e-github", field: { kind: "password" } } },
+      { command: "entryReveal", args: { id: "e-github", field: { kind: "password" }, expected: null } },
     ]);
   });
 

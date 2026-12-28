@@ -28,5 +28,6 @@
   field={{ kind: "custom", key: field.key }}
   secret={field.protected ? secret : null}
   text={field.value ?? ""}
+  colored
   {onlargetype}
 />

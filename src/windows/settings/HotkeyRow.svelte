@@ -47,7 +47,7 @@
       <button type="button" class="recorder" aria-label={label} title={t("Press shortcut…")} {onkeydown}>
         {value === "" ? t("Record shortcut") : formatShortcut(value, platform.os)}
       </button>
-      <Button variant="plain" disabled={value === ""} onclick={() => { refused = null; onclear(); }}>{t("Clear")}</Button>
+      <Button variant="plain" size="small" disabled={value === ""} onclick={() => { refused = null; onclear(); }}>{t("Clear")}</Button>
     </span>
     {#snippet hint()}
       <span class="refused" role="status" aria-live="polite">
@@ -62,16 +62,22 @@
   .controls {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-2);
+    margin-right: -6px;
   }
   .recorder {
     min-width: 96px;
-    min-height: 26px;
-    padding: 2px 10px;
-    border: 1px solid var(--control-border);
+    min-height: 28px;
+    padding: 3px 10px;
+    border: 0;
     border-radius: var(--radius);
     background: var(--control-bg);
+    box-shadow: 0 0 0 1px var(--control-border);
     color: inherit;
+    transition: background-color var(--motion-fast);
+  }
+  .recorder:hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
   }
   .recorder:focus-visible {
     outline: 2px solid var(--accent);

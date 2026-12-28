@@ -135,17 +135,17 @@ impl KdfLimits {
 pub(crate) const MAX_BLOCK_LEN: usize = 1 << 30;
 /// Largest accepted decompressed payload, in bytes (1 GiB); the guard against gzip bombs.
 pub(crate) const MAX_DECOMPRESSED_LEN: u64 = 1 << 30;
-/// Largest vault file read from storage that other software writes (a sync folder, iCloud Drive, a
-/// migration target), in bytes: the decompressed cap plus 64 MiB for headers, block framing and
-/// padding, so no file the parsers would accept is refused. The read itself is bounded
-/// (`FileIo::read_limited`), so a huge, growing or endless file is cut off before it can exhaust
-/// memory.
+/// Largest vault content, in bytes: the attachments with every reference expanded (history
+/// included) and, separately, the gzip decompression limit.
+pub const MAX_VAULT_CONTENT_BYTES: u64 = MAX_DECOMPRESSED_LEN;
+/// Largest on-disk vault, including uncompressed files. The gzip decompression limit plus 64 MiB
+/// allows room for headers, block framing and padding. Remote storage reads use this bound before
+/// allocating the whole file.
 pub const MAX_VAULT_FILE_BYTES: u64 = MAX_DECOMPRESSED_LEN + 64 * 1024 * 1024;
 /// Deepest accepted XML element nesting.
 pub(crate) const MAX_XML_DEPTH: usize = 100;
 
-/// Maximum serializable group chain depth, including the root group.
-/// Deliberately stricter than opening shallow-content chains at depths 94..97:
-/// future entries/history must remain serializable at every accepted group.
+/// Maximum group chain depth that edits and merges may create, including the root group.
+/// A pre-existing group chain can be saved if its actual XML depth fits.
 /// Reserves KeePassFile/Root and Entry/History/Entry/String/Value XML nesting.
 pub const MAX_GROUP_DEPTH: usize = MAX_XML_DEPTH - 7;

@@ -126,7 +126,7 @@ pub(crate) struct SaveCardArgs<'a> {
 
 /// The site a page belongs to: its registrable domain, or the lowercase host when the Public
 /// Suffix List has none (an IP literal, a bare suffix). `None` unless the URL is an https page.
-fn https_site(url: &str) -> Option<String> {
+pub(super) fn https_site(url: &str) -> Option<String> {
     if !is_https_website_url(url) {
         return None;
     }

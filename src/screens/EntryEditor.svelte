@@ -32,10 +32,15 @@
   import { session } from "../lib/stores/session.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import { quietly } from "../lib/unlisten";
+  import { entryTypeIcon, entryTypeLabel } from "../lib/categories";
+  import Avatar from "../lib/ui/Avatar.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import FieldRow from "../lib/ui/FieldRow.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
   import Modal from "../lib/ui/Modal.svelte";
-  import TextField from "../lib/ui/TextField.svelte";
+  import PaneHeader from "../lib/ui/PaneHeader.svelte";
   import Toggle from "../lib/ui/Toggle.svelte";
   import AddressForm from "./editors/AddressForm.svelte";
   import CardForm from "./editors/CardForm.svelte";
@@ -81,14 +86,23 @@
     if (model.entryType === "address" && !model.address) model.address = blankAddress();
     if (model.entryType === "person" && !model.person) model.person = blankPerson();
     if (model.entryType === "card" && !model.card) model.card = { holder: "", number: "", expiry: "", cvv: "" };
+    // A login always shows a website row to type into; blank rows are dropped on save.
+    if (model.entryType === "login" && model.urls.length === 0) model.urls = [""];
   });
 
+  /** The model as text for the comparison below; blank website rows are not a change. */
+  function fingerprint(): string {
+    const copy = $state.snapshot(model);
+    return JSON.stringify({ ...copy, urls: copy.urls.filter((u) => u.trim() !== "") });
+  }
   // Dropped with the component (it holds the password like the model does).
-  let baseline: string | null = untrack(() => JSON.stringify($state.snapshot(model)));
-  const changed = () => baseline !== null && JSON.stringify($state.snapshot(model)) !== baseline;
+  let baseline: string | null = untrack(fingerprint);
+  const changed = () => baseline !== null && fingerprint() !== baseline;
   // A proposal from the browser counts as unsaved even untouched: it was taken from the backend
   // and cannot be fetched again, so leaving it (another entry, a lock by the user, quit) asks first.
   const isDirty = () => changed() || navigation.editorSource === "browser";
+
+  const dirty = $derived(isDirty());
 
   let saving = $state(false);
   let confirming = $state(false);
@@ -297,12 +311,12 @@
     if (resync) void follow();
   }
 
-  // Mod+Enter saves, Escape cancels. A dialog of the editor (websites, group picker, discard) owns
+  // Mod+S and Mod+Enter save, Escape cancels. A dialog of the editor (group picker, discard) owns
   // its own keys: the event is ignored when it comes from inside one.
   function onkeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.isComposing) return;
     if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if ((event.metaKey || event.ctrlKey) && (event.key === "Enter" || event.key.toLowerCase() === "s")) {
       event.preventDefault();
       void save();
     } else if (event.key === "Escape") {
@@ -321,30 +335,60 @@
 <svelte:window {onkeydown} />
 
 <form bind:this={formEl} class="editor" onsubmit={(e) => e.preventDefault()} aria-labelledby="editor-title">
-  <header>
-    <h2 id="editor-title">{heading}</h2>
-    <div class="actions">
-      <Button disabled={saving} onclick={cancel}>{t("Cancel")}</Button>
-      <Button variant="primary" disabled={saving} onclick={() => void save()}>
-        {entryInBin && !entryGone ? t("Restore and save") : t("Save")}
-      </Button>
+  <!-- The tile and the title sit where the detail pane shows them, so Edit moves nothing. -->
+  <div class="head">
+    <PaneHeader>
+      <div class="name" data-tauri-drag-region>
+        <h2 id="editor-title" data-tauri-drag-region>{heading}</h2>
+        <span class="dirty" data-tauri-drag-region data-testid="editor-dirty">{dirty ? t("Unsaved changes") : ""}</span>
+      </div>
+      <div class="commit">
+        <Button disabled={saving} onclick={cancel}>{t("Cancel")}</Button>
+        <Button variant="primary" disabled={saving} aria-keyshortcuts="Meta+S Control+S Meta+Enter Control+Enter" onclick={() => void save()}>
+          {entryInBin && !entryGone ? t("Restore and save") : t("Save")}
+        </Button>
+      </div>
+    </PaneHeader>
+    <div class="identity">
+      <Avatar text={model.title} size={60} icon={entryTypeIcon(model.entryType) ?? (model.title.trim() === "" ? "login" : undefined)} />
+      <div class="titles">
+        <input
+          bind:this={titleInput}
+          bind:value={model.title}
+          class="title"
+          type="text"
+          aria-label={t("Title")}
+          placeholder={t("Title")}
+          autocomplete="off"
+          spellcheck="false"
+          aria-invalid={titleError ? "true" : undefined}
+          aria-describedby={titleError ? "editor-title-error" : undefined}
+        />
+        {#if titleError}
+          <p class="title-error" id="editor-title-error" role="alert">{titleError}</p>
+        {:else}
+          <p class="place">{entryTypeLabel(model.entryType)}{#if groupName !== ""}<span class="dot" aria-hidden="true">·</span>{groupName}{/if}</p>
+        {/if}
+      </div>
     </div>
-  </header>
+  </div>
 
-  {#if navigation.editorSource === "browser"}
-    <!-- A save proposal from the browser: nothing is stored until Save; Dismiss is the same as Cancel. -->
-    <div class="banner" data-testid="proposal-banner">
-      <span>{t("Saving from your browser")}</span>
-      <Button variant="plain" disabled={saving} onclick={dismiss}>{t("Dismiss")}</Button>
-    </div>
-  {/if}
+  <div class="content">
+    {#if navigation.editorSource === "browser"}
+      <!-- A save proposal from the browser: nothing is stored until Save; Dismiss is the same as Cancel. -->
+      <div data-testid="proposal-banner">
+        <Banner tone="info">
+          {t("Saving from your browser")}
+          {#snippet actions()}
+            <Button variant="plain" size="small" disabled={saving} onclick={dismiss}>{t("Dismiss")}</Button>
+          {/snippet}
+        </Banner>
+      </div>
+    {/if}
 
-  {#if blocked}<p class="form-error" role="alert" tabindex="-1">{blocked}</p>{/if}
-  {#if notice}<p class="notice" role="status" data-testid="editor-notice">{notice}</p>{/if}
-  {#if formError}<p class="form-error" role="alert" tabindex="-1">{formError}</p>{/if}
-
-  <div class="body">
-    <TextField label={t("Title")} bind:value={model.title} bind:input={titleInput} error={titleError} />
+    {#if blocked}<p class="form-error" role="alert" tabindex="-1">{blocked}</p>{/if}
+    {#if notice}<Banner role="status"><span data-testid="editor-notice">{notice}</span></Banner>{/if}
+    {#if formError}<p class="form-error" role="alert" tabindex="-1">{formError}</p>{/if}
 
     {#if model.entryType === "login"}
       <LoginForm bind:model>
@@ -364,12 +408,16 @@
       <FilesForm bind:model error={filesError} />
     {/if}
 
-    <FieldRow label={t("Group")}>
-      <Button variant="plain" onclick={() => (picking = true)}>{groupName}</Button>
-    </FieldRow>
-    <FieldRow label={t("Favorite")}>
-      <Toggle checked={model.favorite} label={t("Favorite")} onchange={(v) => (model.favorite = v)} />
-    </FieldRow>
+    <Card label={t("Group and favorite")}>
+      <FieldRow label={t("Group")} layout="inline">
+        <button type="button" class="group" onclick={() => (picking = true)}>
+          <span>{groupName}</span><Icon name="up-down" size={13} />
+        </button>
+      </FieldRow>
+      <FieldRow label={t("Favorite")} layout="inline">
+        <Toggle checked={model.favorite} label={t("Favorite")} onchange={(v) => (model.favorite = v)} />
+      </FieldRow>
+    </Card>
   </div>
 </form>
 
@@ -396,56 +444,176 @@
 
 <style>
   .editor {
-    padding: 20px 24px;
+    container-type: inline-size;
   }
-  header {
+  .head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--canvas);
+  }
+  /* The cards fade out under the header instead of being cut by it. */
+  .head::after {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    height: 12px;
+    background: linear-gradient(var(--canvas), transparent);
+    content: "";
+    pointer-events: none;
+  }
+  .name {
     display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 14px;
+    flex: 1 1 96px;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .commit {
+    display: flex;
+    flex: none;
+    gap: var(--space-4);
+    margin-left: auto;
+  }
+  /* The buttons never sit under the Windows caption buttons: a narrow pane starts the bar below
+     that strip, over its whole width, and wraps it when a language needs more than one line. */
+  @container (max-width: 640px) {
+    .head > :global(.pane-header) {
+      box-sizing: border-box;
+      flex-wrap: wrap;
+      height: auto;
+      min-height: calc(var(--pane-header) + var(--caption-height, 0px));
+      padding-top: calc(var(--caption-height, 0px) + var(--space-3));
+      padding-right: 14px;
+      padding-bottom: var(--space-3);
+    }
+    /* Each button wraps on its own, so Cancel stays beside the title when only Save needs a line. */
+    .commit {
+      display: contents;
+    }
+    .commit > :global(button) {
+      margin-left: auto;
+    }
+    .name + .commit > :global(button:first-child) {
+      margin-left: 0;
+    }
   }
   h2 {
-    flex: 1;
+    flex: 0 1 auto;
+    min-width: 0;
     margin: 0;
-    font-size: 18px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--font-size-lg);
     font-weight: 600;
+    white-space: nowrap;
   }
-  .actions {
-    display: flex;
-    gap: 6px;
+  .dirty {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: var(--space-4);
+    overflow: hidden;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .body {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  .identity,
+  .content {
+    box-sizing: border-box;
+    max-width: calc(var(--content-width) + 52px);
+    margin: 0 auto;
+    padding: 4px 26px 28px;
   }
-  .banner {
+  .identity {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin: 0 0 12px;
-    padding: 6px 10px;
-    border: var(--sep);
-    border-radius: var(--radius);
-    background: var(--list-bg);
-    color: var(--text-2);
-    font-size: 13px;
+    gap: var(--space-7);
+    padding-bottom: 6px;
   }
-  .notice {
-    margin: 0 0 12px;
-    padding: 8px 10px;
-    border: var(--sep);
+  .content {
+    padding-top: 12px;
+  }
+  .titles {
+    flex: 1;
+    min-width: 0;
+  }
+  /* The box reaches out of the column by its own padding, so the text keeps the detail's place. */
+  .title {
+    width: calc(100% + 9px);
+    margin: 0 0 0 -9px;
+    padding: 2px 9px;
+    border: 0;
     border-radius: var(--radius);
-    background: var(--list-bg);
+    background: var(--card);
+    box-shadow: 0 0 0 1px var(--control-border);
+    color: var(--text);
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    letter-spacing: -0.2px;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+  }
+  .title::placeholder {
     color: var(--text-2);
-    font-size: 13px;
+    font-weight: 500;
+    opacity: 1;
+  }
+  .title[aria-invalid="true"] {
+    box-shadow: 0 0 0 1px var(--danger);
+  }
+  .place,
+  .title-error {
+    margin: 5px 0 0;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .title-error {
+    color: var(--danger);
+  }
+  .dot {
+    margin: 0 0.4em;
+  }
+  .group {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    max-width: 100%;
+    min-height: 28px;
+    padding: 2px 0 2px 8px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-2);
+    transition: background-color var(--motion-fast);
+  }
+  .group:hover {
+    background-color: var(--hover);
+  }
+  .group span {
+    overflow: hidden;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .form-error {
-    margin: 0 0 12px;
-    padding: 8px 10px;
-    border: 1px solid var(--danger);
-    border-radius: var(--radius);
+    margin: 0 0 14px;
+    padding: 9px 14px;
+    border-radius: var(--radius-card);
+    background: var(--card);
+    box-shadow: 0 0 0 1px var(--danger);
     color: var(--danger);
+  }
+  /* A short window: only the bar with Save stays, the tile scrolls away. */
+  @media (max-height: 600px) {
+    .head {
+      display: contents;
+    }
+    .head > :global(.pane-header) {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--canvas);
+    }
   }
 </style>

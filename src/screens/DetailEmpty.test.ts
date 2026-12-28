@@ -40,8 +40,8 @@ describe("empty detail pane", () => {
     // The fixture vault file is 4096 bytes on disk.
     expect(part("size")).toBe("4 KB");
     const all = countOf(sidebar, "all") ?? 0;
-    const line = pane().querySelector(".count");
-    expect(line?.textContent?.replace(/\s+/g, " ").trim()).toBe(`${all} items · 4 KB`);
+    const line = pane().querySelector(".about");
+    expect(line?.textContent?.replace(/\s+/g, "")).toBe(`Testvault·${all}items·4KB`);
     // The dot is decoration only.
     expect(line?.querySelector(".sep")?.getAttribute("aria-hidden")).toBe("true");
   });
@@ -61,7 +61,8 @@ describe("empty detail pane", () => {
     await fake.emit("sessionChanged", { ...sessionStatus("unlocked"), fileStatus: { kind: "missing" } });
     await waitFor(() => expect(part("size")).toBeNull());
     expect(part("count")).not.toBeNull();
-    expect(pane().querySelector(".sep")).toBeNull();
+    // Only the dot between the name and the count is left.
+    expect(pane().querySelectorAll(".sep")).toHaveLength(1);
   });
 
   it("detail_empty_draws_the_app_key_as_an_outline", async () => {
@@ -83,14 +84,6 @@ describe("empty detail pane", () => {
     expect(part("count")).toBe(`${cards} ${cards === 1 ? "item" : "items"}`);
     // The file size belongs to the whole vault only.
     expect(part("size")).toBeNull();
-  });
-
-  it("detail_empty_security_has_no_count", async () => {
-    const user = userEvent.setup();
-    await openVault();
-    await user.click(screen.getByRole("treeitem", { name: /^Security/ }));
-    await waitFor(() => expect(part("title")).toBe("Security"));
-    expect(part("count")).toBeNull();
   });
 
   it("detail_empty_shows_the_group_emoji_or_a_folder_with_name_and_count", async () => {

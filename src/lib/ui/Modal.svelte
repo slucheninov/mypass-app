@@ -11,6 +11,7 @@
     subtitle,
     backdropCloses = true,
     focusDialog = false,
+    width,
   }: {
     open: boolean;
     title: string;
@@ -25,6 +26,8 @@
     backdropCloses?: boolean;
     /** Focus the dialog itself, not its first control: for a dialog nobody asked for, where a stray key must not press a button. */
     focusDialog?: boolean;
+    /** A fixed width in px (narrower in a small window), for a sheet with a form or a list. */
+    width?: number;
   } = $props();
 
   const uid = $props.id();
@@ -37,7 +40,8 @@
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
   function focusables(): HTMLElement[] {
-    return dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)) : [];
+    // Roving tab lists and trees have controls that are focusable only with their arrow keys.
+    return dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => item.tabIndex >= 0) : [];
   }
 
   // Capture the opener when the dialog opens, move focus inside, restore it on close or destroy.
@@ -95,6 +99,8 @@
     <div
       class="dialog"
       class:roomy={icon !== undefined}
+      style:max-width={width === undefined ? undefined : "none"}
+      style:width={width === undefined ? undefined : `min(${width}px, calc(100vw - 32px))`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -124,22 +130,32 @@
     align-items: center;
     justify-content: center;
     background: var(--overlay);
+    animation: appear var(--motion);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
   .dialog {
     min-width: 320px;
-    max-width: min(560px, calc(100vw - 32px));
+    max-width: min(440px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     display: flex;
     flex-direction: column;
-    background: var(--bg);
-    border-radius: 10px;
+    background: var(--popover);
+    border-radius: var(--radius-sheet);
     box-shadow: var(--shadow);
+  }
+  /* The dialog itself takes the focus only when nothing inside does; it is not a control. */
+  .dialog:focus {
+    outline: none;
   }
   .header {
     display: flex;
     align-items: center;
     gap: var(--space-6);
-    padding: 16px 20px 8px;
+    padding: 18px 20px 8px;
   }
   .header-icon {
     display: flex;
@@ -171,8 +187,7 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-4);
-    padding: 12px 20px;
-    border-top: var(--sep);
+    padding: 12px 20px 16px;
   }
   .roomy .header {
     padding: var(--space-8) var(--space-8) var(--space-6);

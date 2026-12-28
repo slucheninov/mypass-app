@@ -71,7 +71,6 @@ function sendPopupMessage(message) {
 }
 
 const EMPTY_LIST_TITLE_TEXT = i18n.t('emptyListTitle');
-const LIST_HEADER_TEXT = i18n.t('listHeader');
 const FAVORITES_HEADER_TEXT = i18n.t('categoryFavorites');
 const NO_FAVORITES_TEXT = i18n.t('noFavorites');
 const NO_ITEMS_TEXT = i18n.t('noItems');
@@ -315,6 +314,10 @@ function shouldShowTotpCircle(hasTotp) {
 
 /// Shared by the ordinary credential list and the passkey picker rows, so the two
 /// surfaces that can name "this entry has a passkey" always agree on markup/class.
+const PASSKEY_GLYPH = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor"'
+  + ' stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.75" cy="5.25" r="3"/>'
+  + '<path d="M8.6 7.4 3 13v-2m2 0h2"/></svg>';
+
 function buildPasskeyBadgeElement() {
   const badge = document.createElement('span');
   badge.className = 'passkey-badge';
@@ -423,7 +426,7 @@ function buildTotpRingSvg() {
   ringCircle.setAttribute('cy', '16');
   ringCircle.setAttribute('r', '14');
   ringCircle.setAttribute('fill', 'none');
-  ringCircle.setAttribute('stroke', '#34c759');
+  ringCircle.setAttribute('stroke', 'currentColor');
   ringCircle.setAttribute('stroke-width', '2');
   ringCircle.setAttribute('stroke-linecap', 'round');
   ringCircle.setAttribute('transform', 'rotate(-90 16 16)');
@@ -431,15 +434,26 @@ function buildTotpRingSvg() {
   const initialFraction = totpRemainingFraction(Date.now(), TOTP_RING_PERIOD_SECONDS);
   ringCircle.style.strokeDashoffset = String(totpRingDashOffset(initialFraction, TOTP_RING_CIRCUMFERENCE));
 
+  const track = document.createElementNS(SVG_NS, 'circle');
+  track.setAttribute('cx', '16');
+  track.setAttribute('cy', '16');
+  track.setAttribute('r', '14');
+  track.setAttribute('fill', 'none');
+  track.setAttribute('class', 'totp-track');
+  track.setAttribute('stroke-width', '2');
+  ring.appendChild(track);
   ring.appendChild(ringCircle);
   return { ring, ringCircle };
 }
 
+let totpLabelSequence = 0;
+
 function buildTotpCircleElement(credential, url) {
-  const circle = document.createElement('div');
+  const circle = document.createElement('button');
+  circle.type = 'button';
   circle.className = 'totp-circle';
-  circle.setAttribute('role', 'button');
-  circle.setAttribute('aria-label', i18n.t('totpCircleLabel'));
+  circle.setAttribute('aria-label', i18n.t('showVerificationCode'));
+  circle.title = i18n.t('showVerificationCode');
 
   const requestTotp = () => new Promise((resolve, reject) => {
     chrome.runtime.sendMessage({ type: 'getTotp', id: credential.id, url }, (response) => {
@@ -451,16 +465,20 @@ function buildTotpCircleElement(credential, url) {
     });
   });
 
-  // The ring lives underneath as its own SVG (pointer-events: none, so it never
-  // intercepts clicks) and the digits/"Copied" text live in a sibling label span
-  // above it — kept separate so revealing/hiding the code (which replaces
-  // textContent) never wipes out the ring.
+  // The digits sit beside the ring. Updating the label leaves the ring in place.
   const { ring, ringCircle } = buildTotpRingSvg();
   circle.appendChild(ring);
 
   const label = document.createElement('span');
   label.className = 'totp-circle-label';
+  label.id = 'totp-value-' + ++totpLabelSequence;
+  circle.setAttribute('aria-describedby', label.id);
   circle.appendChild(label);
+  const idle = document.createElement('span');
+  idle.className = 'totp-circle-idle';
+  idle.textContent = i18n.t('code');
+  idle.setAttribute('aria-hidden', 'true');
+  circle.appendChild(idle);
 
   createTotpCircleController(circle, requestTotp, { textEl: label });
 
@@ -601,11 +619,13 @@ if (typeof document !== 'undefined') {
 
   const emptyPanel = document.getElementById('empty-panel');
   const emptyTitleEl = document.getElementById('empty-title');
+  const emptyAddLogin = document.getElementById('empty-add-login');
+  const browseScope = document.getElementById('browse-scope');
+  const copyStatus = document.getElementById('copy-status');
   emptyTitleEl.textContent = EMPTY_LIST_TITLE_TEXT;
 
   const listPanel = document.getElementById('list-panel');
   const listHeaderEl = document.getElementById('list-header');
-  listHeaderEl.textContent = LIST_HEADER_TEXT;
   const listEl = document.getElementById('list');
   const socialRow = document.getElementById('site-social-sign-in');
   const socialMark = document.getElementById('site-social-sign-in-mark');
@@ -681,6 +701,18 @@ if (typeof document !== 'undefined') {
   // the section must only appear once a real 2FA candidate is in context.
   addTotpSection.hidden = true;
 
+  const hostedCardOpen = document.getElementById('hosted-card-open');
+  const hostedCardPanel = document.getElementById('hosted-card-panel');
+  const hostedCardStatus = document.getElementById('hosted-card-status');
+  const hostedCardOptions = document.getElementById('hosted-card-options');
+  let hostedCardView = 0;
+  let hostedCardPort = null;
+  let currentTabId = null;
+  let currentDocumentId = null;
+  let hostedCardScan = 0;
+  let hostedCardCandidate = false;
+  let hostedCardActionAllowed = false;
+
   const generatePasswordSection = document.getElementById('generate-password-section');
   const generatePasswordBtn = document.getElementById('generate-password-btn');
   const generatePasswordErrorEl = document.getElementById('generate-password-error');
@@ -722,7 +754,8 @@ if (typeof document !== 'undefined') {
     passkeyReplacePanel,
     passkeyUsePanel,
     passkeyPickerPanel,
-    promptPanel
+    promptPanel,
+    hostedCardPanel
   ];
 
   const PASSKEY_PANELS = ['passkey-failure', 'passkey-checking', 'passkey-save', 'passkey-replace', 'passkey-use', 'passkey-picker'];
@@ -819,7 +852,14 @@ if (typeof document !== 'undefined') {
     for (const section of PANEL_SECTIONS) {
       section.hidden = true;
     }
-    if (name === 'locked') {
+    hostedCardActionAllowed = name !== 'hosted-card' && !PASSKEY_PANELS.includes(name) && name !== 'prompt';
+    hostedCardOpen.hidden = !hostedCardActionAllowed || !hostedCardCandidate;
+    if (name !== 'hosted-card') {
+      hostedCardView++;
+      hostedCardPort?.disconnect();
+      hostedCardPort = null;
+    }
+    if (name === 'locked' || name === 'hosted-card') {
       addTotpSection.hidden = true;
       generatePasswordSection.hidden = true;
     }
@@ -832,17 +872,25 @@ if (typeof document !== 'undefined') {
     document.getElementById('site-passkey-hint').hidden = true;
     hideSocialSignIn();
     const browse = name === 'credential-list' || name === 'empty';
+    const enteringBrowse = browse && browserChrome.hidden;
     browserChrome.hidden = !browse;
     vaultSearch.hidden = !browse;
+    if (enteringBrowse) vaultSearch.focus?.({ preventScroll: true });
+    emptyAddLogin.hidden = true;
     addEntryBtn.hidden = !browse;
     moreMenuBtn.hidden = !browse;
     categoryWrap.hidden = !browse;
     if (!browse) {
       closeHeaderMenus();
       lockErrorEl.hidden = true;
-      categoryMenu.hidden = true;
+      closeCategoryMenu();
+      browseScope.textContent = '';
     }
     switch (name) {
+      case 'hosted-card':
+        hostedCardPanel.hidden = false;
+        document.getElementById('hosted-card-title').focus?.();
+        break;
       case 'prompt':
         promptPanel.hidden = false;
         break;
@@ -946,6 +994,178 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  // The action stays out of ordinary pages. Eligibility here uses only browser navigation
+  // metadata, so opening the popup sends no discovery messages to page scripts.
+  async function refreshHostedCardAction() {
+    const scan = ++hostedCardScan;
+    if (currentTabId === null || !chrome.webNavigation?.getAllFrames) return;
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: currentTabId }).catch(() => null);
+    if (scan !== hostedCardScan) return;
+    const topUrl = frames?.find(frame => frame.frameId === 0)?.url;
+    const topOrigin = popupUrlMatch.isHttpsAddressPage(topUrl) ? new URL(topUrl).origin : null;
+    hostedCardCandidate = topOrigin !== null && frames.some(frame => frame.frameId > 0
+      && popupUrlMatch.isHttpsAddressPage(frame.url) && new URL(frame.url).origin !== topOrigin);
+    hostedCardOpen.hidden = !hostedCardActionAllowed || !hostedCardCandidate;
+  }
+
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId }) => {
+    if (tabId === currentTabId) void refreshHostedCardAction();
+  });
+
+  function sendHostedCardMessage(port, message) {
+    return new Promise(resolve => {
+      function finish(result) {
+        port.onMessage.removeListener(finish);
+        port.onDisconnect.removeListener(disconnected);
+        resolve(result);
+      }
+      function disconnected() {
+        void chrome.runtime.lastError;
+        finish(null);
+      }
+      port.onMessage.addListener(finish);
+      port.onDisconnect.addListener(disconnected);
+      try { port.postMessage(message); } catch { finish(null); }
+    });
+  }
+
+  function hostedCardButton(className, text, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener('click', event => { if (event.isTrusted && !button.disabled) action(); });
+    return button;
+  }
+
+  function hostedCardText(parent, text, className = '') {
+    const line = document.createElement('span');
+    line.className = className;
+    line.textContent = text;
+    parent.appendChild(line);
+  }
+
+  function appendHostedCardHost(parent, label, host, className) {
+    const row = document.createElement('span');
+    row.className = className;
+    const caption = document.createElement('span');
+    caption.className = 'hosted-card-host-label';
+    caption.textContent = label;
+    const value = document.createElement('bdi');
+    value.className = 'hosted-card-host-value';
+    value.textContent = host;
+    row.appendChild(caption);
+    row.appendChild(value);
+    parent.appendChild(row);
+  }
+
+  function appendHostedCardRecipient(parent, group) {
+    appendHostedCardHost(parent, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
+    for (const host of group.via) appendHostedCardHost(parent, i18n.t('hostedCardVia'), host, 'hosted-card-via');
+  }
+
+  function hostedCardFields(group) {
+    const labels = {
+      number: i18n.t('hostedCardNumber'), holder: i18n.t('hostedCardHolder'),
+      expiry: i18n.t('hostedCardExpiry'), expMonth: i18n.t('hostedCardMonth'),
+      expYear: i18n.t('hostedCardYear'), cvc: i18n.t('hostedCardCvc'),
+    };
+    return group.kinds.map(kind => labels[kind]).join(', ');
+  }
+
+  function renderHostedCardRows(view, context, group) {
+    hostedCardOptions.replaceChildren();
+    const hosts = document.createElement('div');
+    hosts.className = 'hosted-card-hosts';
+    hosts.id = 'hosted-card-hosts';
+    appendHostedCardHost(hosts, i18n.t('hostedCardTop'), context.topHost, 'hosted-card-top');
+    appendHostedCardRecipient(hosts, group);
+    hostedCardOptions.appendChild(hosts);
+    hostedCardText(hostedCardOptions, i18n.t('hostedCardFields', hostedCardFields(group)));
+    if (group.frames > 1) hostedCardText(hostedCardOptions, i18n.t('hostedCardSplit', group.frames));
+    hostedCardStatus.className = 'panel-helper';
+    hostedCardStatus.textContent = i18n.t('hostedCardChoose');
+    const buttons = context.cards.map(card => {
+      const cardTitle = [card.brand, '•••• ' + card.last4].join(' ');
+      const button = hostedCardButton('credential-row hosted-card-choice', '', async () => {
+        for (const button of buttons) button.disabled = true;
+        hostedCardStatus.textContent = i18n.t('hostedCardChecking');
+        const result = await sendHostedCardMessage(hostedCardPort, {
+          type: 'fillHostedCard', token: context.token, groupId: group.id, id: card.id,
+        });
+        if (view !== hostedCardView) return;
+        hostedCardOptions.replaceChildren();
+        hostedCardStatus.textContent = result?.type === 'hostedCardFilled'
+          ? i18n.t('hostedCardFilled') : hostedCardFailure(result);
+      });
+      const tile = buildLetterAvatarElement(card.brand);
+      tile.setAttribute('aria-hidden', 'true');
+      button.appendChild(tile);
+      const text = document.createElement('span');
+      text.className = 'credential-text';
+      for (const [value, className] of [[cardTitle, 'credential-title'], [card.holder, 'credential-username']]) {
+        if (!value) continue;
+        const line = document.createElement('span');
+        line.className = className;
+        line.textContent = value;
+        text.appendChild(line);
+      }
+      button.appendChild(text);
+      const fill = document.createElement('span');
+      fill.className = 'btn-primary';
+      fill.textContent = i18n.t('fill');
+      button.appendChild(fill);
+      button.setAttribute('aria-label', [fill.textContent, cardTitle, card.holder].filter(Boolean).join(': '));
+      button.setAttribute('aria-describedby', hosts.id);
+      return button;
+    });
+    buttons.forEach(button => hostedCardOptions.appendChild(button));
+    buttons[0]?.focus?.({ preventScroll: true });
+  }
+
+  function hostedCardFailure(result) {
+    if (result?.type === 'locked') return LOCKED_TITLE_TEXT;
+    if (result?.type === 'pairingRequired') return i18n.t('addressConnectAgain');
+    return i18n.t('hostedCardUnavailable');
+  }
+
+  hostedCardOpen.addEventListener('click', async event => {
+    if (!event.isTrusted || !showPanel('hosted-card')) return;
+    const view = ++hostedCardView;
+    browseRequestId++;
+    hostedCardOptions.replaceChildren();
+    hostedCardStatus.textContent = i18n.t('hostedCardChecking');
+    const [tab] = await new Promise(resolve => chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+      resolve(chrome.runtime.lastError ? [] : tabs);
+    }));
+    if (view !== hostedCardView) return;
+    if (tab) hostedCardPort = chrome.runtime.connect({ name: 'hostedCardPopup' });
+    const result = tab && await sendHostedCardMessage(hostedCardPort, { type: 'prepareHostedCard', tabId: tab.id });
+    if (view !== hostedCardView) return;
+    if (result?.type !== 'hostedCardChoices' || !result.cards.length) {
+      hostedCardStatus.textContent = hostedCardFailure(result);
+    } else if (result.groups.length === 1) {
+      renderHostedCardRows(view, result, result.groups[0]);
+    } else {
+      hostedCardStatus.textContent = i18n.t('hostedCardChooseRecipient');
+      appendHostedCardHost(hostedCardOptions, i18n.t('hostedCardTop'), result.topHost, 'hosted-card-top');
+      for (const group of result.groups) {
+        const recipient = hostedCardButton('btn-secondary address-fill-option hosted-card-recipient', '',
+          () => renderHostedCardRows(view, result, group));
+        appendHostedCardRecipient(recipient, group);
+        hostedCardText(recipient, hostedCardFields(group), 'hosted-card-host-label');
+        hostedCardOptions.appendChild(recipient);
+      }
+    }
+  });
+  document.getElementById('hosted-card-back').addEventListener('click', () => {
+    hostedCardView++;
+    hostedCardPort?.disconnect();
+    hostedCardPort = null;
+    hostedCardOptions.replaceChildren();
+    reloadCurrentContext();
+  });
+
   function addressFillError(response) {
     if (response && response.type === 'locked') return i18n.t('addressUnlockAgain');
     if (response && response.type === 'pairingRequired') return i18n.t('addressConnectAgain');
@@ -967,6 +1187,7 @@ if (typeof document !== 'undefined') {
     const requestId = ++browseRequestId;
     listEl.innerHTML = '';
     listHeaderEl.textContent = i18n.t('addressChecking');
+    listHeaderEl.hidden = false;
     const chooser = document.createElement('li');
     chooser.className = 'address-fill-chooser';
     listEl.appendChild(chooser);
@@ -1057,6 +1278,7 @@ if (typeof document !== 'undefined') {
     const requestId = ++browseRequestId;
     listEl.innerHTML = '';
     listHeaderEl.textContent = i18n.t('addressPickerHeader', credential.title);
+    listHeaderEl.hidden = false;
     chrome.runtime.sendMessage({ type: 'getIdentityList' }, (response) => {
       void chrome.runtime.lastError;
       if (requestId !== browseRequestId) return;
@@ -1102,60 +1324,124 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  function rowCopyButton(label, title, read, code = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'row-copy';
+    button.title = label;
+    button.setAttribute('aria-label', [label, title].filter(Boolean).join(': '));
+    button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">'
+      + (code ? '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.5V8l2.5 1.5"/>'
+        : '<rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5V3.75A1.5 1.5 0 0 0 9.25 2.25h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5H5"/>')
+      + '</svg>';
+    button.addEventListener('click', async event => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      try {
+        const value = await read();
+        if (!value) throw new Error('Nothing to copy');
+        await navigator.clipboard.writeText(value);
+        copyStatus.textContent = i18n.t('copied');
+      } catch {
+        copyStatus.textContent = i18n.t('copyFailed');
+      }
+    });
+    return button;
+  }
+
   renderCredentials = function (credentials, url, options) {
     listOwnedByTotpPicker = false;
+    copyStatus.textContent = '';
     const openSavedUrl = !!(options && options.openSavedUrl);
     listEl.innerHTML = '';
     credentials.forEach((credential) => {
       const item = document.createElement('li');
-      item.className = 'credential-row' + (options && options.identifierOffer ? ' credential-row-unsaved' : '');
+      item.className = 'credential-row entry-row' + (options && options.identifierOffer ? ' credential-row-unsaved' : '');
 
       item.appendChild(buildLetterAvatarElement(credential.title));
 
       const textCol = document.createElement('div');
       textCol.className = 'credential-text';
 
+      const heading = document.createElement('div');
+      heading.className = 'credential-heading';
       const title = document.createElement('div');
       title.className = 'credential-title';
       title.textContent = credential.title;
-      textCol.appendChild(title);
+      title.title = credential.title;
+      heading.appendChild(title);
 
+      const indicators = document.createElement('span');
+      indicators.className = 'credential-indicators';
+      const mark = providerMark(credential.signInProvider);
+      if (mark) {
+        mark.title = mark.getAttribute('aria-label');
+        mark.style.backgroundColor = '';
+        if (credential.signInProvider === 'passkey') mark.innerHTML = PASSKEY_GLYPH;
+        indicators.appendChild(mark);
+      }
+      if (credential.hasPasskey && credential.signInProvider !== 'passkey') {
+        const badge = buildPasskeyBadgeElement();
+        badge.innerHTML = PASSKEY_GLYPH;
+        badge.title = i18n.t('passkeyBadge');
+        badge.setAttribute('role', 'img');
+        badge.setAttribute('aria-label', badge.title);
+        indicators.appendChild(badge);
+      }
+      if (indicators.children.length) heading.appendChild(indicators);
+      textCol.appendChild(heading);
+
+      const subline = document.createElement('div');
+      subline.className = 'credential-subline';
       if (credential.username) {
         const username = document.createElement('div');
         username.className = 'credential-username';
         username.textContent = credential.username;
-        textCol.appendChild(username);
+        username.title = credential.username;
+        subline.appendChild(username);
       }
 
       item.appendChild(textCol);
-      const mark = providerMark(credential.signInProvider);
-      if (mark) item.appendChild(mark);
 
       const identity = credential.entryType === 'Address' || credential.entryType === 'Person';
-      if (identity) {
-        item.tabIndex = 0;
-        item.setAttribute('role', 'button');
-        item.setAttribute('aria-label', i18n.t(credential.entryType === 'Person' ? 'personFillAria' : 'addressFillAria',
-          credential.title));
-        item.addEventListener('keydown', (event) => {
-          if (event.isTrusted && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            beginAddressFill(credential);
-          }
-        });
-      }
-
+      const activate = (event) => {
+        if (identity) {
+          if (event.isTrusted) beginAddressFill(credential);
+        } else if (openSavedUrl) {
+          openSavedEntry(credential, !!options.passkeyOnly);
+        } else {
+          chrome.runtime.sendMessage({
+            type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId,
+            ...(currentDocumentId && { popupDocumentId: currentDocumentId }),
+          }, () => window.close());
+        }
+      };
       const totpUrl = openSavedUrl ? credential.url : url;
-      if (shouldShowTotpCircle(credential.hasTotp) && isSiteUrl(totpUrl)) {
-        item.appendChild(buildTotpCircleElement(credential, totpUrl));
+      const hasCode = shouldShowTotpCircle(credential.hasTotp) && isSiteUrl(totpUrl);
+      const actions = document.createElement('div');
+      actions.className = 'credential-actions';
+      const canActivate = identity || !openSavedUrl || isSiteUrl(credential.url);
+      if (canActivate) {
+        const action = document.createElement('button');
+        const label = identity || !openSavedUrl ? i18n.t('fill')
+          : options.passkeyOnly ? i18n.t('openSite') : i18n.t('openAndFill');
+        action.type = 'button';
+        action.className = 'btn-primary row-primary';
+        action.textContent = label;
+        action.setAttribute('aria-label', identity
+          ? i18n.t(credential.entryType === 'Person' ? 'personFillAria' : 'addressFillAria', credential.title)
+          : [label, credential.title, credential.username].filter(Boolean).join(': '));
+        action.addEventListener('click', event => {
+          event.stopPropagation();
+          activate(event);
+        });
+        actions.appendChild(action);
+        item.className += ' has-row-action';
       }
-
-      if (credential.hasPasskey) {
-        item.appendChild(buildPasskeyBadgeElement());
-      }
+      item.addEventListener('click', activate);
 
       if (credential.entryType === 'Person') {
-        // The secondary control of a person row: fill with another address than the default.
+        // A person row can fill with another address than the default.
         const more = document.createElement('button');
         more.type = 'button';
         more.className = 'person-address-picker';
@@ -1165,26 +1451,22 @@ if (typeof document !== 'undefined') {
           event.stopPropagation();
           if (event.isTrusted) beginAddressPicker(credential);
         });
-        more.addEventListener('keydown', (event) => event.stopPropagation());
-        item.appendChild(more);
+        actions.appendChild(more);
       }
 
-      item.addEventListener('click', (event) => {
-        if (identity) {
-          if (event.isTrusted) beginAddressFill(credential);
-          return;
-        }
-        if (openSavedUrl) {
-          openSavedEntry(credential, !!(options && options.passkeyOnly));
-          return;
-        }
-        chrome.runtime.sendMessage(
-          { type: 'fillCredential', id: credential.id, url },
-          () => {
-            window.close();
-          }
-        );
-      });
+      if ((!credential.entryType || credential.entryType === 'Login') && credential.username) {
+        actions.appendChild(rowCopyButton(i18n.t('copyUsername'), credential.title, () => credential.username));
+      }
+      if (hasCode) {
+        actions.appendChild(rowCopyButton(i18n.t('copyVerificationCode'), credential.title, async () => {
+          const response = await sendPopupMessage({ type: 'getTotp', id: credential.id, url: totpUrl });
+          return response?.type === 'totp' ? response.code : '';
+        }, true));
+      }
+      if (actions.children.length) item.appendChild(actions);
+
+      if (hasCode) subline.appendChild(buildTotpCircleElement(credential, totpUrl));
+      if (subline.children.length) textCol.appendChild(subline);
       listEl.appendChild(item);
     });
   };
@@ -1237,8 +1519,21 @@ if (typeof document !== 'undefined') {
     if (event.key === 'Enter' && !codeEntry.hidden) submitPairingCode();
   });
 
+  // Lets a fill follow this document when the page rewrites its URL while the popup is open.
+  async function rememberDocument(tabId, url) {
+    if (tabId === null || !chrome.webNavigation?.getFrame) return;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (frame?.url === url && tabId === currentTabId && url === currentTabUrl) currentDocumentId = frame.documentId;
+  }
+
   function loadForActiveTab(tab) {
     currentTabUrl = tab && isSiteUrl(tab.url) ? tab.url : null;
+    currentTabId = Number.isInteger(tab?.id) && popupUrlMatch.isHttpsAddressPage(currentTabUrl) ? tab.id : null;
+    currentDocumentId = null;
+    void rememberDocument(currentTabId, currentTabUrl);
+    hostedCardCandidate = false;
+    hostedCardOpen.hidden = true;
+    void refreshHostedCardAction();
     buildCategoryMenu();
     if (currentTabUrl) {
       requestPageTotpCandidate(tab.id);
@@ -1584,12 +1879,15 @@ if (typeof document !== 'undefined') {
         ? response.credentials
         : response.credentials.filter((entry) => entry.entryType !== 'Address' && entry.entryType !== 'Person');
       const browsing = popupContext.kind !== 'site';
-      listHeaderEl.textContent = browsing ? categoryTitle(popupContext.category) : LIST_HEADER_TEXT;
-      if (popupContext.kind === 'search') listHeaderEl.textContent = i18n.t('search');
+      browseScope.textContent = browsing ? i18n.t('scopeWholeVault') : new URL(popupContext.url).host;
+      listHeaderEl.textContent = '';
+      listHeaderEl.hidden = true;
       emptyTitleEl.textContent = emptyTitleForContext();
       if (credentials.length === 0) {
         listEl.innerHTML = '';
         showPanel('empty');
+        emptyAddLogin.hidden = popupContext.kind === 'search'
+          || (browsing && !['all', 'favorites', 'logins'].includes(popupContext.category));
         hideIdentifierOffer();
         if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
         return;
@@ -1795,10 +2093,12 @@ if (typeof document !== 'undefined') {
 
   function querySearch(query) {
     popupContext = { kind: 'search', query, category: selectedCategory };
+    categoryBtn.textContent = i18n.t('categoryFilter') + ' ▾';
+    buildCategoryMenu(null);
     sendBrowse({ type: 'searchEntries', query }, null);
   }
 
-  function buildCategoryMenu() {
+  function buildCategoryMenu(chosen = selectedCategory) {
     categoryMenu.innerHTML = '';
     BROWSER_CATEGORIES.forEach((category) => {
       if (category.id === 'thisSite' && !isSiteUrl(currentTabUrl)) return;
@@ -1806,8 +2106,11 @@ if (typeof document !== 'undefined') {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'category-option';
-      button.textContent = (category.id === selectedCategory ? '✓ ' : '') + category.title;
-      button.addEventListener('click', () => selectCategory(category.id));
+      button.textContent = (category.id === chosen ? '✓ ' : '') + category.title;
+      button.addEventListener('click', () => {
+        selectCategory(category.id);
+        categoryBtn.focus?.();
+      });
       categoryMenu.appendChild(button);
     });
   }
@@ -1815,7 +2118,7 @@ if (typeof document !== 'undefined') {
   function selectCategory(categoryId, options) {
     selectedCategory = categoryId;
     categoryBtn.textContent = categoryTitle(categoryId) + ' ▾';
-    categoryMenu.hidden = true;
+    closeCategoryMenu();
     if (!options || options.keepSearch !== true) vaultSearch.value = '';
     buildCategoryMenu();
     if (categoryId === 'thisSite' && isSiteUrl(currentTabUrl)) queryCredentials(currentTabUrl);
@@ -1929,7 +2232,7 @@ if (typeof document !== 'undefined') {
   }
 
   function openGenerator() {
-    categoryMenu.hidden = true;
+    closeCategoryMenu();
     closeHeaderMenus();
     const params = new URLSearchParams({ purpose: 'autofill' });
     if (isSiteUrl(currentTabUrl)) params.set('url', currentTabUrl);
@@ -1944,6 +2247,7 @@ if (typeof document !== 'undefined') {
     listOwnedByTotpPicker = true;
     hideIdentifierOffer();
     showPanel('credential-list');
+    browseScope.textContent = i18n.t('categoryThisSite');
     listEl.innerHTML = '';
     credentials.forEach((credential) => {
       const item = document.createElement('li');
@@ -1965,6 +2269,12 @@ if (typeof document !== 'undefined') {
         item.appendChild(badge);
       }
 
+      const choose = document.createElement('button');
+      choose.type = 'button';
+      choose.className = 'btn-primary';
+      choose.textContent = i18n.t('select');
+      choose.setAttribute('aria-label', credential.title);
+      item.appendChild(choose);
       item.addEventListener('click', () => {
         chrome.runtime.sendMessage(
           { type: 'proposeSaveTotp', url, otpauthOrSecret, entryId: credential.id },
@@ -2422,10 +2732,23 @@ if (typeof document !== 'undefined') {
 
   generatePasswordBtn.onclick = () => handleGeneratePasswordClick(currentTabUrl);
 
+  function closeCategoryMenu() {
+    categoryMenu.hidden = true;
+    categoryBtn.setAttribute('aria-expanded', 'false');
+  }
+
   buildAddEntryMenu();
+  emptyAddLogin.addEventListener('click', () => openAddEntry('Login'));
   categoryBtn.addEventListener('click', () => {
     closeHeaderMenus();
     categoryMenu.hidden = !categoryMenu.hidden;
+    categoryBtn.setAttribute('aria-expanded', String(!categoryMenu.hidden));
+  });
+  categoryWrap.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || categoryMenu.hidden) return;
+    event.preventDefault();
+    closeCategoryMenu();
+    categoryBtn.focus?.();
   });
   vaultSearch.addEventListener('input', () => {
     closeHeaderMenus();
@@ -2441,6 +2764,7 @@ if (typeof document !== 'undefined') {
     const inside = [addEntryBtn, addEntryMenu, moreMenuBtn, moreMenu, helpPopover]
       .some((node) => node.contains?.(event.target));
     if (!inside) closeHeaderMenus();
+    if (!categoryWrap.contains?.(event.target)) closeCategoryMenu();
   });
 
   function showMenuFeedback(text, success = false) {
@@ -2607,7 +2931,16 @@ if (typeof document !== 'undefined') {
     }
     ordinaryPopupInitialized = true;
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!pendingPasskeyOwnsPopup) loadForActiveTab(tabs[0]);
+      const tab = tabs[0];
+      if (!pendingPasskeyOwnsPopup) {
+        if (tab && !isSiteUrl(tab.url)) {
+          // A programmatic open from inline Unlock may not receive the activeTab URL grant.
+          chrome.runtime.sendMessage({ type: 'resolveInlineUnlockTab', tabId: tab.id }, (reply) => {
+            const resolved = !chrome.runtime.lastError && reply?.type === 'inlineUnlockTab';
+            if (!pendingPasskeyOwnsPopup) loadForActiveTab(resolved ? { ...tab, url: reply.url } : tab);
+          });
+        } else loadForActiveTab(tab);
+      }
       // Not awaited: the ordinary list shows at once and a pending prompt takes over when the
       // background answers, so a slow app lookup cannot delay the popup.
       requestPendingPrompt(false, tabs[0]);
@@ -2677,7 +3010,6 @@ if (typeof module !== 'undefined') {
     unlockWithDevice,
     startLaunchFlow,
     EMPTY_LIST_TITLE_TEXT,
-    LIST_HEADER_TEXT,
     FAVORITES_HEADER_TEXT,
     NO_FAVORITES_TEXT,
     isSiteUrl,

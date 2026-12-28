@@ -1,54 +1,50 @@
-/* Shared control size for the popup and the extension windows. */
-:root,
-html[data-theme="light"] {
-  --mp-control-height: 32px;
-  --mp-control-radius: 8px;
-  --mp-control-font: 13px;
+/* Extension document controls. Colour and scale come from shared/design.js. */
+:root {
+  --mp-control-height: var(--field-height);
+  --mp-control-radius: var(--radius);
+  --mp-control-font: var(--font-size-md);
   --mp-control-weight: 600;
-  --mp-blue: #007aff;
-  --mp-unlock-link: #0058b7;
-  --mp-bg: #ffffff;
-  --mp-text: #1d1d1f;
-  --mp-secondary: #6e6e73;
-  --mp-fill: #f5f5f7;
-  --mp-line: #d2d2d7;
-  --mp-hairline: #e5e5e7;
-  --mp-muted: #86868b;
-  --mp-control-bg: #ffffff;
-  --mp-accent-soft: #e8f2ff;
-  color-scheme: light;
+  --mp-bg: var(--bg);
+  --mp-text: var(--text);
+  --mp-secondary: var(--text-2);
+  --mp-fill: var(--canvas);
+  --mp-line: var(--control-border);
+  --mp-hairline: var(--separator);
+  --mp-muted: var(--text-2);
+  --mp-control-bg: var(--control-bg);
+  --mp-accent-soft: var(--selected-tint);
+  --mp-danger: var(--danger);
 }
 
-html[data-theme="dark"] {
-  --mp-unlock-link: #8cc8ff;
-  --mp-bg: #1c1c1e;
-  --mp-text: #f5f5f7;
-  --mp-secondary: #98989d;
-  --mp-fill: #2c2c2e;
-  --mp-line: #3a3a3c;
-  --mp-hairline: #3a3a3c;
-  --mp-muted: #98989d;
-  --mp-control-bg: #2c2c2e;
-  --mp-accent-soft: #1a3654;
-  color-scheme: dark;
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--font-size-md)/var(--line-height) var(--font);
+  -webkit-font-smoothing: antialiased;
 }
 
-@media (prefers-color-scheme: dark) {
-  html[data-theme="system"] {
-    --mp-unlock-link: #8cc8ff;
-    --mp-bg: #1c1c1e;
-    --mp-text: #f5f5f7;
-    --mp-secondary: #98989d;
-    --mp-fill: #2c2c2e;
-    --mp-line: #3a3a3c;
-    --mp-hairline: #3a3a3c;
-    --mp-muted: #98989d;
-    --mp-control-bg: #2c2c2e;
-    --mp-accent-soft: #1a3654;
-    color-scheme: dark;
-  }
+button, input, select, textarea { font: inherit; color: inherit; }
+input, select, textarea { accent-color: var(--accent); }
+::placeholder { color: var(--text-2); opacity: 1; }
+button { overflow-wrap: anywhere; }
+button:disabled { cursor: default; }
+:where(button, input, select, textarea, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+:where(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  min-height: var(--field-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--control-bg);
 }
 
-[hidden] {
-  display: none !important;
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

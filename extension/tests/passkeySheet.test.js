@@ -35,11 +35,11 @@ test('sheet_floats_at_top_right_and_enters_using_only_translation', () => {
   assert.match(card, /\bmax-width: calc\(100vw - 32px\);/);
   assert.match(card, /\bmax-height: calc\(100vh - 32px\);/);
   assert.match(card, /\boverflow-y: auto;/);
-  assert.match(card, /\bborder-radius: 14px;/);
-  assert.match(card, /\bborder: 1px solid var\(--border\);/);
+  assert.match(card, /\bborder-radius: var\(--radius-sheet\);/);
+  assert.match(card, /\bborder: var\(--sep\);/);
   assert.match(card, /\bbox-shadow:/);
   assert.doesNotMatch(card, /^\s*(?:inset|bottom|height|transform|scale|opacity|filter|backdrop-filter):/m);
-  assert.match(card, /\banimation: enter 180ms ease-out;/);
+  assert.match(card, /\banimation: enter var\(--motion\);/);
   const [, from, to] = cssText.match(/@keyframes enter\s*\{\s*from\s*\{([^}]*)\}\s*to\s*\{([^}]*)\}\s*\}/);
   assert.equal(from.trim(), 'transform: translateX(calc(100% + 16px));');
   assert.equal(to.trim(), 'transform: translateX(0);');
@@ -73,7 +73,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   single.elapsed(1);
   assert.equal(key(single.close, 'Tab', { isTrusted: false, shiftKey: true }).defaultPrevented, undefined);
   assert.equal(key(single.close, 'Tab', { shiftKey: true }).defaultPrevented, true);
-  assert.equal(shadow.activeElement, single.button('cancel'));
+  assert.equal(shadow.activeElement, approve);
   assert.equal(key(shadow.activeElement, 'Tab').defaultPrevented, true);
   assert.equal(shadow.activeElement, single.close);
   click(approve, false);
@@ -178,7 +178,7 @@ test('sheet_renders_get_create_and_trusted_cancel', () => {
   assert.equal(escapeDialog.getAttribute('tabindex'), '-1');
   assert.equal(escape.shadow.activeElement, escapeDialog);
   assert.equal(key(escapeDialog, 'Tab', { shiftKey: true }).defaultPrevented, true);
-  assert.equal(escape.shadow.activeElement, escape.button('cancel'));
+  assert.equal(escape.shadow.activeElement, escape.button('approve'));
   heading.dispatchEvent(event('pointerdown'));
   assert.equal(key(escapeDialog, 'Escape').defaultPrevented, true);
   expectAction(escape, 'passkeyCancelUI');

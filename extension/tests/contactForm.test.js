@@ -78,12 +78,16 @@ test('a person fill writes the names, the birthday as the mask shows it, the ema
   assert.equal(doc.getElementById('phoneNumber').value, '123 456 789', 'the +48 the menu shows is not typed twice');
 });
 
-test('a phone whose dial code differs from the country menu keeps its full number', () => {
-  const doc = parseHtml(DRIVER_DETAILS.replace('<option value="PL" selected>+48</option>', '<option value="PL">+48</option>'));
-  const selection = registration.selectionFor(doc, doc.getElementById('phoneNumber'));
-  registration.fillSelection(doc, selection, registration.personProfile(person, { ...address, countryCode: '', countryName: '' }), write);
-  assert.equal(doc.getElementById('country-code').value, 'ES');
-  assert.equal(doc.getElementById('phoneNumber').value, '+48 123 456 789');
+test('a dial menu is set to the code of the phone, and one with a conflicting code leaves the number empty', () => {
+  const unselected = DRIVER_DETAILS.replace('<option value="PL" selected>+48</option>', '<option value="PL">+48</option>');
+  const fill = (phone) => {
+    const doc = parseHtml(unselected);
+    const selection = registration.selectionFor(doc, doc.getElementById('phoneNumber'));
+    registration.fillSelection(doc, selection, registration.personProfile(person, { ...address, phone, countryCode: '', countryName: '' }), write);
+    return [doc.getElementById('country-code').value, doc.getElementById('phoneNumber').value];
+  };
+  assert.deepEqual(fill('+48 123 456 789'), ['PL', '123 456 789']);
+  assert.deepEqual(fill('+358 40 123456'), ['ES', '']);
 });
 
 test('fields named only by aria-labelledby or by the text right before them are classified', () => {

@@ -17,7 +17,7 @@ var mypassSocialSignIn = (function () {
     google: 'Google', facebook: 'Facebook', apple: 'Apple', microsoft: 'Microsoft', github: 'GitHub', x: 'X'
   };
   var PROVIDER_COLORS = {
-    google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
+    google: '#2563a8', facebook: '#1c5ba7', apple: '#1d1d1f', microsoft: '#116d96', github: '#24292f', x: '#000000'
   };
   var CREDENTIAL_MARKS = {
     passkey: { symbol: '⚿', color: '#315b77' },

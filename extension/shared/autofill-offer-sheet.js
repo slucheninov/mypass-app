@@ -82,14 +82,7 @@ var mypassAutofillOfferSheet = (function () {
       body.appendChild(rows);
       const actions = element('div');
       actions.setAttribute('class', 'actions');
-      if (model.rows.length === 1) {
-        const [row] = model.rows;
-        const label = t('autofillOfferSignIn');
-        const primary = button(actions, label, () => signIn(row),
-          { className: 'primary', needsVisibility: true });
-        primary.setAttribute('aria-label', [label, ...rowLabels(row)].join(', '));
-      }
-      button(actions, t('autofillOfferNever'), async () => {
+      button(actions, t('neverForThisSite'), async () => {
         // Keep only Close actionable while the profile storage write is pending.
         for (const control of shell.guardedButtons()) control.disabled = true;
         shell.clearGuardedButtons();
@@ -104,6 +97,13 @@ var mypassAutofillOfferSheet = (function () {
           body.appendChild(status);
         }
       }, { needsVisibility: true });
+      if (model.rows.length === 1) {
+        const [row] = model.rows;
+        const label = t('autofillOfferSignIn');
+        const primary = button(actions, label, () => signIn(row),
+          { className: 'primary', needsVisibility: true });
+        primary.setAttribute('aria-label', [label, ...rowLabels(row)].join(', '));
+      }
       body.appendChild(actions);
       active = { model, shell };
       return shell.start(beforeMount);

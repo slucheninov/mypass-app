@@ -5,6 +5,7 @@ use crate::{
         inner_header::InnerHeader,
         inner_stream::InnerStream,
         kdf::{derive_keys, CompositeKey},
+        limits::{MAX_VAULT_CONTENT_BYTES, MAX_VAULT_FILE_BYTES},
         outer_header::OuterHeader,
         reader::Reader,
         xml::decode,
@@ -56,16 +57,16 @@ impl Database {
     }
 
     pub fn save(&self, password: &SecretString) -> Result<Vec<u8>> {
-        self.save_with_field_limit(password, u32::MAX as usize)
+        self.save_with_limits(password, u32::MAX as usize, MAX_VAULT_CONTENT_BYTES)
     }
 
-    fn save_with_field_limit(&self, password: &SecretString, limit: usize) -> Result<Vec<u8>> {
-        use crate::format::{
-            inner_header::InnerStreamKind,
-            kdf::fill_random,
-            signature::Version,
-            xml::{encode, pool::AttachmentPool, validate_document},
-        };
+    fn save_with_limits(
+        &self,
+        password: &SecretString,
+        limit: usize,
+        content_limit: u64,
+    ) -> Result<Vec<u8>> {
+        use crate::format::{kdf::fill_random, signature::Version};
         validate_model(&self.root, 3, limit)?;
         crate::format::xml::validate_extras(
             &self.meta.extra,
@@ -78,23 +79,7 @@ impl Database {
                 .map(|d| d.deleted_at)
                 .chain(self.meta.custom_data.iter().filter_map(|c| c.last_modified)),
         )?;
-        let salt_len = match &self.settings.kdf {
-            KdfParams::Argon2 { salt, .. } => salt.len(),
-            KdfParams::AesKdf { seed, .. } => seed.len(),
-        };
-        check_field_len(salt_len, limit)?;
-        // Generated dictionaries have fixed names and scalar values; account for the entire
-        // containing field as well as its variable salt before allocating/serializing it.
-        let overhead = match self.settings.kdf {
-            KdfParams::Argon2 { .. } => 107,
-            KdfParams::AesKdf { .. } => 61,
-        };
-        check_field_len(
-            salt_len
-                .checked_add(overhead)
-                .ok_or_else(|| KdbxError::InvalidOperation("header field size".into()))?,
-            limit,
-        )?;
+        check_field_len(self.kdf_dictionary_len(), limit)?;
         for len in [32, self.settings.cipher.iv_len(), 64] {
             check_field_len(len, limit)?;
         }
@@ -105,13 +90,8 @@ impl Database {
         fill_random(&mut iv)?;
         let mut inner_key = Zeroizing::new(vec![0; 64]);
         fill_random(&mut inner_key)?;
-        let pool = AttachmentPool::collecting(&self.root);
-        let mut stream = InnerStream::new(InnerStreamKind::ChaCha20, &inner_key)?;
-        let xml = Zeroizing::new(encode::encode(self, &pool, &mut stream)?);
-        validate_document(xml.as_bytes())?;
-        if stream.is_failed() {
-            return Err(KdbxError::InvalidOperation("inner stream exhausted".into()));
-        }
+        // Before the expensive KDF: never write what `open` would refuse.
+        let plain = self.payload(inner_key, content_limit)?;
         let transformed = kdf.transform(&CompositeKey::from_password(password))?;
         let keys = derive_keys(&master_seed, &transformed);
         let header = OuterHeader {
@@ -131,20 +111,10 @@ impl Database {
         let mac = header_auth::header_hmac(&out, &keys.hmac_key_base);
         out.extend(sha);
         out.extend(mac);
-        let inner = InnerHeader {
-            stream: InnerStreamKind::ChaCha20,
-            stream_key: inner_key,
-            binaries: pool.binaries,
+        let compressed = match self.settings.compression {
+            Compression::None => plain,
+            Compression::Gzip => Zeroizing::new(compression::gzip(&plain)?),
         };
-        let mut plain = Zeroizing::new(inner.serialize());
-        plain.extend_from_slice(xml.as_bytes());
-        if plain.len() as u64 > crate::format::limits::MAX_DECOMPRESSED_LEN {
-            return Err(KdbxError::InvalidOperation("payload size".into()));
-        }
-        let compressed = Zeroizing::new(match self.settings.compression {
-            Compression::None => plain.to_vec(),
-            Compression::Gzip => compression::gzip(&plain)?,
-        });
         let encrypted = cipher::encrypt(
             self.settings.cipher,
             &keys.master_key,
@@ -152,7 +122,18 @@ impl Database {
             &compressed,
         )?;
         out.extend(block_stream::write(&encrypted, &keys.hmac_key_base, 0));
+        if out.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(KdbxError::VaultTooLarge);
+        }
         Ok(out)
+    }
+
+    pub(crate) fn kdf_dictionary_len(&self) -> usize {
+        // Generated dictionaries have fixed names and scalar values.
+        match &self.settings.kdf {
+            KdfParams::Argon2 { salt, .. } => salt.len().saturating_add(107),
+            KdfParams::AesKdf { seed, .. } => seed.len().saturating_add(61),
+        }
     }
 
     pub fn open(data: &[u8], password: &SecretString) -> Result<Self> {
@@ -165,6 +146,9 @@ impl Database {
         password: &SecretString,
         limits: KdfLimits,
     ) -> Result<Self> {
+        if data.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(KdbxError::VaultTooLarge);
+        }
         let (header, offset) = OuterHeader::parse(data)?;
         let raw = data
             .get(..offset)
@@ -191,10 +175,10 @@ impl Database {
             &header.encryption_iv,
             &encrypted,
         )?);
-        let plain = Zeroizing::new(match header.compression {
-            Compression::None => decrypted.to_vec(),
-            Compression::Gzip => compression::gunzip(&decrypted)?,
-        });
+        let plain = match header.compression {
+            Compression::None => decrypted,
+            Compression::Gzip => Zeroizing::new(compression::gunzip(&decrypted)?),
+        };
         let (inner, offset) = InnerHeader::parse(&plain)?;
         let mut stream = InnerStream::new(inner.stream, &inner.stream_key)?;
         let decoded = decode::decode(
@@ -229,7 +213,9 @@ fn check_field_len(len: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 fn validate_model(g: &Group, depth: usize, limit: usize) -> Result<()> {
-    if depth.saturating_sub(2) > crate::format::limits::MAX_GROUP_DEPTH {
+    // Imported groups can be deeper than the editing policy allows. The XML parser's cap
+    // applies to their actual serialized elements, including the Times children.
+    if depth.saturating_add(2) > crate::format::limits::MAX_XML_DEPTH {
         return Err(KdbxError::InvalidOperation("XML depth".into()));
     }
     crate::format::xml::validate_extras(&g.extra, depth, crate::format::xml::ParentKind::Group)?;
@@ -246,6 +232,59 @@ fn validate_model(g: &Group, depth: usize, limit: usize) -> Result<()> {
         validate_model(g, depth + 1, limit)?;
     }
     Ok(())
+}
+impl Database {
+    /// Checks the depth of the XML this model would write, including preserved elements.
+    pub fn check_xml_depth(&self) -> Result<()> {
+        ensure_xml_depth(self.xml_depth())
+    }
+
+    /// Refuses an edit after which the XML elements would nest deeper than the reader accepts.
+    /// Imported groups may leave no room for an entry or its history below them, and the save
+    /// would only fail later, with the edit already live. A vault that is already too deep
+    /// accepts edits that do not deepen it.
+    pub fn check_edit_depth(&self, previous: &Self) -> Result<()> {
+        let next = self.xml_depth();
+        ensure_xml_depth(next).or_else(|error| {
+            if next <= previous.xml_depth() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+    }
+
+    fn xml_depth(&self) -> usize {
+        group_xml_depth(&self.root, ROOT_GROUP_DEPTH)
+            .max(2 + crate::format::xml::extras_depth(&self.meta.extra))
+    }
+}
+fn ensure_xml_depth(depth: usize) -> Result<()> {
+    if depth > crate::format::limits::MAX_XML_DEPTH {
+        return Err(KdbxError::InvalidOperation("XML depth".into()));
+    }
+    Ok(())
+}
+/// `KeePassFile/Root/Group`.
+const ROOT_GROUP_DEPTH: usize = 3;
+/// The deepest element the model writes for a node at `depth` itself: `Times` and `String` have
+/// children, and custom data adds `CustomData/Item/Key`.
+fn node_xml_depth(depth: usize, custom_data: &[CustomDataItem], extra: &[crate::RawXml]) -> usize {
+    let known = if custom_data.is_empty() { 2 } else { 3 };
+    depth.saturating_add(known.max(crate::format::xml::extras_depth(extra)))
+}
+fn group_xml_depth(g: &Group, depth: usize) -> usize {
+    let entries = g.entries.iter().map(|e| entry_xml_depth(e, depth + 1));
+    let groups = g.groups.iter().map(|g| group_xml_depth(g, depth + 1));
+    entries
+        .chain(groups)
+        .fold(node_xml_depth(depth, &g.custom_data, &g.extra), usize::max)
+}
+fn entry_xml_depth(e: &Entry, depth: usize) -> usize {
+    e.history
+        .iter()
+        .map(|h| entry_xml_depth(h, depth + 2))
+        .fold(node_xml_depth(depth, &e.custom_data, &e.extra), usize::max)
 }
 fn validate_times(ts: impl Iterator<Item = Timestamp>) -> Result<()> {
     for t in ts {
@@ -656,18 +695,134 @@ mod save_tests {
             protected: false,
         });
         db.root.entries.push(e);
-        assert!(db.save_with_field_limit(&p, 129).is_ok());
+        assert!(db
+            .save_with_limits(&p, 129, MAX_VAULT_CONTENT_BYTES)
+            .is_ok());
         assert!(
-            matches!(db.save_with_field_limit(&p,128),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
+            matches!(db.save_with_limits(&p, 128, MAX_VAULT_CONTENT_BYTES),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
         );
     }
     #[test]
     fn kdf_dictionary_container_size_is_checked() {
         let db = make_db();
         let p = SecretString::from("p");
-        assert!(db.save_with_field_limit(&p, 93).is_ok());
+        assert!(db.save_with_limits(&p, 93, MAX_VAULT_CONTENT_BYTES).is_ok());
         assert!(
-            matches!(db.save_with_field_limit(&p,92),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
+            matches!(db.save_with_limits(&p, 92, MAX_VAULT_CONTENT_BYTES),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
+        );
+    }
+    /// Opening counts the bytes behind every reference, history included, so saving must too:
+    /// the deduplicated pool alone would let a vault out that never opens again.
+    #[test]
+    fn save_refuses_exactly_what_open_would_refuse() {
+        use crate::format::{
+            inner_header::InnerStreamKind,
+            xml::{decode::decode_with_limit, encode, pool::AttachmentPool},
+        };
+        let p = SecretString::from("p");
+        let mut db = make_db();
+        let mut e = Entry::new(Timestamp(0));
+        e.attachments.push(Attachment {
+            name: "a".into(),
+            data: vec![7; 10_000],
+            protected: false,
+        });
+        e.history.push(e.clone());
+        db.root.entries.push(e.clone());
+        e.uuid = uuid::Uuid::new_v4();
+        db.root.entries.push(e);
+        // Four references to one pooled binary.
+        let key = [1; 64];
+        let pool = AttachmentPool::collecting(&db.root);
+        let mut out = InnerStream::new(InnerStreamKind::ChaCha20, &key).unwrap();
+        let xml = encode::encode(&db, &pool, &mut out).unwrap();
+        assert!(
+            xml.len() + 10_000 < 39_999,
+            "the stored payload itself fits"
+        );
+        for (limit, fits) in [(39_999, false), (40_000, true)] {
+            let mut stream = InnerStream::new(InnerStreamKind::ChaCha20, &key).unwrap();
+            let opens = decode_with_limit(
+                xml.as_bytes(),
+                &pool.binaries,
+                &mut |v| stream.apply(v),
+                limit,
+            )
+            .is_ok();
+            assert_eq!(opens, fits, "open at {limit}");
+            assert_eq!(
+                db.check_size_within(limit).is_ok(),
+                fits,
+                "check at {limit}"
+            );
+            let saved = db.save_with_limits(&p, u32::MAX as usize, limit);
+            if fits {
+                assert_eq!(Database::open(&saved.unwrap(), &p).unwrap(), db);
+            } else {
+                assert_eq!(saved, Err(KdbxError::VaultTooLarge));
+            }
+        }
+    }
+    /// The stored payload (pool, inner header and XML) has the same cap, and the cheap bound in
+    /// front of the exact measurement never lets an oversized one through.
+    #[test]
+    fn size_check_and_save_agree_on_the_exact_payload() {
+        let p = SecretString::from("p");
+        let mut db = make_db();
+        let mut e = Entry::new(Timestamp(0));
+        e.set_field("Notes", &"\"&<".repeat(500), false);
+        e.set_field("Password", &"x".repeat(500), true);
+        e.attachments.push(Attachment {
+            name: "a".into(),
+            data: vec![7; 300],
+            protected: true,
+        });
+        db.root.entries.push(e);
+        let exact = db
+            .payload(Zeroizing::new(vec![0; 64]), u64::MAX)
+            .unwrap()
+            .len() as u64;
+        for (limit, fits) in [(exact - 1, false), (exact, true)] {
+            assert_eq!(db.check_size_within(limit).is_ok(), fits);
+            assert_eq!(
+                db.save_with_limits(&p, u32::MAX as usize, limit).is_ok(),
+                fits
+            );
+        }
+    }
+
+    #[test]
+    fn uncompressed_vault_over_the_gzip_limit_can_be_saved_again() {
+        let password = SecretString::from("p");
+        let mut original = make_db();
+        original.settings.compression = Compression::None;
+        original.root.name = "x".repeat(12_000);
+        let wire = original.save(&password).unwrap();
+        let mut opened = Database::open(&wire, &password).unwrap();
+        opened.meta.database_name = "Edited".into();
+
+        let gzip_limit = 10_000;
+        assert_eq!(opened.check_size_within(gzip_limit), Ok(()));
+        let edited = opened
+            .save_with_limits(&password, u32::MAX as usize, gzip_limit)
+            .unwrap();
+        let payload = opened
+            .payload(Zeroizing::new(vec![0; 64]), gzip_limit)
+            .unwrap();
+        assert_eq!(
+            opened.uncompressed_file_len(payload.len() as u64),
+            edited.len() as u64
+        );
+        assert_eq!(Database::open(&edited, &password).unwrap(), opened);
+
+        opened.settings.compression = Compression::Gzip;
+        assert_eq!(
+            opened.check_size_within(gzip_limit),
+            Err(KdbxError::VaultTooLarge)
+        );
+        assert_eq!(
+            opened.save_with_limits(&password, u32::MAX as usize, gzip_limit),
+            Err(KdbxError::VaultTooLarge)
         );
     }
     #[test]
@@ -702,6 +857,113 @@ mod save_tests {
         assert_eq!(Database::open(&wire, &p).unwrap(), db);
         db.root = make_chain(94);
         assert!(matches!(db.save(&p),Err(KdbxError::InvalidOperation(ref s)) if s=="XML depth"));
+    }
+
+    /// The groups of an imported vault may be deeper than new ones, which leaves no room for the
+    /// elements of an entry below them. Such an edit must be refused when it is made: accepted,
+    /// it would block every later save.
+    #[test]
+    fn an_edit_that_cannot_be_encoded_for_its_depth_is_refused() {
+        let password = SecretString::from("p");
+        for (groups, history, custom, fits) in [
+            (93, true, false, true),
+            (94, true, false, false),
+            (94, false, true, true),
+            (95, false, false, true),
+            (95, false, true, false),
+            (96, false, false, false),
+        ] {
+            let mut group = Group::new("leaf", Timestamp(0));
+            let leaf = group.uuid;
+            for _ in 1..groups {
+                let mut parent = Group::new("parent", Timestamp(0));
+                parent.groups.push(group);
+                group = parent;
+            }
+            let mut before = make_db();
+            before.root = group;
+            let mut after = before.clone();
+            let mut entry = Entry::new(Timestamp(0));
+            entry.set_field("Title", "t", false);
+            if history {
+                entry.history.push(entry.clone());
+            }
+            if custom {
+                entry.custom_data.push(CustomDataItem {
+                    key: "k".into(),
+                    value: "v".into(),
+                    last_modified: None,
+                });
+            }
+            after.add_entry(leaf, entry, Timestamp(0)).unwrap();
+            let case = (groups, history, custom);
+            assert_eq!(after.save(&password).is_ok(), fits, "{case:?}: save");
+            assert_eq!(
+                after.check_edit_depth(&before).is_ok(),
+                fits,
+                "{case:?}: edit"
+            );
+            // A vault that is already too deep still accepts edits that do not deepen it.
+            assert!(
+                after.check_edit_depth(&after).is_ok(),
+                "{case:?}: unchanged"
+            );
+            assert!(before.check_edit_depth(&after).is_ok(), "{case:?}: repair");
+        }
+    }
+
+    #[test]
+    fn an_edit_that_moves_preserved_xml_past_the_depth_limit_is_refused() {
+        let password = SecretString::from("p");
+        let mut before = make_db();
+        let root = before.root_id();
+        let mut parent = root;
+        for _ in 0..90 {
+            let group = Group::new("parent", Timestamp(0));
+            let id = group.uuid;
+            before.add_group(parent, group, Timestamp(0)).unwrap();
+            parent = id;
+        }
+        let mut entry = Entry::new(Timestamp(0));
+        entry.extra.push(crate::RawXml(format!(
+            "{}<Leaf/>{}",
+            "<Extra>".repeat(6),
+            "</Extra>".repeat(6)
+        )));
+        let id = entry.uuid;
+        before.add_entry(root, entry, Timestamp(0)).unwrap();
+        let before = Database::open(&before.save(&password).unwrap(), &password).unwrap();
+        let mut after = before.clone();
+        after.move_entry(id, parent, Timestamp(0)).unwrap();
+        assert!(after.save(&password).is_err());
+        assert!(after.check_edit_depth(&before).is_err());
+        assert!(after.check_edit_depth(&after).is_ok());
+        assert!(before.check_edit_depth(&after).is_ok());
+    }
+
+    #[test]
+    fn a_deep_group_tree_that_fits_the_xml_depth_can_be_resaved() {
+        let password = SecretString::from("p");
+        let mut db = make_db();
+        let mut group = Group::new("leaf", Timestamp(0));
+        for _ in 1..96 {
+            let mut parent = Group::new("parent", Timestamp(0));
+            parent.groups.push(group);
+            group = parent;
+        }
+        db.root = group;
+        // A 96-group document with normal group times reaches the XML reader's depth limit.
+        let plain = db
+            .payload(Zeroizing::new(vec![0; 64]), MAX_VAULT_CONTENT_BYTES)
+            .unwrap();
+        let (header, offset) = InnerHeader::parse(&plain).unwrap();
+        let decoded = decode::decode(&plain[offset..], &header.binaries, &mut |_| {}).unwrap();
+        assert_eq!(decoded.root, db.root);
+
+        assert_eq!(
+            Database::open(&db.save(&password).unwrap(), &password),
+            Ok(db)
+        );
     }
     #[test]
     fn unsafe_raw_extras_are_rejected_before_encoding() {

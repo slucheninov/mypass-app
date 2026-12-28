@@ -17,7 +17,8 @@ describe("vault location", () => {
     await renderMainApp({ session: "locked" }, (f) => (f.state.session.vaultPath = ICLOUD));
     const card = (await screen.findByRole("heading", { name: "Family.kdbx" })).closest("section") as HTMLElement;
     const node = location(card);
-    expect(node.getAttribute("title")).toBe(ICLOUD);
+    // The size and the date follow on their own lines.
+    expect(node.getAttribute("title")?.split("\n")[0]).toBe(ICLOUD);
     const visible = node.querySelector('[aria-hidden="true"]');
     expect(visible?.textContent).toBe("iCloud Drive/…/Shared");
     expect(within(node).getByText(ICLOUD).className).toContain("sr-only");
@@ -26,7 +27,7 @@ describe("vault location", () => {
   it("the_tray_unlock_card_shows_the_short_location", async () => {
     await renderTrayPanel({ session: "locked" }, (f) => (f.state.session.vaultPath = DROPBOX));
     const node = location(document.body);
-    expect(node.getAttribute("title")).toBe(DROPBOX);
+    expect(node.getAttribute("title")?.split("\n")[0]).toBe(DROPBOX);
     expect(node.querySelector('[aria-hidden="true"]')?.textContent).toBe("Dropbox/Vaults");
   });
 

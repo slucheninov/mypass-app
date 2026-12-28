@@ -3,6 +3,7 @@ import { mockWindows } from "@tauri-apps/api/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TotpDto } from "../lib/bindings";
 import { formatDate } from "../lib/i18n/format";
 import { setLanguage, t } from "../lib/i18n/index.svelte";
 import { startStores } from "../lib/stores";
@@ -48,6 +49,11 @@ async function open(fake: FakeBackend, id: string, title?: string) {
 const pane = () => screen.getByRole("region", { name: t("Details") });
 const row = (label: string) => within(pane()).getByRole("group", { name: label });
 const press = async (scope: HTMLElement, name: string) => userEvent.setup().click(within(scope).getByRole("button", { name }));
+/** Chooses an item of the pane's "More actions" menu. */
+const more = async (item: string) => {
+  await press(pane(), t("More actions"));
+  await userEvent.setup().click(await screen.findByRole("menuitem", { name: item }));
+};
 const revealCalls = (fake: FakeBackend) => calls(fake, "entryReveal");
 const text = () => document.body.textContent ?? "";
 
@@ -82,7 +88,7 @@ describe("login detail", () => {
     await press(row(t("Password")), "Reveal");
     await waitFor(() => expect(container.textContent).toContain(FIXTURE_LOGIN_PASSWORD));
     expect(revealCalls(fake)).toHaveLength(1);
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: github, field: { kind: "password" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: github, field: { kind: "password" }, expected: null });
     navigation.select("e-gitlab");
     await screen.findByRole("heading", { name: "GitLab" });
     expect(container.textContent).not.toContain(FIXTURE_LOGIN_PASSWORD);
@@ -183,7 +189,7 @@ describe("login detail", () => {
     expect(text()).not.toContain("k-12345");
     await press(row("API key"), "Reveal");
     await waitFor(() => expect(text()).toContain("k-12345"));
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-custom", field: { kind: "custom", key: "API key" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-custom", field: { kind: "custom", key: "API key" }, expected: null });
   });
 
   it("website_link_uses_opener_for_http_and_https_only", async () => {
@@ -200,7 +206,7 @@ describe("login detail", () => {
       { "plugin:opener|open_url": (p) => (opened.push(p), null) },
     );
     await open(fake, "e-urls");
-    const websites = row(t("Website"));
+    const websites = screen.getByTestId("websites");
     const links = within(websites).getAllByRole("link");
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://secure.test/a", "http://plain.test/"]);
     expect(websites.textContent).toContain("javascript:alert(1)");
@@ -217,7 +223,7 @@ describe("login detail", () => {
     await waitFor(() => expect(opened).toHaveLength(4));
     expect(await fireEvent.dragStart(links[0]!)).toBe(false);
 
-    await press(websites, "http://plain.test");
+    await press(websites, "plain.test");
     expect(calls(fake, "entryCopy").map((call) => call.args)).toEqual([
       { id: "e-urls", field: { kind: "urlAt", index: 3 } },
     ]);
@@ -248,7 +254,7 @@ describe("totp", () => {
   it("totp_has_no_copy_button_while_loading_or_after_a_failed_load", async () => {
     const fake = backend();
     let rejectCode!: (reason: unknown) => void;
-    const pending = new Promise<typeof fake.state.totp>((_, reject) => { rejectCode = reject; });
+    const pending = new Promise<TotpDto>((_, reject) => { rejectCode = reject; });
     fake.handlers.entryTotp = () => pending;
     await open(fake, github);
     const codeRow = within(row(t("One-time code")));
@@ -314,7 +320,7 @@ describe("header actions", () => {
     // Task 10 owns the modal; here the link shows the count and calls the callback.
     const fake = backend([{ id: "e-hist", title: "Hist", modified: 5, historyCount: 3 }]);
     const { onopenhistory } = await openWithHistory(fake, "e-hist");
-    await userEvent.setup().click(screen.getByRole("button", { name: "View history (3)" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "History (3)" }));
     expect(onopenhistory).toHaveBeenCalledWith("e-hist");
   });
 
@@ -323,10 +329,12 @@ describe("header actions", () => {
     await open(fake, "e-old");
     const buttons = within(pane()).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim());
     expect(buttons).toContain("Restore");
-    expect(buttons).toContain("Delete permanently");
     expect(buttons).not.toContain("Edit");
-    expect(buttons).not.toContain("Delete");
-    expect(within(pane()).queryByRole("button", { name: /Favorites/ })).toBeNull();
+    expect(within(pane()).queryByRole("button", { name: /Favorite/ })).toBeNull();
+    await press(pane(), "More actions");
+    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent?.trim());
+    expect(items).toEqual(["Restore to…", "Delete permanently"]);
+    await userEvent.setup().keyboard("{Escape}");
     await press(pane(), "Restore");
     await waitFor(() => expect(calls(fake, "entryRestore")).toHaveLength(1));
     expect(calls(fake, "entryRestore")[0]!.args).toEqual({ id: "e-old", groupId: null });
@@ -335,12 +343,12 @@ describe("header actions", () => {
   it("permanent_delete_from_the_bin_asks_first", async () => {
     const fake = backend();
     await open(fake, "e-old");
-    await press(pane(), "Delete permanently");
+    await more("Delete permanently");
     const dialog = await screen.findByRole("dialog");
     expect(calls(fake, "entryPurge")).toHaveLength(0);
     await userEvent.setup().click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(calls(fake, "entryPurge")).toHaveLength(0);
-    await press(pane(), "Delete permanently");
+    await more("Delete permanently");
     await userEvent.setup().click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete permanently" }));
     await waitFor(() => expect(calls(fake, "entryPurge")).toHaveLength(1));
     expect(calls(fake, "entryPurge")[0]!.args).toEqual({ id: "e-old" });
@@ -351,7 +359,7 @@ describe("header actions", () => {
     await open(fake, github);
     const before = within(screen.getByRole("listbox")).getAllByRole("option").map((o) => o.querySelector("[data-part='title']")?.textContent);
     expect(before[0]).toBe("GitHub");
-    await press(pane(), "Delete");
+    await more("Delete");
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(calls(fake, "entryDelete")).toHaveLength(1));
     expect(calls(fake, "entryDelete")[0]!.args).toEqual({ id: github });
@@ -365,8 +373,7 @@ describe("header actions", () => {
     const fake = backend();
     fake.state.recycleBinEnabled = false;
     await open(fake, github);
-    await waitFor(() => expect(within(pane()).getByRole("button", { name: "Delete permanently" })).toBeTruthy());
-    await press(pane(), "Delete permanently");
+    await more("Delete permanently");
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(calls(fake, "entryDelete")).toHaveLength(0);
   });
@@ -377,7 +384,7 @@ describe("header actions", () => {
     // The sidebar never answers, so the bin state stays unknown.
     fake.handlers.sidebarGet = () => new Promise(() => undefined);
     await open(fake, github);
-    await press(pane(), "Delete permanently");
+    await more("Delete permanently");
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(calls(fake, "entryDelete")).toHaveLength(0);
   });
@@ -458,7 +465,7 @@ describe("address, card, files", () => {
     expect(revealCalls(fake)).toHaveLength(0);
     await press(row(t("Security code")), "Reveal");
     await waitFor(() => expect(text()).toContain(FIXTURE_CARD_CVV));
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-visa", field: { kind: "cardCvv" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-visa", field: { kind: "cardCvv" }, expected: null });
     expect(text()).not.toContain(FIXTURE_CARD_NUMBER);
     await press(row(t("Card number")), "Reveal");
     await waitFor(() => expect(text()).toContain(FIXTURE_CARD_NUMBER));
@@ -687,7 +694,7 @@ describe("large type", () => {
 describe("change website", () => {
   async function openSheet(fake: FakeBackend) {
     await open(fake, github);
-    await press(row(t("Website")), "Change…");
+    await press(screen.getByTestId("websites"), "Change…");
     return screen.findByRole("dialog", { name: "Websites" });
   }
 
@@ -710,7 +717,7 @@ describe("change website", () => {
     await waitFor(() => expect(navigation.editModel).toBeNull());
     expect(navigation.presentation).toBe("browse");
     expect(screen.queryByRole("dialog", { name: "Websites" })).toBeNull();
-    await waitFor(() => expect(within(row(t("Website"))).getAllByRole("link")).toHaveLength(2));
+    await waitFor(() => expect(within(screen.getByTestId("websites")).getAllByRole("link")).toHaveLength(2));
   });
 
   it("the_match_mode_is_part_of_the_change", async () => {
@@ -727,7 +734,7 @@ describe("change website", () => {
     const dialog = await openSheet(fake);
     const user = userEvent.setup();
     await user.click(within(dialog).getByRole("button", { name: "Add Website" }));
-    await user.click(within(dialog).getAllByRole("button", { name: "Remove" })[0]!);
+    await user.click(within(dialog).getAllByRole("button", { name: "Remove website" })[0]!);
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "entrySave")).toHaveLength(1));
     expect(calls(fake, "entrySave")[0]!.args.model.urls).toEqual([]);
@@ -785,6 +792,126 @@ describe("accessibility", () => {
     const fake = backend();
     await open(fake, "e-visa");
     await expectNoAxeViolations(document.body);
+  });
+});
+
+describe("more actions", () => {
+  it("duplicate_clones_the_entry_and_selects_the_copy", async () => {
+    const fake = backend();
+    await open(fake, github);
+    await more("Duplicate");
+    await waitFor(() => expect(calls(fake, "entryClone")[0]?.args).toEqual({ id: github }));
+    await waitFor(() => expect(navigation.selectedId).not.toBe(github));
+    expect(fake.state.entries.some((e) => e.summary.id === navigation.selectedId)).toBe(true);
+  });
+
+  it("move_to_offers_the_groups_and_moves_the_entry", async () => {
+    const fake = backend();
+    await open(fake, github);
+    await more("Move to…");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.setup().click(within(dialog).getByRole("treeitem", { name: /^Work/ }));
+    await waitFor(() => expect(calls(fake, "entryMove")[0]?.args).toMatchObject({ id: github }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("security banner", () => {
+  const banner = () => within(pane()).getByTestId("banner");
+
+  it("a_clean_entry_has_none", async () => {
+    await open(backend(), "e-visa");
+    expect(within(pane()).queryByTestId("banner")).toBeNull();
+  });
+
+  it("names_the_other_logins_and_opens_the_editor", async () => {
+    const fake = backend([{ id: "e-r", title: "Reuser", modified: 1, password: "x", flags: ["reused", "weak"] }]);
+    fake.handlers.entryGet = (() => {
+      const get = fake.handlers.entryGet!;
+      return (args: never) => ({ ...(get(args) as object), reusedWith: ["Forum", "Shop"] });
+    })() as typeof fake.handlers.entryGet;
+    await open(fake, "e-r");
+    expect(banner().textContent).toContain("This password is also used in Forum and Shop.");
+    expect(banner().textContent).toContain("This password is weak.");
+    await press(banner(), "Change password");
+    await waitFor(() => expect(navigation.presentation).not.toBe("browse"));
+  });
+
+  it("offers_to_add_a_missing_password", async () => {
+    await open(backend([{ id: "e-e", title: "Bare", modified: 1, flags: ["emptyPassword"] }]), "e-e");
+    expect(banner().textContent).toContain("This login has no password.");
+    expect(within(banner()).getByRole("button", { name: "Add password" })).toBeTruthy();
+  });
+
+  it("an_http_address_alone_opens_only_the_websites_sheet", async () => {
+    const fake = backend([{ id: "e-h", title: "Plain", modified: 1, urls: ["http://plain.example"], password: "x", flags: ["insecureUrl"] }]);
+    await open(fake, "e-h");
+    await press(banner(), "Change…");
+    await screen.findByRole("dialog");
+    expect(navigation.presentation).toBe("browse");
+  });
+});
+
+describe("card visual", () => {
+  const card = { holder: "Ann Example", number: FIXTURE_CARD_NUMBER, expiry: "01/20", cvv: FIXTURE_CARD_CVV };
+
+  it("draws_the_last_four_only_and_says_expired", async () => {
+    await open(backend([{ id: "e-old-card", title: "Old card", modified: 1, entryType: "card", card }]), "e-old-card");
+    const visual = await within(pane()).findByTestId("card-visual");
+    expect(visual.textContent).toContain(FIXTURE_CARD_NUMBER.slice(-4));
+    expect(visual.textContent).toContain("Expired");
+    expect(text().replace(/\s/g, "")).not.toContain(FIXTURE_CARD_NUMBER);
+    expect(text()).not.toContain(FIXTURE_CARD_CVV);
+  });
+
+  it("a_number_and_an_expiry_that_are_not_ones_stay_masked_until_revealed", async () => {
+    const odd = { ...card, number: "4111 call Bob", expiry: "see the safe" };
+    await open(backend([{ id: "e-odd-card", title: "Odd card", modified: 1, entryType: "card", card: odd }]), "e-odd-card");
+    await within(pane()).findByTestId("card-visual");
+    expect(document.body.innerHTML).not.toContain("Bob");
+    expect(document.body.innerHTML).not.toContain("safe");
+    await press(row(t("Expires")), "Reveal");
+    await waitFor(() => expect(row(t("Expires")).textContent).toContain("see the safe"));
+    await press(row(t("Card number")), "Reveal");
+    await waitFor(() => expect(row(t("Card number")).textContent).toContain("4111 call Bob"));
+  });
+});
+
+describe("copying", () => {
+  it("a_click_on_the_value_copies_it_and_says_so_in_the_row", async () => {
+    const fake = backend();
+    await open(fake, github);
+    await userEvent.setup().click(within(row(t("Username"))).getByText("octo"));
+    await waitFor(() => expect(calls(fake, "entryCopy")[0]?.args).toEqual({ id: github, field: { kind: "username" } }));
+    await within(row(t("Username"))).findByTestId("copied-pill");
+  });
+
+  it("a_revealed_password_reads_exactly_as_stored", async () => {
+    const password = "aB3$ x\u0456_0O";
+    await open(backend([{ id: "e-p", title: "Coloured", modified: 1, password }]), "e-p");
+    await press(row(t("Password")), "Reveal");
+    await waitFor(() => expect(row(t("Password")).querySelector(".secret")?.textContent).toBe(password));
+  });
+
+  it("an_address_is_copied_as_one_block", async () => {
+    const fake = backend([
+      {
+        id: "e-home",
+        title: "Home",
+        entryType: "address",
+        modified: 1,
+        address: {
+          label: "Home", fullName: "Ann Doe", givenName: "", familyName: "", organization: "", addressLine1: "1 Main St",
+          addressLine2: "", city: "Springfield", region: "", postalCode: "12345", countryCode: "US", countryName: "",
+          phone: "", email: "ann@example.org",
+        },
+      },
+    ]);
+    await open(fake, "e-home");
+    const block = within(pane()).getByTestId("text-block");
+    expect(block.textContent!.split("\n").length).toBeGreaterThan(1);
+    await press(block.closest<HTMLElement>("[role=group]")!, "Copy all");
+    await waitFor(() => expect(calls(fake, "entryCopy")[0]?.args).toEqual({ id: "e-home", field: { kind: "block" } }));
   });
 });
 

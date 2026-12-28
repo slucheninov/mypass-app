@@ -20,12 +20,17 @@ use crate::dto::{
 };
 use crate::fields::{
     bin_id, is_valid_birth_date, require_not_history, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
-    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
-    PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
+    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, FAVORITE, GROUP_EMOJI,
+    NOTES_BODY, OTP, PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
-use crate::queries::{live_entries, passkey_fingerprint, passkey_meta, person_of, totp_now};
+use crate::queries::{
+    has_passkey_material, live_entries, passkey_fingerprint, passkey_meta, person_of, text_block,
+    totp_now,
+};
 use crate::session::{SessionError, VaultSession};
-use crate::sign_in::{set_sign_in_provider, sign_in_of};
+use crate::sign_in::{
+    forget_sign_in_use, set_sign_in_provider, sign_in_of, SignInProvider, SIGN_IN_PROVIDER,
+};
 use mypass_core::duplicates::{are_duplicate_logins, merge_login_content};
 use mypass_core::entry_ext::{
     is_sign_in_field, EntryExt, EntryType, UriMatchMode, ENTRY_TYPE_FIELD,
@@ -126,6 +131,7 @@ pub fn new_model(entry_type: EntryTypeDto, group_id: Uuid) -> EntryEditModel {
         passkey: None,
         remove_passkey: false,
         passkey_ref: None,
+        browser_update_session: None,
         restore: false,
         sign_in_provider: None,
         sign_in_edit: SignInEdit::Unchanged,
@@ -241,6 +247,7 @@ pub fn edit_model(db: &Database, id: Uuid) -> Result<EntryEditModel, SessionErro
         passkey: passkey_meta(entry),
         remove_passkey: false,
         passkey_ref: passkey_fingerprint(entry),
+        browser_update_session: None,
         restore: false,
         sign_in_provider: sign_in_of(entry).map(|s| s.provider),
         sign_in_edit: SignInEdit::Unchanged,
@@ -576,6 +583,9 @@ fn apply(
         && passkey_fingerprint(entry) == model.passkey_ref
     {
         PasskeyRecord::clear(entry);
+        if sign_in_of(entry).is_some_and(|method| method.provider == SignInProvider::Passkey) {
+            set_sign_in_provider(entry, None, sign_in_now);
+        }
     }
 
     // Removals first, so "remove X then add X" in one model is the supported replace.
@@ -635,10 +645,22 @@ fn apply(
 ///   This covers the entry that was deleted alone and the one deleted with its group.
 pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid, SessionError> {
     let id = model.id.as_deref().map(parse_id).transpose()?;
+    // Restoring or recreating a reviewed Login changes how the entry is found, but the
+    // browser proposal still authorizes a write only in the original vault incarnation.
+    let browser_session = model
+        .browser_update_session
+        .as_deref()
+        .map(|session| {
+            if model.entry_type != EntryTypeDto::Login {
+                return Err(SessionError::NotFound);
+            }
+            session.parse::<u64>().map_err(|_| SessionError::NotFound)
+        })
+        .transpose()?;
     let group = parse_id(&model.group_id)?;
     let mode = validate(&model)?;
     let ops = resolve_ops(&model.attachment_ops)?;
-    session.mutate_tracked(|db, now| {
+    let save = |db: &mut Database, now| {
         require_not_history(db, group)?;
         if db.is_bin_or_below(group) {
             return Err(SessionError::InvalidInput("the group was deleted".into()));
@@ -659,7 +681,10 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
                 Ok((id, true))
             }
             Some(id) => {
-                find_entry(db, id)?;
+                let entry = find_entry(db, id)?;
+                if browser_session.is_some() && entry.entry_type() != EntryType::Login {
+                    return Err(SessionError::NotFound);
+                }
                 let mut failure = None;
                 let changed = db.update_entry(id, now, |entry| {
                     let before = entry.clone();
@@ -680,7 +705,13 @@ pub fn save_entry(session: &VaultSession, model: EntryEditModel) -> Result<Uuid,
                 Ok((id, changed || moved))
             }
         }
-    })
+    };
+    match browser_session {
+        Some(incarnation) => session
+            .mutate_if_incarnation(incarnation, save)?
+            .ok_or(SessionError::NotFound),
+        None => session.mutate_tracked(save),
+    }
 }
 
 // ---- reveal ----
@@ -737,7 +768,10 @@ fn plain_value(entry: &Entry, field: &FieldRef) -> Result<Zeroizing<String>, Ses
             .ok_or(SessionError::NotFound),
         FieldRef::NotesBody => plain(notes_key(entry.entry_type())),
         FieldRef::CardNumber => plain(CARD_NUMBER),
+        FieldRef::CardHolder => plain(CARD_HOLDER),
+        FieldRef::CardExpiry => plain(CARD_EXPIRY),
         FieldRef::CardCvv => plain(CARD_CVV),
+        FieldRef::Block => Ok(Zeroizing::new(text_block(entry).0.join("\n"))),
         FieldRef::Address { name } => {
             if !ADDRESS_FIELDS.contains(&name.as_str()) {
                 return Err(SessionError::InvalidInput("unknown address field".into()));
@@ -816,6 +850,52 @@ pub fn move_entry(session: &VaultSession, id: Uuid, group: Uuid) -> Result<(), S
     })
 }
 
+/// A title no entry of `group` has: `title (2)`, `title (3)` and so on.
+fn copy_title(group: &Group, title: &str) -> String {
+    let taken: HashSet<&str> = group.entries.iter().map(Entry::title).collect();
+    (2u32..)
+        .map(|n| format!("{title} ({n})"))
+        .find(|t| !taken.contains(t.as_str()))
+        .unwrap_or_else(|| title.to_owned())
+}
+
+/// Adds a copy of a live entry to the same group and returns its id. The copy starts its own
+/// history, dates and usage, and is no favorite. It carries no passkey: a credential id belongs to
+/// one entry, and a second holder would make the browser offer the same key twice. Nor does it say
+/// that it was ever signed in with.
+pub fn clone_entry(session: &VaultSession, id: Uuid) -> Result<Uuid, SessionError> {
+    session.mutate(|db, now| {
+        if db.is_in_recycle_bin(id) {
+            return Err(SessionError::InvalidInput(
+                "a deleted entry cannot be duplicated".into(),
+            ));
+        }
+        let mut copy = find_entry(db, id)?.clone();
+        let parent = db.parent_of_entry(id).ok_or(SessionError::NotFound)?;
+        require_not_history(db, parent)?;
+        let title = copy_title(require_group(db, parent)?, copy.title());
+        copy.uuid = Uuid::new_v4();
+        copy.previous_parent = None;
+        copy.history.clear();
+        (copy.created, copy.modified, copy.accessed) = (now, now, now);
+        copy.usage_count = 0;
+        copy.set_field("Title", &title, false);
+        copy.remove_field(FAVORITE);
+        // Without its passkey the copy cannot be signed in with one. A method noted by hand on an
+        // entry that holds no passkey (it lives elsewhere) stays.
+        if has_passkey_material(&copy)
+            && sign_in_of(&copy).is_some_and(|s| s.provider == SignInProvider::Passkey)
+        {
+            copy.remove_field(SIGN_IN_PROVIDER);
+        }
+        forget_sign_in_use(&mut copy);
+        PasskeyRecord::clear(&mut copy);
+        let copy_id = copy.uuid;
+        db.add_entry(parent, copy, now)?;
+        Ok(copy_id)
+    })
+}
+
 /// Moves the entry to the recycle bin (purges it when the bin is disabled or it is already in it).
 pub fn delete_entry(session: &VaultSession, id: Uuid) -> Result<(), SessionError> {
     session.mutate(|db, now| {
@@ -852,8 +932,8 @@ pub(crate) fn merge_duplicates(
             if live_count != 2 || db.is_in_recycle_bin(donor_id) {
                 return Err(SessionError::NotFound);
             }
-            if revision_of(keeper) != request.keeper_revision
-                || revision_of(donor) != request.donor_revision
+            if duplicate_revision(db, keeper).as_deref() != Some(&request.keeper_revision)
+                || duplicate_revision(db, donor).as_deref() != Some(&request.donor_revision)
                 || !are_duplicate_logins(keeper, donor)
             {
                 return Err(stale_duplicate());
@@ -1056,10 +1136,19 @@ fn revision_salt() -> &'static [u8; 32] {
     })
 }
 
-/// The opaque revision used for history versions and duplicate confirmations. The salted
-/// digest covers the modification date and the field and attachment content. Frame each field
-/// and include collection counts so items cannot be mistaken for members of another collection.
-pub(crate) fn revision_of(version: &Entry) -> String {
+/// The opaque revision of a history version.
+fn revision_of(version: &Entry) -> String {
+    revision_in_group(version, None)
+}
+
+/// Duplicate reviews also show the entry's current location.
+pub(crate) fn duplicate_revision(db: &Database, entry: &Entry) -> Option<String> {
+    let group = db.find_group(db.parent_of_entry(entry.uuid)?)?;
+    Some(revision_in_group(entry, Some((group.uuid, &group.name))))
+}
+
+/// Include the modification date, fields and attachments, with lengths to frame each value.
+pub(crate) fn revision_in_group(version: &Entry, group: Option<(Uuid, &str)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(revision_salt());
@@ -1087,6 +1176,10 @@ pub(crate) fn revision_of(version: &Entry) -> String {
         part(attachment.name.as_bytes());
         part(&attachment.data);
         part(&[u8::from(attachment.protected)]);
+    }
+    if let Some((id, name)) = group {
+        part(id.as_bytes());
+        part(name.as_bytes());
     }
     hash.finalize()
         .iter()
@@ -1337,6 +1430,7 @@ mod tests {
     use crate::scheduler::ManualScheduler;
     use crate::session::{SaveState, SessionDeps};
     use crate::settings::SettingsStore;
+    use crate::sign_in::{record_sign_in, SIGN_IN_EDITED, SIGN_IN_HOST, SIGN_IN_LAST_USED};
     use crate::testing::fast_database;
     use crate::testing::{
         add_test_passkey, TEST_PASSKEY_CREDENTIAL_ID, TEST_PASSKEY_PEM, TEST_PASSKEY_USER_HANDLE,
@@ -1379,6 +1473,74 @@ mod tests {
 
     fn fx() -> Fx {
         fx_with(fast_database("T"))
+    }
+
+    #[test]
+    fn browser_password_review_preserves_history_and_cannot_save_after_reunlock() {
+        let f = fx();
+        let id = f.create(|model| {
+            model.title = "Existing account".into();
+            model.password = "old-password".into();
+        });
+        let incarnation = f.session.unlocked_incarnation().unwrap().to_string();
+        let editor = |password: &str| -> EntryEditModel {
+            let mut wire = serde_json::to_value(f.model(id)).unwrap();
+            wire["password"] = serde_json::json!(password);
+            wire["browserUpdateSession"] = serde_json::json!(incarnation);
+            serde_json::from_value(wire).unwrap()
+        };
+        let stale = editor("stale-password");
+        let review = editor("new-password");
+        assert_eq!(save_entry(&f.session, review).unwrap(), id);
+        let entry = f.entry(id);
+        assert_eq!(entry.field("Password"), Some("new-password"));
+        assert_eq!(
+            entry.history.last().unwrap().field("Password"),
+            Some("old-password")
+        );
+        f.session.lock(crate::session::LockReason::Manual);
+        f.session
+            .unlock(SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert!(save_entry(&f.session, stale).is_err());
+        assert_eq!(f.entry(id).field("Password"), Some("new-password"));
+    }
+
+    #[test]
+    fn browser_password_review_can_restore_or_recreate_only_in_the_original_unlock() {
+        let f = fx();
+        let id = f.create(|model| model.title = "Existing account".into());
+        let mut restore = f.model(id);
+        restore.browser_update_session =
+            Some(f.session.unlocked_incarnation().unwrap().to_string());
+        restore.restore = true;
+        restore.password = "reviewed-password".into();
+        let mut recreate = restore.clone();
+        recreate.id = None;
+        recreate.restore = false;
+
+        delete_entry(&f.session, id).unwrap();
+        assert_eq!(save_entry(&f.session, restore.clone()).unwrap(), id);
+        delete_entry(&f.session, id).unwrap();
+        purge_entry(&f.session, id).unwrap();
+        let recreated = save_entry(&f.session, recreate.clone()).unwrap();
+        assert_ne!(recreated, id);
+        assert_eq!(
+            f.entry(recreated).field("Password"),
+            Some("reviewed-password")
+        );
+
+        // Exercise stale restore on an existing, binned entry and stale recreate without an id.
+        let mut stale_restore = restore;
+        stale_restore.id = Some(recreated.to_string());
+        delete_entry(&f.session, recreated).unwrap();
+        f.session.lock(crate::session::LockReason::Manual);
+        f.session
+            .unlock(SecretString::from("pw".to_owned()))
+            .unwrap();
+        assert!(save_entry(&f.session, recreate).is_err());
+        assert!(save_entry(&f.session, stale_restore).is_err());
+        assert!(f.db(|db| db.is_in_recycle_bin(recreated)));
     }
 
     impl Fx {
@@ -1449,6 +1611,163 @@ mod tests {
         let _: fn(&Path) -> Read = read_attachment_file;
         let _: fn(&Database, Uuid, &str) -> Bytes = attachment_bytes;
         let _: fn(&Database, Uuid) -> Text = crate::generator_service::history_reveal;
+    }
+
+    #[test]
+    fn a_copy_is_a_fresh_entry_without_passkey_history_or_favorite() {
+        let f = fx();
+        let id = f.create(|m| {
+            m.title = "Bank".into();
+            m.password = "pw1".into();
+            m.favorite = true;
+        });
+        f.edit(id, |m| m.password = "pw2".into());
+        f.session
+            .mutate(|db, _| {
+                add_test_passkey(db.find_entry_mut(id).unwrap(), true);
+                Ok(())
+            })
+            .unwrap();
+        let copy_id = clone_entry(&f.session, id).unwrap();
+        let (source, copy) = (f.entry(id), f.entry(copy_id));
+        assert_ne!(copy_id, id);
+        assert_eq!(copy.title(), "Bank (2)");
+        assert_eq!(copy.field("Password"), Some("pw2"));
+        assert_eq!(protected(&copy, "Password"), Some(true));
+        assert!(copy.history.is_empty() && !source.history.is_empty());
+        assert!(!copy.has_passkey() && source.has_passkey());
+        assert!(!copy.is_favorite() && source.is_favorite());
+        assert_eq!(copy.usage_count, 0);
+        assert_eq!(f.db(|d| d.parent_of_entry(copy_id)), Some(f.root));
+        let third = clone_entry(&f.session, id).unwrap();
+        assert_eq!(f.entry(third).title(), "Bank (3)");
+    }
+
+    /// A copy was never signed in with, and the passkey stays with the original.
+    #[test]
+    fn a_copy_forgets_sign_in_use_and_a_passkey_method_without_its_passkey() {
+        let copy_of = |provider: SignInProvider, passkey: bool| {
+            let f = fx();
+            let id = f.create(|m| m.title = "Bank".into());
+            f.session
+                .mutate(|db, _| {
+                    let e = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+                    if passkey {
+                        add_test_passkey(e, true);
+                    }
+                    record_sign_in(e, provider, "bank.example", Timestamp(1_700_000_000));
+                    e.set_field(SIGN_IN_EDITED, "2023-11-14T22:13:20Z", false);
+                    Ok(())
+                })
+                .unwrap();
+            let before = f.entry(id);
+            let copy = f.entry(clone_entry(&f.session, id).unwrap());
+            assert_eq!(f.entry(id), before, "the original keeps its record");
+            for key in [SIGN_IN_LAST_USED, SIGN_IN_HOST, SIGN_IN_EDITED] {
+                assert_eq!(copy.field(key), None, "{key}");
+            }
+            sign_in_of(&copy).map(|s| s.provider)
+        };
+        assert_eq!(copy_of(SignInProvider::Passkey, true), None);
+        // The user's own note about a passkey kept elsewhere, and any other method, still hold.
+        assert_eq!(
+            copy_of(SignInProvider::Passkey, false),
+            Some(SignInProvider::Passkey)
+        );
+        assert_eq!(
+            copy_of(SignInProvider::Google, true),
+            Some(SignInProvider::Google)
+        );
+    }
+
+    #[test]
+    fn a_copy_drops_the_sign_in_method_of_damaged_passkey_material() {
+        let (f, id) = passkey_login();
+        f.session
+            .mutate(|db, _| {
+                let entry = db.find_entry_mut(id).unwrap();
+                entry.remove_field(PASSKEY_CREDENTIAL_ID);
+                record_sign_in(
+                    entry,
+                    SignInProvider::Passkey,
+                    "example.com",
+                    Timestamp(1_700_000_000),
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(!f.entry(id).has_passkey());
+        let copy = f.entry(clone_entry(&f.session, id).unwrap());
+        assert_eq!(sign_in_of(&copy), None);
+        assert!(passkey_fields(&copy).is_empty());
+        assert_eq!(
+            sign_in_of(&f.entry(id)).unwrap().provider,
+            SignInProvider::Passkey
+        );
+    }
+
+    /// Every copy adds references the deduplicated file stores once but an open counts in full.
+    #[test]
+    fn a_copy_that_would_not_reopen_is_refused() {
+        let f = fx();
+        let id = f.create(|m| m.title = "Bank".into());
+        f.session
+            .mutate(|db, _| {
+                let e = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+                e.attachments.push(Attachment {
+                    name: "scan".into(),
+                    data: vec![7; 1_000_000],
+                    protected: false,
+                });
+                Ok(())
+            })
+            .unwrap();
+        f.session.set_size_limit(2_500_000);
+        clone_entry(&f.session, id).unwrap();
+        let before = f.session.with_db(Database::clone).unwrap();
+        assert_eq!(
+            clone_entry(&f.session, id),
+            Err(SessionError::VaultTooLarge)
+        );
+        assert!(f.session.with_db(|db| *db == before).unwrap());
+        f.session.flush().unwrap();
+    }
+
+    #[test]
+    fn a_deleted_or_unknown_entry_cannot_be_copied() {
+        let f = fx();
+        let id = f.create(|m| m.title = "Bank".into());
+        delete_entry(&f.session, id).unwrap();
+        assert!(matches!(
+            clone_entry(&f.session, id),
+            Err(SessionError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            clone_entry(&f.session, Uuid::new_v4()),
+            Err(SessionError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn card_text_and_the_formatted_block_can_be_copied() {
+        let mut card = titled("Card");
+        card.set_field(ENTRY_TYPE_FIELD, "Card", false);
+        card.set_field(CARD_HOLDER, "ANN DOE", true);
+        card.set_field(CARD_EXPIRY, "12/30", true);
+        let (db, id) = db_with(card);
+        let read = |field: &FieldRef| reveal(&db, id, field).unwrap().to_string();
+        assert_eq!(read(&FieldRef::CardHolder), "ANN DOE");
+        assert_eq!(read(&FieldRef::CardExpiry), "12/30");
+        let mut address = titled("Home");
+        address.set_field(ENTRY_TYPE_FIELD, "Address", false);
+        address.set_field("MyPass.Address.city", "Kyiv", true);
+        address.set_field("MyPass.Address.postalCode", "01001", true);
+        address.set_field("MyPass.Address.countryName", "Ukraine", true);
+        let (db, id) = db_with(address);
+        assert_eq!(
+            reveal(&db, id, &FieldRef::Block).unwrap().as_str(),
+            "01001 Kyiv\nUkraine"
+        );
     }
 
     #[test]
@@ -1958,6 +2277,40 @@ mod tests {
         assert_eq!(e.otp_source(), Some(TOTP_SECRET));
         assert_eq!(e.field("Recovery code"), Some("abc"));
         assert!(passkey_fields(&e).is_empty());
+    }
+
+    #[test]
+    fn removing_the_stored_passkey_clears_its_sign_in_method() {
+        for (replacement, expected) in [
+            (SignInEdit::Unchanged, None),
+            (
+                SignInEdit::Set {
+                    provider: SignInProvider::Passkey,
+                },
+                None,
+            ),
+            (
+                SignInEdit::Set {
+                    provider: SignInProvider::Password,
+                },
+                Some(SignInProvider::Password),
+            ),
+        ] {
+            let (f, id) = passkey_login();
+            f.edit(id, |m| {
+                m.sign_in_edit = SignInEdit::Set {
+                    provider: SignInProvider::Passkey,
+                };
+            });
+            f.edit(id, |m| {
+                m.remove_passkey = true;
+                m.sign_in_edit = replacement;
+            });
+            let entry = f.entry(id);
+            assert!(!entry.has_passkey());
+            assert_eq!(sign_in_of(&entry).map(|method| method.provider), expected);
+            assert!(entry.field(SIGN_IN_EDITED).is_some());
+        }
     }
 
     /// What a browser replace does to the entry (popup consent): a fresh key and credential id.

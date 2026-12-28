@@ -88,6 +88,9 @@ pub enum SyncError {
     /// The checkpoint store failed. Nothing is lost: the next sync merges.
     #[error("sync checkpoint: {0}")]
     Checkpoint(String),
+    /// The merge of both copies could not be opened again, so it was not written.
+    #[error("the merged vault would be too large to open again")]
+    VaultTooLarge,
     /// The local or merged vault could not be encoded.
     #[error("could not encode the vault: {0}")]
     Encode(String),
@@ -198,6 +201,8 @@ pub struct SyncEngine {
     /// [`KdfCost::AUTOMATIC`] in production; the engine's own tests lower it so the budget can
     /// be exercised without gigabytes of Argon2.
     ceiling: KdfCost,
+    #[cfg(test)]
+    displaced_size_limit: u64,
 }
 
 impl fmt::Debug for SyncEngine {
@@ -214,6 +219,7 @@ fn remote_open_error(e: KdbxError) -> SyncError {
         KdbxError::RemoteKdfLimitExceeded(_) => SyncError::SyncKdfLimitExceeded {
             recovery_file: None,
         },
+        KdbxError::VaultTooLarge => SyncError::VaultTooLarge,
         KdbxError::Unsupported(m) => SyncError::RemoteUnsupported(m),
         KdbxError::Corrupt(m) | KdbxError::InvalidKdfParameters(m) => SyncError::RemoteCorrupt(m),
         e @ (KdbxError::Io { .. }
@@ -225,8 +231,10 @@ fn remote_open_error(e: KdbxError) -> SyncError {
 }
 
 fn encode(db: &Database, password: &SecretString) -> Result<Vec<u8>, SyncError> {
-    db.save(password)
-        .map_err(|e| SyncError::Encode(e.to_string()))
+    db.save(password).map_err(|e| match e {
+        KdbxError::VaultTooLarge => SyncError::VaultTooLarge,
+        e => SyncError::Encode(e.to_string()),
+    })
 }
 
 fn checkpoint_error(e: std::io::Error) -> SyncError {
@@ -283,6 +291,8 @@ impl SyncEngine {
             gate: Mutex::new(()),
             verified: Mutex::new(None),
             ceiling: KdfCost::AUTOMATIC,
+            #[cfg(test)]
+            displaced_size_limit: mypass_kdbx::MAX_VAULT_CONTENT_BYTES,
         }
     }
 
@@ -541,7 +551,16 @@ impl SyncEngine {
                     return Err(kept_or_displaced(hidden));
                 }
                 *verified = verified.max(KdfCost::of(&theirs.settings.kdf));
-                Ok(Attempt::Rebase(Box::new(merge(write.content, &theirs))))
+                let merged = merge(write.content, &theirs);
+                #[cfg(test)]
+                let size = merged.check_size_within(self.displaced_size_limit);
+                #[cfg(not(test))]
+                let size = merged.check_size();
+                if size.is_err() {
+                    // The next attempt could not write it: point at the kept copy instead.
+                    return Err(kept_or_displaced(hidden));
+                }
+                Ok(Attempt::Rebase(Box::new(merged)))
             }
             WriteOutcome::Written => {
                 if !still_current() {

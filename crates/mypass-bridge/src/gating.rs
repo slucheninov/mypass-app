@@ -24,7 +24,9 @@ impl Request {
             | Self::FillPerson { token, .. }
             | Self::FillCredential { token, .. }
             | Self::GetTotp { token, .. }
+            | Self::GetAutomaticTotp { token, .. }
             | Self::ProposeSaveLogin { token, .. }
+            | Self::CheckSubmittedLogin { token, .. }
             | Self::AddEntryIdentifier { token, .. }
             | Self::ProposeSaveTotp { token, .. }
             | Self::StartPairing { token, .. }
@@ -71,7 +73,9 @@ impl Request {
             | Self::FillPerson { pairing, .. }
             | Self::FillCredential { pairing, .. }
             | Self::GetTotp { pairing, .. }
+            | Self::GetAutomaticTotp { pairing, .. }
             | Self::ProposeSaveLogin { pairing, .. }
+            | Self::CheckSubmittedLogin { pairing, .. }
             | Self::AddEntryIdentifier { pairing, .. }
             | Self::ProposeSaveTotp { pairing, .. }
             | Self::RequestUnlock { pairing, .. }
@@ -115,7 +119,9 @@ impl Request {
             Self::FillPerson { .. } => "fillPerson",
             Self::FillCredential { .. } => "fillCredential",
             Self::GetTotp { .. } => "getTotp",
+            Self::GetAutomaticTotp { .. } => "getAutomaticTotp",
             Self::ProposeSaveLogin { .. } => "proposeSaveLogin",
+            Self::CheckSubmittedLogin { .. } => "checkSubmittedLogin",
             Self::AddEntryIdentifier { .. } => "addEntryIdentifier",
             Self::ProposeSaveTotp { .. } => "proposeSaveTotp",
             Self::StartPairing { .. } => "startPairing",
@@ -173,6 +179,8 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -213,6 +221,14 @@ impl Request {
     /// user gesture (a trusted click in the content script, or a popup button).
     pub fn resets_auto_lock_timer(&self) -> bool {
         match self {
+            Self::CheckSubmittedLogin {
+                update_binding,
+                context,
+                ..
+            } => {
+                update_binding.is_some()
+                    || context.as_ref().is_some_and(|c| c.save_binding.is_some())
+            }
             // Gesture-gated: a popup button click (`fillCredential`, `getTotp`,
             // `proposeSaveLogin`, `proposeSaveTotp`, `passkeyCreateConfirm`,
             // `passkeyGetApprove`, `requestUnlock`, the list and search screens and the
@@ -246,8 +262,10 @@ impl Request {
             // Page-triggerable, no user gesture required: the automatic credential lookup on any
             // detected login form, the social sign-in lookup at page load, and the passkey
             // create/get events forwarded for page-initiated `navigator.credentials` calls, and
-            // the card lookup that a page navigation after a checkout triggers.
+            // the card lookup that a page navigation after a checkout triggers, and the code of the
+            // step after a login fill, which a code field on that step asks for.
             Self::GetCredentials { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::CardExists { .. }
             | Self::GetAutofillOffer { .. }
             | Self::GetSocialSignIn { .. }
@@ -284,6 +302,8 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -335,6 +355,8 @@ impl Request {
             | Self::FillPerson { .. }
             | Self::FillCredential { .. }
             | Self::GetTotp { .. }
+            | Self::CheckSubmittedLogin { .. }
+            | Self::GetAutomaticTotp { .. }
             | Self::ProposeSaveLogin { .. }
             | Self::AddEntryIdentifier { .. }
             | Self::ProposeSaveTotp { .. }
@@ -390,6 +412,7 @@ impl Response {
             | Self::Credential { .. }
             | Self::Totp { .. }
             | Self::SaveProposalAccepted
+            | Self::LoginSaveNeeded { .. }
             | Self::UnlockPresented
             | Self::Unlocked
             | Self::UnlockOptions { .. }
@@ -535,7 +558,9 @@ mod tests {
             "saveCard",
         ];
         let no = [
+            "checkSubmittedLogin",
             "getCredentials",
+            "getAutomaticTotp",
             "cardExists",
             "getAutofillOffer",
             "getSocialSignIn",
@@ -552,7 +577,7 @@ mod tests {
             "openApp",
             "getUnlockOptions",
         ];
-        assert_eq!(yes.len() + no.len(), 40);
+        assert_eq!(yes.len() + no.len(), 42);
         assert_eq!(names_where(Request::resets_auto_lock_timer), sorted(&yes));
         let others = names_where(|r| !r.resets_auto_lock_timer());
         assert_eq!(others, sorted(&no));
@@ -562,7 +587,10 @@ mod tests {
     fn pairing_required_for_all_but_the_two_handshake_requests() {
         let no = names_where(|r| !r.requires_pairing());
         assert_eq!(no, vec!["completePairing", "startPairing"]);
-        assert_eq!(names_where(Request::requires_pairing).len(), 38);
+        assert_eq!(
+            names_where(Request::requires_pairing).len(),
+            REQUEST_TYPES.len() - no.len()
+        );
     }
 
     #[test]
@@ -594,9 +622,9 @@ mod tests {
     }
 
     #[test]
-    fn name_matches_serde_tag_for_all_40() {
+    fn name_matches_serde_tag_for_all_requests() {
         let all = all_requests(None);
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 42);
         for (r, expected) in all.iter().zip(REQUEST_TYPES) {
             assert_eq!(r.name(), expected);
             let v = serde_json::to_value(r).unwrap();
@@ -662,9 +690,14 @@ mod tests {
                 password: "p".into(),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             },
             Response::Totp { code: "1".into() },
             Response::SaveProposalAccepted,
+            Response::LoginSaveNeeded {
+                vault_binding: None,
+                update_binding: None,
+            },
             Response::UnlockPresented,
             Response::UnlockNotNeeded,
             Response::PasskeyProxyStatus {

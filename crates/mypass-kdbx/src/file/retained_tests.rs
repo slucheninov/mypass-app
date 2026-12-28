@@ -475,7 +475,7 @@ fn a_real_replacement_race_records_its_retained_copy() {
     let f = fx();
     let live = fs::read(&f.vault).unwrap();
     let result =
-        super::super::replace_if_injected(&f.vault, &sha(&live), b"new", 1 << 20, true, None);
+        super::super::replace_if_injected(&f.vault, &sha(&live), b"new", 1 << 20, true, None, None);
     let kept = match &result {
         Err(KdbxError::VaultRetained { path, .. }) => path.clone(),
         Ok(outcome) => match outcome.retained_working_path() {

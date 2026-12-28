@@ -101,8 +101,16 @@ impl InnerHeader {
         ))
     }
 
+    pub(crate) fn encoded_len(&self) -> usize {
+        // Stream ID, stream key and terminator, then a prefix and flag for each binary.
+        self.binaries.iter().fold(
+            19usize.saturating_add(self.stream_key.len()),
+            |len, binary| len.saturating_add(6).saturating_add(binary.data.len()),
+        )
+    }
+
     pub(crate) fn serialize(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.encoded_len());
         let id: u32 = match self.stream {
             InnerStreamKind::Salsa20 => 2,
             InnerStreamKind::ChaCha20 => 3,

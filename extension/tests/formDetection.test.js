@@ -54,6 +54,10 @@ assert.strictEqual(
   'label[for="<id>"] looked up in the caller scope alone scores 3 (hint 2 + type 1)'
 );
 
+for (const label of ['Benutzername', 'Логін', 'Логин']) {
+  assert.strictEqual(scoreUsernameLikeness(fakeInput({ 'aria-label': label })), 3, label);
+}
+
 const searchPlaceholder = fakeInput({ type: 'text', placeholder: 'Search' });
 assert.strictEqual(scoreUsernameLikeness(searchPlaceholder), 1, 'placeholder="Search" does not match user|login|email — scores only the type bonus');
 
@@ -273,3 +277,15 @@ for (const labels of [
     ...fakeInput({}), labels: [fakeLabel(text)]
   })?.token), addressTokens);
 }
+
+const { isLoginRejectionText } = require('../shared/form-detection.js');
+for (const text of [
+  'The password you entered is incorrect',
+  'Invalid login or password',
+  'Das Passwort ist falsch',
+  'Невірний логін або пароль',
+  'Введений вами пароль неправильний',
+  'Неверный логин или пароль',
+  'Введённый пароль неверен',
+]) assert.ok(isLoginRejectionText(text), text);
+assert.ok(!isLoginRejectionText('Use a password that is at least eight characters long'));

@@ -8,6 +8,9 @@
   import type { EntrySummary_Serialize, PersonDto } from "../../lib/bindings";
   import { t } from "../../lib/i18n/index.svelte";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import FieldPair from "../../lib/ui/FieldPair.svelte";
+  import Icon from "../../lib/ui/Icon.svelte";
   import TextField from "../../lib/ui/TextField.svelte";
 
   let { person = $bindable(), birthDateError = null }: { person: PersonDto; birthDateError?: string | null } =
@@ -54,96 +57,83 @@
   }
 </script>
 
-<div class="form">
-  <TextField label={t("Label")} bind:value={person.label} />
-  <TextField label={t("Given Name")} bind:value={person.givenName} autocomplete="given-name" />
-  <TextField label={t("Middle name")} bind:value={person.middleName} autocomplete="additional-name" />
-  <TextField label={t("Family Name")} bind:value={person.familyName} autocomplete="family-name" />
-  <TextField label={t("Email")} bind:value={person.email} autocomplete="email" inputmode="email" />
-  <TextField label={t("Birth date")} type="date" bind:value={person.birthDate} autocomplete="bday" error={birthDateError} />
+<Card label={t("Person")}>
+  <TextField bare label={t("Label")} bind:value={person.label} />
+  <FieldPair>
+    <TextField bare label={t("Given Name")} bind:value={person.givenName} autocomplete="given-name" />
+    <TextField bare label={t("Middle name")} bind:value={person.middleName} autocomplete="additional-name" />
+  </FieldPair>
+  <TextField bare label={t("Family Name")} bind:value={person.familyName} autocomplete="family-name" />
+  <TextField bare label={t("Email")} bind:value={person.email} autocomplete="email" inputmode="email" />
+  <TextField bare label={t("Birth date")} type="date" bind:value={person.birthDate} autocomplete="bday" error={birthDateError} />
+</Card>
 
-  <section class="links" aria-label={t("Linked addresses")}>
-    <h3 class="caption">{t("Linked addresses")}</h3>
+{#snippet place(address: EntrySummary_Serialize)}
+  <span class="glyph"><Icon name="address" /></span>
+  <span class="name">
+    <span class="title">{address.title}</span>
+    {#if address.subtitle}<span class="sub">{address.subtitle}</span>{/if}
+  </span>
+{/snippet}
+
+<section aria-label={t("Linked addresses")}>
+  <Card heading={t("Linked addresses")} note={loaded && addresses.length === 0 ? t("Add an address first to link it here.") : undefined}>
     {#if linked.length === 0}
-      <p class="hint">{t("No linked addresses")}</p>
+      <p class="none">{t("No linked addresses")}</p>
     {:else}
       <ul>
         {#each linked as address, index (address.id)}
           <li>
-            <span class="name">
-              <span class="title">{address.title}</span>
-              {#if address.subtitle}<span class="sub">{address.subtitle}</span>{/if}
-            </span>
+            {@render place(address)}
             {#if index === 0}
               <span class="badge">{t("Default")}</span>
             {:else}
-              <Button variant="plain" onclick={() => makeDefault(address.id)} aria-label={t("Set {0} as default", [address.title])}>
+              <Button variant="plain" size="small" onclick={() => makeDefault(address.id)} aria-label={t("Set {0} as default", [address.title])}>
                 {t("Set as default")}
               </Button>
             {/if}
-            <Button variant="plain" onclick={() => unlink(address.id)} aria-label={t("Unlink {0}", [address.title])}>
+            <Button variant="plain" size="small" onclick={() => unlink(address.id)} aria-label={t("Unlink {0}", [address.title])}>
               {t("Unlink")}
             </Button>
           </li>
         {/each}
       </ul>
     {/if}
-    {#if unlinked.length > 0}
-      <h3 class="caption">{t("Other addresses")}</h3>
+  </Card>
+  {#if unlinked.length > 0}
+    <Card heading={t("Other addresses")}>
       <ul>
         {#each unlinked as address (address.id)}
           <li>
-            <span class="name">
-              <span class="title">{address.title}</span>
-              {#if address.subtitle}<span class="sub">{address.subtitle}</span>{/if}
-            </span>
-            <Button variant="plain" onclick={() => link(address.id)} aria-label={t("Link {0}", [address.title])}>
+            {@render place(address)}
+            <Button size="small" onclick={() => link(address.id)} aria-label={t("Link {0}", [address.title])}>
               {t("Link address")}
             </Button>
           </li>
         {/each}
       </ul>
-    {:else if loaded && addresses.length === 0}
-      <p class="hint">{t("Add an address first to link it here.")}</p>
-    {/if}
-  </section>
-</div>
+    </Card>
+  {/if}
+</section>
 
 <style>
-  .form {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .links {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .caption {
-    margin: 0;
-    color: var(--text-2);
-    font-size: 12px;
-    font-weight: normal;
-  }
-  ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
   li {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
+    min-height: 48px;
+    padding: 6px 8px 6px 14px;
+  }
+  .glyph {
+    display: flex;
+    flex: none;
+    color: var(--accent);
   }
   .name {
-    flex: 1;
-    min-width: 0;
     display: flex;
+    flex: 1;
     flex-direction: column;
+    min-width: 0;
   }
   .title,
   .sub {
@@ -151,16 +141,21 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sub,
-  .hint {
+  .sub {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
-  .hint {
+  .none {
     margin: 0;
+    padding: 11px 14px;
+    color: var(--text-2);
   }
   .badge {
-    color: var(--text-2);
-    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 9px;
+    background: var(--selected-tint);
+    color: var(--text);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
   }
 </style>

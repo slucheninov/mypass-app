@@ -178,31 +178,23 @@
     background: transparent;
   }
   :global(html[data-material="solid"] body) {
-    background: Canvas;
+    background: var(--popover);
   }
   .panel {
-    --menu-accent: #0a64d6;
-    padding: 5px;
-    border-radius: 12px;
+    padding: 6px;
+    border-radius: var(--radius-card);
     background: transparent;
-    color: CanvasText;
-    font: 13px system-ui, sans-serif;
-  }
-  @supports (color: Highlight) {
-    .panel { --menu-accent: Highlight; }
-  }
-  @supports (color: AccentColor) {
-    .panel { --menu-accent: AccentColor; }
+    color: var(--text);
   }
   .empty {
     margin: 0;
-    padding: 5px 9px;
-    color: GrayText;
+    padding: 6px 9px;
+    color: var(--text-2);
   }
   hr {
     height: 1px;
-    margin: 4px 9px;
+    margin: 5px 9px;
     border: 0;
-    background: color-mix(in srgb, CanvasText 12%, transparent);
+    background: var(--separator);
   }
 </style>

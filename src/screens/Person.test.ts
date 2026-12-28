@@ -50,16 +50,17 @@ const box = (label: string) => screen.getByRole("textbox", { name: label }) as H
 const links = () => within(screen.getByRole("region", { name: "Linked addresses" }));
 
 describe("people category", () => {
-  it("people_sits_after_addresses_with_its_own_icon_label_and_count", async () => {
+  it("people_sits_between_cards_and_addresses_with_its_own_icon_label_and_count", async () => {
     expect(categoryLabel("people")).toBe("People");
     expect(categoryIcon("people")).toBe("person");
     expect(categoryIcon("people")).not.toBe(categoryIcon("addresses"));
     const fake = backendWith([...ADDRESSES, ANN, { ...ANN, id: "p-bob", title: "Bob" }]);
     const counts = fixtureSidebar(fake.state.entries).categories.map((c) => c.category);
-    expect(counts.indexOf("people")).toBe(counts.indexOf("addresses") + 1);
+    expect(counts.indexOf("people")).toBe(counts.indexOf("cards") + 1);
+    expect(counts.indexOf("addresses")).toBe(counts.indexOf("people") + 1);
     await renderMainApp(fake);
     await screen.findByRole("listbox");
-    const item = within(screen.getByRole("group", { name: "Categories" })).getByRole("treeitem", { name: /People/ });
+    const item = within(screen.getByRole("group", { name: "Types" })).getByRole("treeitem", { name: /People/ });
     expect(item.textContent).toContain("2");
     navigation.setScope({ kind: "category", category: "people" });
     await waitFor(() =>

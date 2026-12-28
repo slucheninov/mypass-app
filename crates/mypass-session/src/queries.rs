@@ -8,21 +8,23 @@
 //! password is read in memory for the security audit (compared by SHA-256) and dropped.
 
 use crate::dto::{
-    timestamp_ms, AddressDto, AttachmentMeta, CardDto, Category, CategoryCount, CustomFieldDto,
-    DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto, EntryQuery, EntrySummary, EntryTypeDto,
-    GroupNode, LinkedAddressDto, PasskeyDetails, PasskeyMeta, PersonDto, Scope, SecurityFlag,
-    Sidebar, SignInDto, SortKey, SortOrder, TotpDto,
+    timestamp_ms, AddressDto, AttachmentMeta, CardDto, CardExpiryDto, Category, CategoryCount,
+    CustomFieldDto, DuplicateDifferencesDto, DuplicateGroupDto, DuplicateMemberDto, EntryDetailDto,
+    EntryQuery, EntrySummary, EntryTypeDto, GroupNode, LinkedAddressDto, PasskeyDetails,
+    PasskeyMeta, PersonDto, Scope, SecurityFlag, Sidebar, SignInDto, SortKey, SortOrder, TextBlock,
+    TotpDto,
 };
-use crate::editing::revision_of;
+use crate::editing::revision_in_group;
 use crate::fields::{
     bin_id, is_history_group, parse_address_ids, EntryFields, ADDRESS_FIELDS, ADDRESS_LABELS,
-    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY,
-    PASSKEY_CREATED, PASSKEY_CREDENTIAL_ID, PASSKEY_RELYING_PARTY, PASSKEY_USERNAME,
-    PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
+    ADDRESS_PREFIX, CARD_CVV, CARD_EXPIRY, CARD_HOLDER, CARD_NUMBER, GROUP_EMOJI, NOTES_BODY, OTP,
+    PASSKEY_CREATED, PASSKEY_CREDENTIAL_ID, PASSKEY_PREFIX, PASSKEY_RELYING_PARTY,
+    PASSKEY_USERNAME, PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
 use crate::session::SessionError;
 use crate::sign_in::sign_in_of;
-use mypass_core::duplicates::{duplicate_groups, has_password};
+use mypass_core::card::{card_brand, card_digits, card_last4, parse_card_expiry};
+use mypass_core::duplicates::{are_duplicate_logins, duplicate_groups, has_password};
 use mypass_core::entry_ext::{EntryExt, EntryType};
 use mypass_core::matcher::host_of;
 use mypass_core::passkey::{b64url, parse_created, PasskeyRecord};
@@ -32,18 +34,19 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The sidebar order of the smart categories.
-const CATEGORY_ORDER: [Category; 12] = [
+const CATEGORY_ORDER: [Category; 13] = [
     Category::All,
     Category::Favorites,
     Category::Codes,
     Category::Passkeys,
-    Category::SignIn,
-    Category::Addresses,
-    Category::People,
+    Category::Security,
+    Category::Logins,
     Category::Cards,
+    Category::People,
+    Category::Addresses,
     Category::Notes,
     Category::Files,
-    Category::Security,
+    Category::SignIn,
     Category::Deleted,
 ];
 
@@ -104,23 +107,121 @@ pub(crate) fn live_entries(db: &Database) -> impl Iterator<Item = &Entry> {
 }
 
 pub(crate) fn duplicates(db: &Database) -> Vec<DuplicateGroupDto> {
-    duplicate_groups(live_entries(db))
+    let walked = walk(db);
+    let live = walked.items.iter().filter(|item| !item.in_bin);
+    // Find locations in one walk instead of searching the vault for each duplicate member.
+    let locations: HashMap<_, _> = live
+        .clone()
+        .map(|item| {
+            (
+                std::ptr::from_ref(item.entry),
+                (item.group_id, item.group_name),
+            )
+        })
+        .collect();
+    duplicate_groups(live.map(|item| item.entry))
         .into_iter()
         .map(|group| DuplicateGroupDto {
             domain: group.domain,
             members: group
                 .members
                 .into_iter()
-                .map(|entry| DuplicateMemberDto {
-                    id: entry.uuid.simple().to_string(),
-                    title: entry.title().to_owned(),
-                    has_password: has_password(entry),
-                    modified: timestamp_ms(entry.modified),
-                    revision: revision_of(entry),
+                .filter_map(|entry| {
+                    let group = locations.get(&std::ptr::from_ref(entry)).copied()?;
+                    Some(DuplicateMemberDto {
+                        id: entry.uuid.simple().to_string(),
+                        title: entry.title().to_owned(),
+                        has_password: has_password(entry),
+                        modified: timestamp_ms(entry.modified),
+                        revision: revision_in_group(entry, Some(group)),
+                    })
                 })
                 .collect(),
         })
         .collect()
+}
+
+/// What differs between two possible duplicates. Only a live pair of [`duplicates`] is compared, so
+/// the answer cannot be used to test one entry's secrets against another's.
+pub(crate) fn duplicate_pair(
+    db: &Database,
+    left: Uuid,
+    right: Uuid,
+) -> Result<(&Entry, &Entry), SessionError> {
+    // Visit the whole live set once. Either missing ID has the same result and search path.
+    let mut found = (None, None);
+    for entry in live_entries(db) {
+        if entry.uuid == left {
+            found.0.get_or_insert(entry);
+        }
+        if entry.uuid == right {
+            found.1.get_or_insert(entry);
+        }
+    }
+    let (Some(left), Some(right)) = found else {
+        return Err(SessionError::NotFound);
+    };
+    // A detail read must resolve the same entry, including with repeated imported UUIDs.
+    if !db
+        .find_entry(left.uuid)
+        .is_some_and(|entry| std::ptr::eq(entry, left))
+        || !db
+            .find_entry(right.uuid)
+            .is_some_and(|entry| std::ptr::eq(entry, right))
+    {
+        return Err(SessionError::NotFound);
+    }
+    if !are_duplicate_logins(left, right) {
+        return Err(SessionError::InvalidInput(
+            "The entries are not duplicates".into(),
+        ));
+    }
+    Ok((left, right))
+}
+
+pub(crate) fn duplicate_differences(left: &Entry, right: &Entry) -> DuplicateDifferencesDto {
+    let differs = |key: &str| !values_of(left, key).eq(values_of(right, key));
+    let mut custom_fields: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for field in left.fields.iter().chain(&right.fields) {
+        if !Entry::is_reserved_key(&field.key) && seen.insert(&field.key) && differs(&field.key) {
+            custom_fields.push(field.key.clone());
+        }
+    }
+    // The same secret can be written in more than one way, so usable setups compare as parsed.
+    let totp = match (left.totp(), right.totp()) {
+        (None, None) => differs(OTP),
+        (left, right) => left != right,
+    };
+    DuplicateDifferencesDto {
+        password: differs("Password"),
+        totp,
+        passkey: passkey_values(left) != passkey_values(right),
+        notes: differs("Notes") || differs(NOTES_BODY),
+        attachments: left.attachments != right.attachments,
+        custom_fields,
+    }
+}
+
+/// The values stored under `key`; an empty value is as good as none.
+fn values_of<'a>(entry: &'a Entry, key: &'a str) -> impl Iterator<Item = &'a str> {
+    entry
+        .fields
+        .iter()
+        .filter(move |field| field.key == key && !field.value().is_empty())
+        .map(|field| field.value())
+}
+
+/// Everything stored for a passkey, in a stable order.
+fn passkey_values(entry: &Entry) -> Vec<(&str, &str)> {
+    let mut values: Vec<_> = entry
+        .fields
+        .iter()
+        .filter(|field| field.key.starts_with(PASSKEY_PREFIX))
+        .map(|field| (field.key.as_str(), field.value()))
+        .collect();
+    values.sort_by_key(|(key, _)| *key);
+    values
 }
 
 /// Passwords that occur on at least two visible entries, as SHA-256 digests.
@@ -209,6 +310,7 @@ fn in_category(category: Category, item: &Item<'_>, audit: &Audit) -> bool {
         Category::Favorites => e.is_favorite(),
         Category::Codes => e.otp_source().is_some(),
         Category::Passkeys => e.has_passkey(),
+        Category::Logins => e.entry_type() == EntryType::Login,
         Category::SignIn => e.entry_type() == EntryType::Login && sign_in_of(e).is_some(),
         Category::Addresses => e.entry_type() == EntryType::Address,
         Category::People => e.entry_type() == EntryType::Person,
@@ -419,7 +521,7 @@ fn subtitle(entry: &Entry) -> String {
                 .collect::<Vec<_>>()
                 .join(" \u{b7} ")
         }
-        EntryType::Card => entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
+        EntryType::Card => public_cardholder(entry).to_owned(),
         // Notes are secrets: nothing of them in a list row.
         EntryType::Notes => String::new(),
         EntryType::Files => format!("{} files", entry.attachments.len()),
@@ -441,11 +543,14 @@ fn summary(item: &Item<'_>, audit: &Audit) -> EntrySummary {
         has_totp: e.otp_source().is_some(),
         has_passkey: e.has_passkey(),
         attachment_count: count_u32(e.attachments.len()),
+        created: timestamp_ms(e.created),
         modified: timestamp_ms(e.modified),
+        accessed: timestamp_ms(e.accessed),
         group_id: item.group_id.simple().to_string(),
         in_recycle_bin: item.in_bin,
         flags: audit.flags(e),
         sign_in_provider: sign_in_of(e).map(|s| s.provider),
+        card: card_of(e),
     }
 }
 
@@ -563,8 +668,7 @@ fn group_node(group: &Group, bin: Option<Uuid>) -> GroupNode {
     }
 }
 
-/// The category counts and the group tree (the children of the root, recycle bin last). The
-/// `Security` count is `None`: the sidebar shows an em dash.
+/// The category counts and the group tree (the children of the root, recycle bin last).
 pub fn sidebar(db: &Database) -> Sidebar {
     let walked = walk(db);
     let audit = Audit::new(&walked.items);
@@ -572,15 +676,13 @@ pub fn sidebar(db: &Database) -> Sidebar {
         .into_iter()
         .map(|category| CategoryCount {
             category,
-            count: (category != Category::Security).then(|| {
-                count_u32(
-                    walked
-                        .items
-                        .iter()
-                        .filter(|i| in_category(category, i, &audit))
-                        .count(),
-                )
-            }),
+            count: count_u32(
+                walked
+                    .items
+                    .iter()
+                    .filter(|i| in_category(category, i, &audit))
+                    .count(),
+            ),
         })
         .collect();
     let bin = bin_id(db);
@@ -600,17 +702,114 @@ pub fn sidebar(db: &Database) -> Sidebar {
     }
 }
 
-fn last_digits(number: &str) -> String {
-    // Two passes over the borrowed text instead of collecting the whole number into a buffer:
-    // nothing but the four shown digits is ever copied, so no full-number allocation exists
-    // to be freed unwiped.
-    let digits = || number.chars().filter(|c| !c.is_whitespace() && *c != '-');
-    let count = digits().count();
-    // A number too short to hide anything shows nothing.
-    if count <= CARD_LAST_DIGITS {
-        return String::new();
+fn public_cardholder(entry: &Entry) -> &str {
+    entry
+        .fields
+        .iter()
+        .find(|field| field.key == CARD_HOLDER)
+        .filter(|field| !field.protected)
+        .map_or("", mypass_kdbx::Field::value)
+}
+
+/// What a row and the detail show of a card: never the full number or the CVV.
+fn card_of(entry: &Entry) -> Option<CardDto> {
+    if entry.entry_type() != EntryType::Card {
+        return None;
     }
-    digits().skip(count - CARD_LAST_DIGITS).collect()
+    let number = entry.field(CARD_NUMBER).unwrap_or("");
+    let expiry = entry.field(CARD_EXPIRY).unwrap_or("");
+    // `None` for anything but digits, spaces and dashes: an imported field can hold any text, and
+    // the end of a text is not the end of a card number.
+    let digits = card_digits(number);
+    Some(CardDto {
+        holder: public_cardholder(entry).to_owned(),
+        // A number too short to hide anything shows nothing.
+        number_last4: digits
+            .as_ref()
+            .filter(|digits| digits.len() > CARD_LAST_DIGITS)
+            .map(|digits| card_last4(digits).to_owned())
+            .unwrap_or_default(),
+        brand: digits
+            .as_ref()
+            .and_then(|digits| card_brand(digits))
+            .map(|brand| brand.name().to_owned()),
+        has_expiry: !expiry.is_empty(),
+        expires: parse_card_expiry(expiry).map(|e| CardExpiryDto {
+            month: e.month,
+            year: e.year,
+        }),
+        has_number: !number.is_empty(),
+        has_cvv: entry.field(CARD_CVV).is_some_and(|v| !v.is_empty()),
+    })
+}
+
+/// The flags of a live login and the titles of the other live logins with the same password.
+fn warnings(db: &Database, entry: &Entry) -> (Vec<SecurityFlag>, Vec<String>) {
+    let walked = walk(db);
+    let flags = Audit::new(&walked.items).flags(entry);
+    let password = entry.field("Password").unwrap_or("");
+    let mut titles: Vec<String> = if flags.contains(&SecurityFlag::Reused) {
+        walked
+            .items
+            .iter()
+            .filter(|i| !i.in_bin && i.entry.uuid != entry.uuid)
+            .filter(|i| i.entry.field("Password") == Some(password))
+            .map(|i| i.entry.title().to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    titles.sort_by_cached_key(|t| t.to_lowercase());
+    (flags, titles)
+}
+
+/// Countries that write the region and the postal code after the city on one line.
+const CITY_REGION_POSTAL: [&str; 3] = ["US", "CA", "AU"];
+
+/// The address or person of `entry` as the lines the detail shows and `FieldRef::Block` copies.
+/// Empty parts leave no blank lines or stray punctuation.
+pub(crate) fn text_block(entry: &Entry) -> TextBlock {
+    let join = |parts: &[&str], separator: &str| {
+        parts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    let mut lines = match entry.entry_type() {
+        EntryType::Address => {
+            let a = address_of(entry);
+            let code = a.country_code.trim().to_ascii_uppercase();
+            let locality = if CITY_REGION_POSTAL.contains(&code.as_str()) {
+                let tail = join(&[&a.region, &a.postal_code], " ");
+                vec![join(&[&a.city, &tail], ", ")]
+            } else {
+                vec![join(&[&a.postal_code, &a.city], " "), a.region.clone()]
+            };
+            let country = if a.country_name.trim().is_empty() {
+                &a.country_code
+            } else {
+                &a.country_name
+            };
+            let mut lines = vec![
+                a.full_name.clone(),
+                a.organization.clone(),
+                a.address_line1.clone(),
+                a.address_line2.clone(),
+            ];
+            lines.extend(locality);
+            lines.push(country.clone());
+            lines
+        }
+        EntryType::Person => {
+            let p = person_of(entry);
+            vec![p.full_name(), p.email.clone(), p.birth_date.clone()]
+        }
+        _ => Vec::new(),
+    };
+    lines.retain(|line| !line.trim().is_empty());
+    TextBlock(lines)
 }
 
 /// The secret-free detail of one entry (also for an entry in the bin, flagged `in_recycle_bin`).
@@ -627,12 +826,12 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
     let urls = entry.urls();
     let totp = entry.totp();
     let passkey = passkey_meta(entry);
-    let card = (entry_type == EntryType::Card).then(|| CardDto {
-        holder: entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
-        number_last4: last_digits(entry.field(CARD_NUMBER).unwrap_or("")),
-        expiry: entry.field(CARD_EXPIRY).unwrap_or("").to_owned(),
-        has_cvv: entry.field(CARD_CVV).is_some_and(|v| !v.is_empty()),
-    });
+    let in_recycle_bin = db.is_in_recycle_bin(id);
+    let (flags, reused_with) = if in_recycle_bin || entry_type != EntryType::Login {
+        (Vec::new(), Vec::new())
+    } else {
+        warnings(db, entry)
+    };
     let has_notes = ["Notes", NOTES_BODY]
         .into_iter()
         .any(|k| entry.field(k).is_some_and(|v| !v.is_empty()));
@@ -677,7 +876,8 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
         } else {
             Vec::new()
         },
-        card,
+        block: text_block(entry),
+        card: card_of(entry),
         has_notes,
         custom_fields,
         attachments: entry
@@ -689,7 +889,9 @@ pub fn entry_detail(db: &Database, id: Uuid) -> Option<EntryDetailDto> {
             })
             .collect(),
         history_count: count_u32(entry.history.len()),
-        in_recycle_bin: db.is_in_recycle_bin(id),
+        in_recycle_bin,
+        flags,
+        reused_with,
         sign_in: sign_in_of(entry).map(|s| SignInDto {
             provider: s.provider,
             last_used: s.last_used.map(timestamp_ms),
@@ -754,13 +956,40 @@ pub fn passkey_details(db: &Database, id: Uuid) -> Result<Option<PasskeyDetails>
 
 /// The current TOTP code of an entry, from its own `otp` parameters (digits, period, algorithm).
 pub fn totp_now(db: &Database, id: Uuid, unix_secs: u64) -> Option<TotpDto> {
-    let config = db.find_entry(id)?.totp()?;
+    entry_totp_now(db.find_entry(id)?, unix_secs)
+}
+
+fn entry_totp_now(entry: &Entry, unix_secs: u64) -> Option<TotpDto> {
+    let config = entry.totp()?;
     let code = config.code_at(unix_secs).ok()?;
     Some(TotpDto {
         code,
-        seconds_remaining: config.seconds_remaining(unix_secs),
+        expires_at: unix_secs
+            .saturating_add(u64::from(config.seconds_remaining(unix_secs)))
+            .saturating_mul(1000) as f64,
         period: config.period,
     })
+}
+
+/// The current codes of list rows, in the order of `ids`. `None` for an entry that has no code to
+/// show in a list: unknown, without a usable secret, or in the recycle bin.
+pub fn totps_now(db: &Database, ids: &[String], unix_secs: u64) -> Vec<Option<TotpDto>> {
+    let ids: Vec<_> = ids.iter().map(|id| Uuid::parse_str(id).ok()).collect();
+    let mut missing: HashSet<_> = ids.iter().flatten().copied().collect();
+    let mut codes = HashMap::with_capacity(missing.len());
+    if !missing.is_empty() {
+        for entry in live_entries(db) {
+            if missing.remove(&entry.uuid) {
+                codes.insert(entry.uuid, entry_totp_now(entry, unix_secs));
+            }
+            if missing.is_empty() {
+                break;
+            }
+        }
+    }
+    ids.into_iter()
+        .map(|id| id.and_then(|id| codes.get(&id).cloned().flatten()))
+        .collect()
 }
 
 // ---- tests ----
@@ -937,19 +1166,183 @@ mod tests {
         let s = sample_database();
         let counts = sidebar(&s.db).categories;
         let get = |c: Category| counts.iter().find(|x| x.category == c).unwrap().count;
-        assert_eq!(get(Category::All), Some(6));
-        assert_eq!(get(Category::Favorites), Some(1));
-        assert_eq!(get(Category::Codes), Some(1));
-        assert_eq!(get(Category::Passkeys), Some(1));
-        assert_eq!(get(Category::SignIn), Some(0));
-        assert_eq!(get(Category::Addresses), Some(1));
-        assert_eq!(get(Category::Cards), Some(1));
-        assert_eq!(get(Category::Notes), Some(1));
-        assert_eq!(get(Category::Files), Some(1));
-        assert_eq!(get(Category::Deleted), Some(1));
-        assert_eq!(get(Category::Security), None);
-        assert_eq!(get(Category::People), Some(0));
-        assert_eq!(counts.len(), 12);
+        assert_eq!(get(Category::All), 6);
+        assert_eq!(get(Category::Favorites), 1);
+        assert_eq!(get(Category::Codes), 1);
+        assert_eq!(get(Category::Passkeys), 1);
+        assert_eq!(get(Category::SignIn), 0);
+        assert_eq!(get(Category::Addresses), 1);
+        assert_eq!(get(Category::Cards), 1);
+        assert_eq!(get(Category::Notes), 1);
+        assert_eq!(get(Category::Files), 1);
+        assert_eq!(get(Category::Deleted), 1);
+        // GitHub has a weak password; the passkey-only login has an empty one.
+        assert_eq!(get(Category::Security), 2);
+        assert_eq!(get(Category::Logins), 2);
+        assert_eq!(get(Category::People), 0);
+        assert_eq!(counts.len(), 13);
+    }
+
+    #[test]
+    fn card_rows_show_last4_brand_and_expiry_but_never_the_number() {
+        let s = sample_database();
+        let list = list_entries(&s.db, &cat(Category::All, ""), SearchScope::App);
+        let row = |id: Uuid| list.iter().find(|r| r.id == simple(id)).unwrap();
+        let card = row(s.d).card.as_ref().unwrap();
+        assert_eq!(card.number_last4, "1111");
+        assert_eq!(card.brand.as_deref(), Some("Visa"));
+        assert!(card.has_expiry);
+        assert_eq!(
+            card.expires,
+            Some(CardExpiryDto {
+                month: 12,
+                year: 2030
+            })
+        );
+        assert!(card.has_cvv && card.has_number);
+        assert!(row(s.a).card.is_none());
+        let json = serde_json::to_string(&list).unwrap();
+        for secret in ["4111", "7391", "hunter2", "JBSWY3", "secret note"] {
+            assert!(!json.contains(secret), "{secret}");
+        }
+        assert_eq!(entry_detail(&s.db, s.d).unwrap().card.as_ref(), Some(card));
+    }
+
+    /// An imported card can hold any text in these fields, protected or not.
+    #[test]
+    fn a_card_row_never_carries_raw_expiry_or_number_text() {
+        for (number, expiry) in [
+            ("4111 1111 1111 PIN-hunter", "secret 12/30"),
+            ("hunter2", "see note"),
+            ("4111111111111111x", "ask Bob"),
+        ] {
+            let mut e = typed(entry("Imported"), "Card");
+            e.set_field(CARD_NUMBER, number, true);
+            e.set_field(CARD_EXPIRY, expiry, true);
+            let card = card_of(&e).unwrap();
+            assert_eq!(card.number_last4, "", "{number}");
+            assert_eq!(card.expires, None, "{expiry}");
+            assert!(card.has_number);
+            let json = serde_json::to_string(&card).unwrap();
+            assert!(!json.contains(expiry), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_card_without_a_number_or_with_a_free_text_expiry_says_so() {
+        let mut e = typed(entry("Gift"), "Card");
+        e.set_field("MyPass.ExpiryDate", "never", false);
+        let card = card_of(&e).unwrap();
+        assert_eq!((card.brand, card.expires), (None, None));
+        assert!(card.has_expiry);
+        assert!(!card.has_number && !card.has_cvv);
+    }
+
+    #[test]
+    fn a_protected_cardholder_is_not_in_passive_card_views() {
+        let mut s = sample_database();
+        let entry = s.db.find_entry_mut(s.d).unwrap();
+        entry.set_field(CARD_HOLDER, "protected-cardholder-sentinel", true);
+        let walked = walk(&s.db);
+        let item = walked
+            .items
+            .iter()
+            .find(|item| item.entry.uuid == s.d)
+            .unwrap();
+        let row = summary(item, &Audit::new(&walked.items));
+        assert_eq!(row.subtitle, "");
+        assert_eq!(row.card.unwrap().holder, "");
+        assert_eq!(entry_detail(&s.db, s.d).unwrap().card.unwrap().holder, "");
+    }
+
+    #[test]
+    fn summaries_carry_the_dates_the_list_sections_need() {
+        let mut s = sample_database();
+        let e = s.db.find_entry_mut(s.a).unwrap();
+        e.created = Timestamp(10);
+        e.accessed = Timestamp(30);
+        e.modified = Timestamp(20);
+        let list = list_entries(&s.db, &cat(Category::Favorites, ""), SearchScope::App);
+        let row = &list[0];
+        assert_eq!(
+            (row.created, row.modified, row.accessed),
+            (10_000.0, 20_000.0, 30_000.0)
+        );
+    }
+
+    #[test]
+    fn detail_names_the_other_live_logins_with_the_same_password() {
+        let mut db = fast_database("reuse");
+        let root = db.root_id();
+        let shared = "Str0ng!Passw0rd#2";
+        let mut ids = Vec::new();
+        for title in ["GitHub", "zoom", "Dropbox", "Binned"] {
+            let e = login(title, "u", shared, "https://x.test");
+            ids.push(e.uuid);
+            db.add_entry(root, e, NOW).unwrap();
+        }
+        let single = login("Single", "u", "Another!Passw0rd#3", "https://y.test");
+        let single_id = single.uuid;
+        db.add_entry(root, single, NOW).unwrap();
+        db.delete_entry(ids[3], NOW).unwrap();
+        let detail = entry_detail(&db, ids[0]).unwrap();
+        assert_eq!(detail.flags, [SecurityFlag::Reused]);
+        assert_eq!(detail.reused_with, ["Dropbox", "zoom"]);
+        let fine = entry_detail(&db, single_id).unwrap();
+        assert!(fine.flags.is_empty() && fine.reused_with.is_empty());
+        // A deleted login warns about nothing.
+        let binned = entry_detail(&db, ids[3]).unwrap();
+        assert!(binned.flags.is_empty() && binned.reused_with.is_empty());
+        assert!(!serde_json::to_string(&detail).unwrap().contains(shared));
+    }
+
+    #[test]
+    fn text_block_follows_the_country_and_skips_empty_parts() {
+        let block = |fields: &[(&str, &str)]| {
+            let mut e = typed(entry("A"), "Address");
+            for (k, v) in fields {
+                e.set_field(&format!("MyPass.Address.{k}"), v, true);
+            }
+            text_block(&e).0.clone()
+        };
+        assert_eq!(
+            block(&[
+                ("fullName", "Ann Doe"),
+                ("addressLine1", "1 Main St"),
+                ("city", "Springfield"),
+                ("region", "IL"),
+                ("postalCode", "62701"),
+                ("countryCode", "us"),
+                ("countryName", "United States"),
+            ]),
+            [
+                "Ann Doe",
+                "1 Main St",
+                "Springfield, IL 62701",
+                "United States"
+            ]
+        );
+        assert_eq!(
+            block(&[
+                ("givenName", "Ann"),
+                ("familyName", "Doe"),
+                ("city", "Kyiv"),
+                ("postalCode", "01001"),
+                ("countryCode", "UA"),
+            ]),
+            ["Ann Doe", "01001 Kyiv", "UA"]
+        );
+        assert_eq!(
+            block(&[("city", "Austin"), ("countryCode", "US")]),
+            ["Austin", "US"]
+        );
+        assert!(block(&[]).is_empty());
+        let mut p = typed(entry("Me"), "Person");
+        p.set_field("MyPass.Person.givenName", "Ann", true);
+        p.set_field("MyPass.Person.birthDate", "1990-01-02", true);
+        assert_eq!(text_block(&p).0, ["Ann", "1990-01-02"]);
+        assert!(text_block(&login("x", "u", "p", "")).0.is_empty());
+        assert!(!format!("{:?}", text_block(&p)).contains("Ann"));
     }
 
     /// The sample vault plus a person linking, in order: a missing id, the live Home Address, a
@@ -1017,7 +1410,7 @@ mod tests {
             .iter()
             .find(|c| c.category == Category::People)
             .unwrap();
-        assert_eq!(people.count, Some(1));
+        assert_eq!(people.count, 1);
         assert_eq!(search_ids(&s, "example.test"), [simple(id)]);
         assert_eq!(search_ids(&s, "1990-01-02"), [simple(id)]);
         // The link value is never searched.
@@ -1057,7 +1450,7 @@ mod tests {
                 .unwrap()
                 .count
         };
-        assert_eq!(count(Category::Deleted), Some(0));
+        assert_eq!(count(Category::Deleted), 0);
         assert!(sb.groups.iter().all(|g| !g.is_recycle_bin));
     }
 
@@ -1287,7 +1680,7 @@ mod tests {
             .find(|c| c.category == Category::Passkeys)
             .unwrap()
             .count;
-        assert_eq!(count, Some(2));
+        assert_eq!(count, 2);
         // Search narrows the category.
         let only = list_entries(&db, &cat(Category::Passkeys, "only"), SearchScope::App);
         assert_eq!(ids(&only), [simple(expected[0])]);
@@ -1349,8 +1742,10 @@ mod tests {
             .find(|c| c.category == category)
             .unwrap()
             .count;
-        assert_eq!(count, Some(2));
-        assert_eq!(categories[passkeys_index + 1].category, Category::SignIn);
+        assert_eq!(count, 2);
+        assert_eq!(categories[passkeys_index + 1].category, Category::Security);
+        let order: Vec<Category> = categories.iter().map(|c| c.category).collect();
+        assert_eq!(order, CATEGORY_ORDER);
     }
 
     #[test]
@@ -1813,7 +2208,7 @@ mod tests {
         let card = d.card.unwrap();
         assert_eq!(card.number_last4, "1111");
         assert_eq!(card.holder, "Alice A");
-        assert_eq!(card.expiry, "12/30");
+        assert!(card.has_expiry);
         assert!(card.has_cvv);
 
         let e = entry_detail(&s.db, s.e).unwrap();
@@ -1858,7 +2253,10 @@ mod tests {
         let t = totp_now(&db, id, 1_700_000_000).unwrap();
         assert_eq!(t.period, 60);
         assert_eq!(t.code.len(), 8);
-        assert_eq!(t.seconds_remaining, 60 - (1_700_000_000 % 60) as u32);
+        assert_eq!(
+            t.expires_at,
+            ((1_700_000_000_u64 / 60 + 1) * 60 * 1000) as f64
+        );
         let detail = entry_detail(&db, id).unwrap();
         assert_eq!(
             (detail.totp_period, detail.totp_digits),

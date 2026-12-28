@@ -31,12 +31,17 @@ use crate::storage::{
     REMOTE_CHANGE_DEBOUNCE,
 };
 use crate::vault_files::{file_status, VaultFileStatus};
-use mypass_kdbx::{Database, FileIo, FileMeta, KdbxError, KdfLimits, Meta, Timestamp, VaultFile};
+use mypass_core::entry_ext::is_sign_in_field;
+use mypass_kdbx::{
+    Database, FileIo, FileMeta, KdbxError, KdfLimits, Meta, Timestamp, VaultFile,
+    MAX_VAULT_CONTENT_BYTES,
+};
 use mypass_sync::icloud::merge_vault_bytes_with_limits;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -120,8 +125,11 @@ impl SaveStatus {
         Self {
             state: SaveState::Failed,
             message: Some(message),
-            error_code: matches!(error, SessionError::SyncKdfLimitExceeded)
-                .then_some(ErrorCode::SyncKdfLimitExceeded),
+            error_code: match error {
+                SessionError::SyncKdfLimitExceeded => Some(ErrorCode::SyncKdfLimitExceeded),
+                SessionError::VaultTooLarge => Some(ErrorCode::VaultTooLarge),
+                _ => None,
+            },
         }
     }
 }
@@ -160,6 +168,14 @@ pub struct DeviceUnlockAttempts {
 
 /// A session observer; runs after the session lock is released, on the calling thread.
 pub type Observer = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
+
+/// The edits kept by a failed save on lock, as the next unlock restores them.
+enum Restored {
+    /// Merged with the vault on disk.
+    Merged(Database),
+    /// The merge would be too large to open again: the kept edits alone, still unsaved.
+    Unmerged(Database),
+}
 
 /// Told the vault id after the user's typed master password opened, created or unlocked the
 /// vault (also a reopen of the vault already open, which emits no state change). Never told about
@@ -205,6 +221,9 @@ pub enum SessionError {
     LimitExceeded(String),
     #[error("vault KDF cost above the sync limit")]
     SyncKdfLimitExceeded,
+    /// The edit or merge would make a vault that could not be opened again; nothing changed.
+    #[error("the vault would be too large to open again")]
+    VaultTooLarge,
     #[error("corrupt vault: {0}")]
     Corrupt(String),
     #[error("unsupported: {0}")]
@@ -227,6 +246,7 @@ impl From<KdbxError> for SessionError {
         match e {
             KdbxError::WrongPassword => Self::WrongPassword,
             KdbxError::RemoteKdfLimitExceeded(_) => Self::SyncKdfLimitExceeded,
+            KdbxError::VaultTooLarge => Self::VaultTooLarge,
             KdbxError::Corrupt(m) | KdbxError::InvalidKdfParameters(m) => Self::Corrupt(m),
             e @ KdbxError::NotKdbx => Self::Corrupt(e.to_string()),
             e @ KdbxError::UnsupportedVersion { .. } => Self::Unsupported(e.to_string()),
@@ -411,6 +431,8 @@ pub(crate) struct Inner {
     pub(crate) save_job: Option<TaskHandle>,
     /// A write (or a check) runs outside the lock; `Shared::idle` is signalled when it ends.
     pub(crate) in_flight: bool,
+    /// The file's last known metadata while its replacement owns the write slot.
+    pub(crate) in_flight_meta: Option<FileMeta>,
     /// Publications in progress ([`VaultSession::publish_if_current`]: a sync checkpoint being
     /// written for this incarnation). Every incarnation bump (lock, open, unlock, relocation),
     /// `begin_quit` and the secondary sync's arm changes wait for it to drop to zero, so nothing
@@ -419,6 +441,8 @@ pub(crate) struct Inner {
     pub(crate) publishing: u32,
     /// Recovery owns the write slot; new checkpoint publications must wait for installation.
     pub(crate) recovering: bool,
+    /// A backup is replacing the live contents. Mutations must wait for the user to retry them.
+    pub(crate) restoring: bool,
     /// The next save is the first since this vault was opened or unlocked (always snapshots).
     pub(crate) first_write_of_session: bool,
     /// The file was created by this session; its first save takes no snapshot (there is
@@ -464,8 +488,10 @@ impl Inner {
             conflict_hook: Arc::new(|_| {}),
             save_job: None,
             in_flight: false,
+            in_flight_meta: None,
             publishing: 0,
             recovering: false,
+            restoring: false,
             first_write_of_session: false,
             fresh_file: false,
             save_job_id: 0,
@@ -555,6 +581,8 @@ pub(crate) struct Shared {
     /// The debounced check after a remote-change notification. Its own small lock, never the
     /// session's: the notification arrives on a platform thread that must not block.
     remote_job: Mutex<Option<TaskHandle>>,
+    /// The content limit of a live vault: `MAX_VAULT_CONTENT_BYTES`, lowered only by tests.
+    size_limit: AtomicU64,
 }
 
 /// The vault session handle (cheap to clone; every clone is the same session).
@@ -611,7 +639,24 @@ impl VaultSession {
             storage_observers: RwLock::new(Vec::new()),
             last_storage: Mutex::new(None),
             remote_job: Mutex::new(None),
+            size_limit: AtomicU64::new(MAX_VAULT_CONTENT_BYTES),
         }))
+    }
+
+    /// Refuses `db` as the live vault when it could not be opened again after a save.
+    pub(crate) fn check_size(&self, db: &Database) -> Result<(), SessionError> {
+        Ok(db.check_size_within(self.0.size_limit.load(Ordering::Relaxed))?)
+    }
+
+    /// Whether the result of a merge can be saved and opened again.
+    pub(crate) fn check_merged(&self, merged: &Database) -> Result<(), SessionError> {
+        merged.check_xml_depth()?;
+        self.check_size(merged)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_size_limit(&self, limit: u64) {
+        self.0.size_limit.store(limit, Ordering::Relaxed);
     }
 
     /// The backup manager this session snapshots through (a clone shares its failure record, so
@@ -657,7 +702,7 @@ impl VaultSession {
 
     /// The current status (stats the vault file once, outside the session lock).
     pub fn status(&self) -> SessionStatus {
-        let (state, path, vault_name, lock_reason, save, storage) = {
+        let (state, path, vault_name, lock_reason, save, storage, in_flight_meta) = {
             let inner = lock(&self.0.inner);
             (
                 inner.state(),
@@ -666,11 +711,12 @@ impl VaultSession {
                 inner.lock_reason,
                 inner.save.clone(),
                 inner.storage.clone(),
+                inner.in_flight_meta.clone(),
             )
         };
         // Outside the session lock: the health of an iCloud vault looks at its cache files.
         let health = storage.as_ref().map(ResolvedStorage::health);
-        let file_status = match (&storage, health) {
+        let mut file_status = match (&storage, health) {
             (_, Some(h)) if h.downloading => VaultFileStatus::Downloading,
             // Served from the offline copy: that is the file the session works with.
             (
@@ -682,6 +728,25 @@ impl VaultSession {
             ) if h.fallback_active => file_status(Some(icloud.cache_path())),
             _ => file_status(path.as_deref()),
         };
+        if matches!(file_status, VaultFileStatus::Missing) {
+            // A guarded move aside can briefly leave the primary name absent. It is still
+            // connected during our write. After the write, the next stat reports its real state.
+            let meta = in_flight_meta.or_else(|| {
+                let inner = lock(&self.0.inner);
+                (inner.path == path)
+                    .then(|| inner.in_flight_meta.clone())
+                    .flatten()
+            });
+            if let Some(meta) = meta {
+                file_status = VaultFileStatus::Connected {
+                    size: meta.len as f64,
+                    modified: meta
+                        .modified
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0.0, |time| time.as_millis() as f64),
+                };
+            }
+        }
         SessionStatus {
             state,
             vault_path: path.as_deref().map(path_string),
@@ -915,20 +980,7 @@ impl VaultSession {
         self.0.deps.scheduler.wall_now()
     }
 
-    /// Installs a freshly opened vault (after saving the previous one), then records it in the
-    /// settings and notifies. `fresh` marks a file this session has just created.
-    fn finish_open(
-        &self,
-        file: VaultFile,
-        db: Database,
-        password: SecretString,
-        fresh: bool,
-        storage: ResolvedStorage,
-    ) -> Result<(), SessionError> {
-        self.prepare_switch()?;
-        self.finish_open_reserved(file, db, password, fresh, storage, None)
-    }
-
+    /// Installs a freshly opened or created vault, then records it in settings and notifies.
     fn finish_open_reserved(
         &self,
         file: VaultFile,
@@ -936,15 +988,12 @@ impl VaultSession {
         password: SecretString,
         fresh: bool,
         storage: ResolvedStorage,
-        operation: Option<crate::saving::InFlight<'_>>,
+        operation: crate::saving::InFlight<'_>,
     ) -> Result<(), SessionError> {
         let mut out = Outbox::default();
         let old_storage;
         let path = {
-            let mut inner = match operation {
-                Some(operation) => operation.finish_unpublished(),
-                None => self.finish_idle(),
-            };
+            let mut inner = operation.finish_unpublished();
             if inner.quitting {
                 return Err(SessionError::Quitting);
             }
@@ -1009,6 +1058,13 @@ impl VaultSession {
         }
         let storage = self.resolve_storage(path);
         let bytes = db.save(&password)?;
+        self.prepare_switch()?;
+        let operation = self.reserve_vault_read()?;
+        // The first check may have fallen into our own move-aside window. Check again with
+        // the transaction slot held, before creating anything at that path.
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(SessionError::AlreadyExists);
+        }
         if let Some(icloud) = &storage.icloud {
             if let Err(e) = icloud.create_new(&bytes) {
                 if matches!(
@@ -1026,7 +1082,15 @@ impl VaultSession {
             storage.io.write_atomic(path, &bytes)?;
         }
         let (file, db) = VaultFile::open_with(storage.io.clone(), path, &password)?;
-        self.finish_open(file, db, password, true, storage)
+        self.finish_open_reserved(file, db, password, true, storage, operation)
+    }
+
+    fn reserve_vault_read(&self) -> Result<crate::saving::InFlight<'_>, SessionError> {
+        let mut inner = self.wait_quiescent(lock(&self.0.inner));
+        if inner.quitting {
+            return Err(SessionError::Quitting);
+        }
+        Ok(crate::saving::InFlight::recovery(self, &mut inner))
     }
 
     /// Opens an existing vault file and makes it the unlocked session; also records it as the
@@ -1034,7 +1098,7 @@ impl VaultSession {
     pub fn open_vault(&self, path: &Path, password: SecretString) -> Result<(), SessionError> {
         self.check_not_quitting()?;
         {
-            let inner = lock(&self.0.inner);
+            let inner = self.wait_idle(lock(&self.0.inner));
             let same = std::fs::canonicalize(path).ok() == inner.path;
             if same && inner.pending_bytes.is_some() {
                 drop(inner);
@@ -1060,10 +1124,7 @@ impl VaultSession {
         // read, with the password just typed.
         let conflicts = self.conflict_resolver_for(Some(&storage));
         self.prepare_switch()?;
-        let operation = conflicts.as_ref().map(|_| {
-            let mut inner = self.wait_quiescent(lock(&self.0.inner));
-            crate::saving::InFlight::recovery(self, &mut inner)
-        });
+        let operation = self.reserve_vault_read()?;
         Self::merge_conflicts_before_read(conflicts.as_ref(), path, &password, KdfLimits::LOCAL);
         let (file, db) =
             VaultFile::open_with(storage.io.clone(), path, &password).map_err(open_error)?;
@@ -1188,9 +1249,13 @@ impl VaultSession {
                 let pending = inner.pending_bytes.clone();
                 let base = inner.disk_meta.clone();
                 let storage = inner.storage.clone();
-                let operation = self
-                    .conflict_resolver_for(storage.as_ref())
-                    .map(|_| crate::saving::InFlight::recovery(self, &mut inner));
+                // A locked retry can move the vault aside only when there are pending bytes.
+                // A clean local unlock leaves the slot free during its read and KDF, so a
+                // concurrent switch or relock can supersede the device authorization.
+                let needs_reservation =
+                    pending.is_some() || self.conflict_resolver_for(storage.as_ref()).is_some();
+                let operation =
+                    needs_reservation.then(|| crate::saving::InFlight::recovery(self, &mut inner));
                 (path, pending, base, storage, operation)
             };
             let storage = storage.unwrap_or_else(|| self.resolve_storage(&path));
@@ -1204,11 +1269,15 @@ impl VaultSession {
             let (file, disk_db) =
                 VaultFile::open_with(storage.io.clone(), &path, &password).map_err(open_error)?;
             let restored = match &pending {
-                Some(bytes) => Some(crate::saving::reconcile(
-                    &Database::open(bytes, &password)?,
-                    &disk_db,
-                    base.as_ref(),
-                )),
+                Some(bytes) => {
+                    let kept = Database::open(bytes, &password)?;
+                    let merged = crate::saving::reconcile(&kept, &disk_db, base.as_ref());
+                    Some(match self.check_merged(&merged) {
+                        Ok(()) => Restored::Merged(merged),
+                        // Refusing the unlock would shut the user out of both versions.
+                        Err(_) => Restored::Unmerged(kept),
+                    })
+                }
                 None => None,
             };
             let had_pending = restored.is_some();
@@ -1245,7 +1314,19 @@ impl VaultSession {
                     }
                 }
                 match restored {
-                    Some(merged) => {
+                    Some(Restored::Unmerged(kept)) => {
+                        // Exactly the state before the lock: the kept edits are live and
+                        // unsaved, and the file's old stamp makes the next save find (and
+                        // never overwrite) the newer version on disk.
+                        let Some(known) = inner.pending_file.take() else {
+                            return Err(SessionError::VaultTooLarge);
+                        };
+                        inner.install(known, kept, password);
+                        inner.disk_meta = base;
+                        inner.dirty_gen = 1;
+                        out.save(inner.set_save(SaveStatus::pending()));
+                    }
+                    Some(Restored::Merged(merged)) => {
                         let unsaved = !crate::saving::same_on_disk(&merged, &disk_db);
                         let disk_meta = disk_db.meta.clone();
                         inner.install(file, merged, password);
@@ -1356,11 +1437,42 @@ impl VaultSession {
             let entry = db
                 .find_entry_mut(used.entry_id)
                 .ok_or(SessionError::NotFound)?;
-            let changed = used.sign_in.is_some_and(|(method, host)| {
-                settings.get().remember_social_sign_in
-                    && remember_credential_sign_in(entry, method, host, self.wall_now())
+            let sign_in = used
+                .sign_in
+                .filter(|_| settings.get().remember_social_sign_in);
+            let previous_fields = sign_in.map(|_| {
+                entry
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, field)| is_sign_in_field(&field.key))
+                    .map(|(index, field)| (index, field.clone()))
+                    .collect::<Vec<_>>()
             });
+            let changed = sign_in.is_some_and(|(method, host)| {
+                remember_credential_sign_in(entry, method, host, self.wall_now())
+            });
+            let (accessed, usage_count) = (entry.accessed, entry.usage_count);
             entry.mark_accessed(now);
+            // Access time uses a fixed-width encoding. The decimal usage counter can grow.
+            let grew = entry.usage_count.checked_ilog10().unwrap_or(0)
+                > usage_count.checked_ilog10().unwrap_or(0);
+            if (changed || grew) && self.check_size(db).is_err() {
+                // Remembering is optional. Restore just the state this read touched and still
+                // return the credential the caller selected.
+                let entry = db
+                    .find_entry_mut(used.entry_id)
+                    .ok_or(SessionError::NotFound)?;
+                if let Some(fields) = previous_fields.filter(|_| changed) {
+                    entry.fields.retain(|field| !is_sign_in_field(&field.key));
+                    for (index, field) in fields {
+                        entry.fields.insert(index, field);
+                    }
+                }
+                entry.accessed = accessed;
+                entry.usage_count = usage_count;
+                return Ok((Ok(used.result), false));
+            }
             Ok((Ok(used.result), changed))
         })?
         .ok_or(SessionError::NotFound)
@@ -1375,6 +1487,8 @@ impl VaultSession {
             let mut draft = db.clone();
             let (result, changed) = f(&mut draft, now)?;
             if changed {
+                draft.check_edit_depth(db)?;
+                draft.check_edit_size_within(db, self.0.size_limit.load(Ordering::Relaxed))?;
                 *db = draft;
             }
             Ok((result, changed))
@@ -1395,6 +1509,9 @@ impl VaultSession {
             let mut inner = lock(&self.0.inner);
             if inner.quitting {
                 return Err(SessionError::Quitting);
+            }
+            if inner.restoring {
+                return Err(SessionError::ChangedOnDisk);
             }
             let current_incarnation = inner.incarnation;
             let Some(db) = &mut inner.db else {
@@ -1506,11 +1623,21 @@ impl VaultSession {
         Ok(inner.incarnation)
     }
 
+    /// The incarnation of the open vault, also while a quit is being decided: that waits for the
+    /// user when the final save failed, and the automatic locks must keep working meanwhile.
+    pub(crate) fn open_incarnation(&self) -> Option<u64> {
+        let inner = lock(&self.0.inner);
+        inner.db.as_ref().map(|_| inner.incarnation)
+    }
+
     /// Whether the session still holds the vault of a snapshot taken at `incarnation` (not
     /// locked, switched or relocated since) and is not quitting.
     pub fn is_incarnation(&self, incarnation: u64) -> bool {
         let inner = lock(&self.0.inner);
-        !inner.quitting && inner.db.is_some() && inner.incarnation == incarnation
+        !inner.quitting
+            && !inner.restoring
+            && inner.db.is_some()
+            && inner.incarnation == incarnation
     }
 
     /// Commit a small configuration result only for the same unlocked session incarnation.
@@ -1862,6 +1989,47 @@ mod tests {
         assert_eq!(s.save.state, SaveState::Idle);
         assert!(!f.session.is_unlocked());
         assert_eq!(f.session.vault_id(), None);
+    }
+
+    #[test]
+    fn credential_use_does_not_dirty_a_vault_at_the_size_limit() {
+        let f = fx();
+        f.created();
+        let (id, limit) = f
+            .session
+            .with_db(|db| {
+                let mut low = 0;
+                let mut high = 16_384;
+                assert!(db.check_size_within(high).is_ok());
+                while high - low > 1 {
+                    let mid = low + (high - low) / 2;
+                    if db.check_size_within(mid).is_ok() {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                (db.root.entries[0].uuid, high)
+            })
+            .unwrap();
+        f.session.set_size_limit(limit);
+
+        assert_eq!(
+            f.session
+                .use_credential(&f.settings, |_| Ok::<_, ()>(CredentialUse {
+                    result: "available",
+                    entry_id: id,
+                    sign_in: Some((SignInProvider::Password, "example.org")),
+                })),
+            Ok(Ok("available"))
+        );
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        f.session
+            .with_db(|db| {
+                assert!(crate::sign_in::sign_in_of(db.find_entry(id).unwrap()).is_none());
+                assert_eq!(db.check_size_within(limit), Ok(()));
+            })
+            .unwrap();
     }
 
     #[test]

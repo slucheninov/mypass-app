@@ -932,6 +932,48 @@ fn hidden_displaced_copy_that_can_be_merged_is_merged_back() {
 }
 
 #[test]
+fn an_oversized_displaced_merge_leaves_both_branches_and_the_checkpoint_intact() {
+    let mut fx = Fx::new();
+    let base = fast_db("v");
+    run(&fx.engine, &base, false).unwrap();
+    let before = fx.store.load().unwrap();
+    let limit = 12_000;
+    fx.engine.displaced_size_limit = limit;
+    let attach = |db: &mut Database, title| {
+        add(db, title);
+        db.root
+            .entries
+            .last_mut()
+            .unwrap()
+            .attachments
+            .push(mypass_kdbx::Attachment {
+                name: "file".into(),
+                data: vec![1; 8_000],
+                protected: false,
+            });
+        db.check_size_within(limit).unwrap();
+    };
+    let mut local = base.clone();
+    attach(&mut local, "Mine");
+    let mut theirs = base;
+    attach(&mut theirs, "Theirs");
+    let bytes = theirs.save(&pw()).unwrap();
+    let kept = fx._dir.path().join(".vault.kdbx.aside");
+    fs::write(&kept, &bytes).unwrap();
+    *fx.probe.displace_hidden_next.lock().unwrap() = Some((bytes.clone(), kept.clone()));
+    let writes = fx.probe.writes();
+
+    assert_eq!(
+        fx.engine.sync(&local, &pw(), SyncMode::Push).unwrap_err(),
+        SyncError::Storage(StorageError::VaultRetained { path: kept.clone() })
+    );
+    assert_eq!(fx.probe.writes(), writes + 1);
+    assert_eq!(fx.remote_db(), local);
+    assert_eq!(fs::read(kept).unwrap(), bytes);
+    assert_eq!(fx.store.load().unwrap(), before);
+}
+
+#[test]
 fn withdrawal_after_a_hidden_displacement_keeps_its_recovery_path() {
     let fx = Fx::new();
     let mut local = fast_db("v");

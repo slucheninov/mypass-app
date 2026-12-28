@@ -6,15 +6,15 @@
   <title data-i18n="browserCheckTitle"></title>
   <link rel="stylesheet" href="shared/ui.css">
   <style>
-    body { margin: 0; padding: 32px 20px; background: var(--mp-fill); color: var(--mp-text); font: 15px -apple-system, BlinkMacSystemFont, sans-serif; }
-    main { max-width: 620px; margin: 0 auto; padding: 28px; border-radius: 16px; background: var(--mp-bg); }
+    body { margin: 0; padding: 32px 20px; background: var(--mp-fill); color: var(--mp-text); font: var(--font-size-value)/var(--line-height) var(--font); }
+    main { max-width: 620px; margin: 0 auto; padding: 28px; border-radius: var(--radius-sheet); border: var(--sep); background: var(--mp-bg); }
     h1 { font-size: 24px; margin: 0 0 12px; }
     p { line-height: 1.5; }
     .muted { color: var(--mp-secondary); }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 20px 0; }
-    button { font: inherit; border: 1px solid var(--mp-line); border-radius: 8px; padding: 10px 14px; background: var(--mp-fill); color: var(--mp-text); cursor: pointer; }
-    #check-btn { background: #007aff; color: white; border-color: #007aff; }
-    button:focus-visible { outline: 3px solid #007aff; outline-offset: 3px; }
+    button { font: inherit; border: 1px solid var(--mp-line); border-radius: var(--radius); padding: 10px 14px; background: var(--mp-fill); color: var(--mp-text); cursor: pointer; }
+    #check-btn { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
     button:disabled { opacity: .6; cursor: wait; }
     dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px; border-top: 1px solid var(--mp-hairline); padding-top: 20px; }
     dt { color: var(--mp-secondary); } dd { margin: 0; overflow-wrap: anywhere; }
@@ -44,6 +44,7 @@
   </main>
   <script src="shared/i18n.js"></script>
   <script src="shared/appearance-settings.js"></script>
+  <script src="shared/design.js"></script>
   <script src="shared/theme.js"></script>
   <script src="browser-check.js"></script>
 </body>

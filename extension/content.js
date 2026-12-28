@@ -30,6 +30,8 @@
         bridgeStatus: require('./shared/bridge-status.js'),
         base32: require('./shared/base32.js'),
         formDetection: require('./shared/form-detection.js'),
+        otpBoxes: require('./shared/otp-boxes.js'),
+        automaticCode: require('./shared/automatic-code.js'),
         addressForm: require('./shared/address-form.js'),
         registrationForm: require('./shared/registration-form.js'),
         cardForm: require('./shared/card-form.js'),
@@ -47,6 +49,8 @@
         bridgeStatus: mypassBridgeStatus,
         base32: mypassBase32,
         formDetection: mypassFormDetection,
+        otpBoxes: mypassOtpBoxes,
+        automaticCode: mypassAutomaticCode,
         addressForm: mypassAddressForm,
         registrationForm: mypassRegistrationForm,
         cardForm: mypassCardForm,
@@ -107,6 +111,9 @@
     // frame only (an embedded payment frame is a later stage).
     cardIcon: 'topOnly',
     cardCapture: 'topOnly',
+    // The code of the step after an explicit login fill. A frame also has to share the top page's
+    // origin (sharesTopOrigin, and the service worker checks it again).
+    automaticCode: 'allFrames',
     // The social sign-in click recording and the ring around the remembered button: the page's
     // own sign-in buttons (an embedded frame records nothing and is never ringed).
     socialSignIn: 'topOnly',
@@ -127,7 +134,7 @@
   //
   // Three cases, in priority order:
   //
-  //  1. An inline reply can only fill the selected control or its scoped replacement.
+  //  1. An inline reply is handled by applyInlineCredential and cannot fall back to popup discovery.
   //  2. `fillTarget: 'newPassword'` — a popup-originated generated password. The popup
   //     has no clicked field, and falling back to findLoginForm() here wrote the new
   //     secret over the CURRENT-password box on a change-password form (current / new /
@@ -157,15 +164,13 @@
     const fields = findFillableFields(scope);
     return {
       usernameInput: fields.find(({ kind }) => kind === 'username')?.input || null,
-      passwordInput: fields.find(({ kind }) => kind === 'password')?.input || null,
+      passwordInput: fields.find(({ kind, isNewPassword }) => kind === 'password' && !isNewPassword)?.input || null,
       otpInput: fields.find(({ kind }) => kind === 'otp')?.input || null,
     };
   }
 
-  // Fills only the field whose icon was clicked — a deliberate product decision. Clicking the
-  // password icon must not touch the username, and vice versa. The popup's fill path is
-  // unaffected: it has no clicked field and resolves username, password and OTP via
-  // findFillableFields in resolveApplyFillTargets.
+  // Legacy target projection for single-field actions. Inline Login writes additionally
+  // revalidate their captured group in applyInlineCredential.
   function resolveFillTargets(target) {
     if (!target || !target.input) {
       return { usernameInput: null, passwordInput: null, otpInput: null };
@@ -188,12 +193,12 @@
   }
 
   function matchingInlineControls(form, identity) {
-    return Array.from(form.elements).filter((control) => control[identity.key] === identity.value);
+    return shared.formDetection.formControlList(form).filter((control) => control[identity.key] === identity.value);
   }
 
   function snapshotInlineControl(input, kind) {
     const { ownerDocument, form } = input;
-    const target = { input, kind, document: ownerDocument, form };
+    const target = { input, kind, document: ownerDocument, form, root: input.getRootNode?.() };
     if (kind === 'password') {
       target.autocomplete = passwordAutocomplete(input);
       const identity = input.id ? { key: 'id', value: input.id } : { key: 'name', value: input.name };
@@ -222,6 +227,57 @@
       ? input : null;
   }
 
+  function snapshotLoginSelection(input, kind) {
+    const target = snapshotInlineControl(input, kind);
+    if (kind === 'otp') return target;
+    const group = shared.formDetection.loginGroup(input);
+    target.login = true;
+    target.group = group.scope;
+    if (kind === 'password' && group.current !== input) return null;
+    if (kind === 'username' && !shared.formDetection.isInlineLoginUsername(input)) return null;
+    if (group.ambiguous || group[kind === 'password' ? 'current' : 'username'] !== input) return target;
+    const companion = kind === 'password' ? group.username : group.current;
+    if (companion) {
+      target.companion = snapshotInlineControl(companion, kind === 'password' ? 'username' : 'password');
+    }
+    return target;
+  }
+
+  function applyInlineCredential(message, target, root, pageUrl, write) {
+    if (!target) return;
+    const detection = shared.formDetection;
+    const live = (snapshot, allowReplacement) => {
+      const input = allowReplacement ? resolveReplacementPasswordTarget(snapshot, root) : snapshot.input;
+      if (!sameInlinePage(message.url, pageUrl()) || !input || input.getRootNode() !== snapshot.root || !isCurrentInlineControl(input, snapshot, root)
+        || !detection.isControlOnPage(input) || detection.isLiveCardField(input, root)) return null;
+      if (snapshot.kind === 'password' && detection.loginGroup(input).current !== input) return null;
+      if (snapshot.kind === 'username' && !detection.isInlineLoginUsername(input)) return null;
+      if (snapshot.kind === 'otp') {
+        const scope = input.getRootNode();
+        if (!shared.otpBoxes.groupOf(scope, input) && findOtpField(scope) !== input) return null;
+      }
+      return input;
+    };
+    const clicked = live(target, target.kind === 'password');
+    const valueFor = (kind) => kind === 'otp' ? message.totp : message[kind];
+    const value = valueFor(target.kind);
+    if (!clicked || !value || (target.group && detection.loginGroup(clicked).scope !== target.group)) return;
+    const wrote = write(clicked, value);
+
+    // Writing the clicked field can synchronously replace a form, change target roles or edit
+    // the companion. Recheck the original companion and its relationship before touching it.
+    if (!target.companion || !live({ ...target, input: clicked }, false)) return wrote;
+    const companion = live(target.companion, false);
+    const group = detection.loginGroup(clicked);
+    const otherKind = target.companion.kind;
+    const otherValue = valueFor(otherKind);
+    if (!companion || group.ambiguous || group.scope !== target.group || !otherValue
+      || group[target.kind === 'password' ? 'current' : 'username'] !== clicked
+      || group[otherKind === 'password' ? 'current' : 'username'] !== companion
+      || companion.value === otherValue) return wrote;
+    return write(companion, otherValue, true) || wrote;
+  }
+
   function sameInlinePage(firstUrl, secondUrl) {
     try {
       const first = new URL(firstUrl);
@@ -243,7 +299,10 @@
           // late or repeated replies cannot claim another selection or become popup fills.
           const requestId = ++nextId;
           pending = { requestId, target, url, at: now };
-          sendMessage({ ...message, inlineRequestId: requestId });
+          sendMessage({ ...message, inlineRequestId: requestId,
+            ...(target.kind === "otp" ? { codeOnly: true } : {}),
+            ...(target.login && target.kind === 'username' && !target.companion ? { rememberLoginStep: true } : {}),
+          });
         });
       },
       take(message, pageUrl, root, now) {
@@ -252,10 +311,7 @@
         pending = null;
         if (now - at > ttlMs || target.document !== root
           || !sameInlinePage(url, pageUrl) || !sameInlinePage(url, message.url)) return null;
-        const input = target.kind === 'password'
-          ? resolveReplacementPasswordTarget(target, root)
-          : isCurrentInlineControl(target.input, target, root) ? target.input : null;
-        return input ? { input, kind: target.kind } : null;
+        return target;
       },
       clear() { pending = null; },
     };
@@ -492,13 +548,16 @@
       onSubmit(event) {
         if (!enabled() || !isUserSubmit(event)) return;
         // Match the native form by identity so named controls cannot shadow its DOM members.
-        capture(shared.cardForm.find(document).find((group) => group.formElement === event.target));
+        const scope = event.currentTarget || document;
+        capture(shared.cardForm.find(scope).find((group) => group.formElement === event.target));
       },
       onClick(event) {
         if (!enabled() || !isTrustedActivation(event)) return;
-        const control = shared.cardForm.payControl(event.target);
-        if (!control) return;
-        const group = shared.cardForm.groupFor(document, control);
+        const scope = event.currentTarget || document;
+        const target = event.composedPath?.()[0] || event.target;
+        const control = shared.cardForm.payControl(target);
+        if (!control || control.getRootNode() !== scope) return;
+        const group = shared.cardForm.groupFor(scope, control);
         if (shared.cardForm.isPayControl(control, group)) capture(group);
       },
     };
@@ -571,7 +630,7 @@
   // `usernameIsEmail` says the username came from the form's email field. The dedupe key covers
   // the field values too (fingerprinted like the password, never kept in plain text), so a
   // corrected retry of the same form within the dedupe window still asks again.
-  function requestSavePrompt(url, username, password, state, sendMessage, now, fields, usernameIsEmail) {
+  function requestSavePrompt(url, username, password, state, sendMessage, now, fields, usernameIsEmail, evaluateLogin, currentPassword) {
     const at = typeof now === 'number' ? now : Date.now();
     const extras = Array.isArray(fields) && fields.length > 0 ? fields : null;
     const extrasKey = extras || usernameIsEmail === true
@@ -588,6 +647,8 @@
     }, PROMPT_DEDUPE_MS);
     if (timer && typeof timer.unref === 'function') timer.unref();
     const message = { type: 'requestPrompt', kind: 'saveLogin', url, username, password };
+    if (evaluateLogin) message.evaluateLogin = true;
+    if (currentPassword) message.currentPassword = currentPassword;
     if (extras) message.fields = extras;
     if (usernameIsEmail === true && username) message.usernameIsEmail = true;
     sendMessage(message, (response) => {
@@ -746,6 +807,19 @@
     const EventCtor = (view && view.Event) || Event;
     input.dispatchEvent(new EventCtor('input', { bubbles: true }));
     input.dispatchEvent(new EventCtor('change', { bubbles: true }));
+  }
+
+  // Writes a one-time code into the field, or one character per box when `input` is the first box of
+  // a split code. A lone single-character box takes nothing. Resolves to whether the code is there.
+  function writeOneTimeCode(input, code, stillCurrent, { automatic = false } = {}) {
+    const scope = input.getRootNode?.() || input.ownerDocument;
+    if (!stillCurrent()) return Promise.resolve(false);
+    if (shared.otpBoxes.groupOf(scope, input)) {
+      return shared.otpBoxes.fill(scope, input, code, { stillCurrent, automatic });
+    }
+    if (shared.otpBoxes.isSingle(input)) return Promise.resolve(false);
+    setNativeValue(input, code);
+    return Promise.resolve(input.value === code);
   }
 
   function createAutofillOfferPage({
@@ -964,11 +1038,13 @@
           setNativeValue(node, value);
           written.set(node, value);
         }
+        const result = { passwordWritten: written.has(passwordInput) && passwordInput.value === message.password && !written.has(otpInput) };
         if (!attempt.target.ambiguousOtp && (!otpInput || written.has(otpInput)) && stillEligible(attempt, written)) {
           maybeSubmitFilledLogin(passwordInput, null, written.has(passwordInput), null, {
             ...attempt.target, pageUrl: attempt.pageUrl
           });
         }
+        return result;
       } finally {
         if (active === attempt) retire(false);
       }
@@ -981,8 +1057,7 @@
         return;
       }
       if (message.type === 'applyFill') {
-        applyFill(message);
-        return;
+        return applyFill(message);
       }
       const { sheetId, deadlineMs } = message;
       const attempt = active;
@@ -1417,6 +1492,7 @@
     cardNodes: (root) => shared.formDetection.checkoutCardNodes(root),
   });
   const passwordMemory = { wasPassword: passwordFieldMemory.wasPassword };
+  const loginPasswordMemory = { wasPassword: passwordFieldMemory.wasPasswordControl };
 
   // `cardNodes` is the sweep's live checkout set when the caller already has one.
   function rememberPasswordFields(root, cardNodes) {
@@ -1592,13 +1668,23 @@
   // the login once the user submits it (nothing is sent before). One at a time, bottom right, in a
   // closed shadow root so the page cannot read or restyle it, gone after a few seconds or on its
   // close button. `options.text` and `options.closeLabel` are the localized strings.
+  const design = typeof require === 'function' ? require('./shared/design.js') : mypassDesign;
   const SAVE_HINT_MS = 6000;
-  const SAVE_HINT_STYLE = ':host{all:initial}'
-    + '.hint{display:flex;align-items:center;gap:8px;max-width:320px;padding:10px 12px;border-radius:10px;'
-    + 'background:#1c1c1e;color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
-    + 'box-shadow:0 6px 24px rgba(0,0,0,.25)}'
-    + '.close{all:unset;cursor:pointer;padding:0 4px;font-size:16px;line-height:1;color:#c7c7cc}'
-    + '.close:focus-visible{outline:2px solid #0a84ff;border-radius:4px}';
+  const SAVE_HINT_STYLE = design.tokens('.hint') + `
+    :host { all: initial; }
+    .hint {
+      display: flex; align-items: center; gap: var(--space-4); max-width: 320px;
+      padding: var(--space-4) var(--space-5); border-radius: var(--radius-card);
+      background: var(--popover); color: var(--text); box-shadow: var(--shadow);
+      border: var(--sep); font: var(--font-size-md)/var(--line-height) var(--font);
+      overflow-wrap: anywhere;
+    }
+    .close {
+      border: 0; background: transparent; cursor: pointer; padding: var(--space-2);
+      color: var(--text-2); font: inherit;
+    }
+    .close:focus-visible { outline: 2px solid var(--accent); border-radius: var(--radius); }
+  `;
 
   function showSaveHintToast(doc, options) {
     const opts = options || {};
@@ -1627,105 +1713,126 @@
     return host;
   }
 
-  // Built from DOM nodes rather than an innerHTML string: sites that enforce the
-  // require-trusted-types-for 'script' CSP directive throw on any innerHTML assignment,
-  // and those are exactly the sites this feature most needs to work on.
+  const { keyGlyph: buildKeyGlyph, KEY_ICON_PATH_D } = design;
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  // Upright green key silhouette from icons/icon128.png, retaining the round head,
-  // high-set hole, and right-facing teeth at small sizes. A DOM-built path works with
-  // Trusted Types and does not expose a chrome-extension asset URL to the page.
-  const KEY_ICON_PATH_D =
-    'M20 60.5a30 30 0 1 1 24 0V66l6 7-7 7 7 8-7 7 7 9-15 17q-3 3-6 0l-7-7q-2-2-2-6Z' +
-    'M32 13a8 8 0 1 0 0 16a8 8 0 1 0 0-16Z';
 
-  function buildKeyGlyph(doc) {
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 64 128');
-    svg.setAttribute('width', '12');
-    svg.setAttribute('height', '24');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = doc.createElementNS(SVG_NS, 'path');
-    path.setAttribute('fill', 'currentColor');
-    path.setAttribute('fill-rule', 'evenodd');
-    path.setAttribute('d', KEY_ICON_PATH_D);
-    svg.appendChild(path);
-    return svg;
-  }
+  const ICON_HOST_STYLE = design.tokens('button') + `
+    :host { all: initial; }
+    button {
+      all: unset;
+      box-sizing: border-box;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      border-radius: var(--radius);
+      color: var(--accent);
+    }
+    svg { display: block; flex: none; max-height: calc(100% - 4px); pointer-events: none; }
+    button:hover, button:focus-visible { background: var(--selected-tint); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @media (forced-colors: active) {
+      button { color: ButtonText; }
+      button:hover { color: HighlightText; background: Highlight; }
+      button:focus-visible { outline-color: Highlight; }
+    }
+  `;
 
-  const ICON_HOST_STYLE =
-    ':host{all:initial}' +
-    'button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;' +
-    'justify-content:center;width:100%;height:100%;border-radius:6px;color:#73b359;}' +
-    'svg{display:block;flex:none;max-height:calc(100% - 4px);pointer-events:none;}' +
-    'button:hover{background:rgba(115,179,89,0.14);}' +
-    'button:focus-visible{outline:2px solid #007aff;outline-offset:1px;background:rgba(115,179,89,0.14);}' +
-    '@media(prefers-color-scheme:dark){button:hover{background:rgba(115,179,89,0.24);}}' +
-    '@media(forced-colors:active){button{color:ButtonText;}' +
-    'button:hover{color:HighlightText;background:Highlight;}button:focus-visible{outline-color:Highlight;}}';
-
-  // The panel is a list surface, not a 20x20 glyph button, so it needs its own stylesheet:
-  // handing it ICON_HOST_STYLE rendered every row as a 20x20 box with overflowing text on a
-  // fully transparent host. Deliberately the same restrained language as popup.html — system
-  // font, #fff on a #d2d2d7 hairline, 8px radius, #f5f5f7 hover, #007aff for the one action.
-  const PANEL_HOST_STYLE =
-    ':host{all:initial}' +
-    '.panel{box-sizing:border-box;min-width:220px;max-width:320px;padding:4px;' +
-    'background:#ffffff;color:#1d1d1f;border:1px solid #d2d2d7;border-radius:8px;' +
-    'box-shadow:0 4px 16px rgba(0,0,0,0.18);' +
-    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;" +
-    'line-height:1.35;max-height:var(--mypass-panel-max-height,70vh);overflow-y:auto;}' +
-    // A card row's summary is CSS generated content (buildPanelContent).
-    '[data-label]::before{content:attr(data-label);}' +
-    '.row{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;' +
-    'width:100%;padding:7px 10px;border-radius:6px;cursor:pointer;text-align:left;' +
-    'color:#1d1d1f;overflow:hidden;}' +
-    '.row:hover,.row:focus-visible{background:#f5f5f7;}' +
-    '.avatar{flex-shrink:0;width:28px;height:28px;border-radius:7px;' +
-    'display:flex;align-items:center;justify-content:center;}' +
-    '.avatar span{color:#ffffff;font-size:13px;font-weight:600;line-height:1;}' +
-    '.entry-text{min-width:0;flex:1 1 auto;overflow:hidden;}' +
-    '.entry-title{font-size:13px;font-weight:600;line-height:1.3;' +
-    'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-    '.entry-username{font-size:11px;color:#6e6e73;line-height:1.25;margin-top:1px;' +
-    'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-    '.social-sign-in-mark{flex:none;width:18px;height:18px;border-radius:5px;display:inline-flex;' +
-    'align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;}' +
-    '.ring{flex-shrink:0;width:18px;height:18px;}' +
-    '.row-wrap{display:flex;align-items:center;gap:2px;}' +
-    '.row-wrap .row{flex:1 1 auto;min-width:0;}' +
-    '.row-more{all:unset;box-sizing:border-box;flex-shrink:0;padding:4px 8px;border-radius:6px;' +
-    'cursor:pointer;color:#007aff;font-size:11px;white-space:nowrap;}' +
-    '.row-more:hover,.row-more:focus-visible{background:#f5f5f7;}' +
-    '.section{padding:6px 10px 2px;color:#6e6e73;font-size:11px;font-weight:600;}' +
-    '.ring svg{display:block;width:100%;height:100%;}' +
-    '.ring-track{stroke:#d2d2d7;}' +
-    '.message{padding:7px 10px;color:#6e6e73;}' +
-    '.settings-row{margin-top:2px;border-top:1px solid #e5e5ea;border-radius:0 0 6px 6px;' +
-    'color:#6e6e73;font-size:12px;}' +
-    '.unlock{all:unset;box-sizing:border-box;display:block;width:100%;margin-top:2px;' +
-    'padding:7px 10px;border-radius:6px;cursor:pointer;text-align:center;' +
-    'background:#007aff;color:#ffffff;}' +
-    '.unlock:hover,.unlock:focus-visible{background:#0069db;}' +
-    // Dark surface for dark-themed sites. Light values above stay the default — this block
-    // only redefines colours, never layout, so the avatar, ring, row layout, and ellipsis
-    // behaviour are all untouched. `.avatar span` and `.unlock` keep their fixed white text
-    // since both sit on their own coloured backgrounds (the avatar's per-entry colour, the
-    // blue unlock button) that do not change between themes.
-    '@media (prefers-color-scheme: dark){' +
-    '.panel{background:#1e1e20;color:#f5f5f7;border-color:#3a3a3c;' +
-    'box-shadow:0 4px 16px rgba(0,0,0,0.5);}' +
-    '.row{color:#f5f5f7;}' +
-    '.row:hover,.row:focus-visible{background:#2c2c2e;}' +
-    '.row-more{color:#0a84ff;}' +
-    '.row-more:hover,.row-more:focus-visible{background:#2c2c2e;}' +
-    '.section{color:#98989d;}' +
-    '.entry-username{color:#98989d;}' +
-    '.message{color:#98989d;}' +
-    '.settings-row{border-top-color:#3a3a3c;color:#98989d;}' +
-    '.ring-track{stroke:#555558;}' +
-    // Slightly brighter green so the 2FA ring stays legible against the dark panel surface.
-    '.ring-arc{stroke:#30d158;}' +
-    '}';
+  const PANEL_HOST_STYLE = `
+    :host { all: initial; }
+    .panel {
+      box-sizing: border-box;
+      min-width: min(220px, calc(100vw - 16px));
+      max-width: min(320px, calc(100vw - 16px));
+      padding: var(--space-2);
+      background: var(--popover);
+      color: var(--text);
+      border: var(--sep);
+      border-radius: var(--radius-sheet);
+      box-shadow: var(--shadow);
+      font: var(--font-size-md)/var(--line-height) var(--font);
+      max-height: var(--mypass-panel-max-height, 70vh);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    ${design.BRAND_CSS}
+    .mypass-brand {
+      padding: var(--space-2) var(--space-4) var(--space-3);
+      margin-bottom: var(--space-2);
+      border-bottom: var(--sep);
+    }
+    [data-label]::before { content: attr(data-label); }
+    .row {
+      all: unset;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: var(--space-4);
+      width: 100%;
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-row);
+      cursor: pointer;
+      text-align: start;
+      color: var(--text);
+    }
+    .row:hover, .row-more:hover { background: var(--hover); }
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .avatar {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius);
+    }
+    .avatar span { color: white; font-weight: 600; line-height: 1; }
+    .entry-text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .entry-title { font-weight: 600; }
+    .entry-title, .entry-username { unicode-bidi: plaintext; }
+    .entry-username { color: var(--text-2); font-size: var(--font-size-sm); }
+    .social-sign-in-mark {
+      display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px;
+      border-radius: 5px; font-size: var(--font-size-xs); font-weight: 700; color: white;
+      box-shadow: 0 0 0 1px var(--control-border);
+    }
+    .ring { flex: none; width: 18px; height: 18px; }
+    .ring svg { display: block; width: 100%; height: 100%; }
+    .ring-track { stroke: var(--control-border); }
+    .ring-arc { stroke: var(--accent); }
+    .row-wrap { display: flex; align-items: center; gap: var(--space-2); }
+    .row-wrap .row { flex: 1; min-width: 0; }
+    .row-more {
+      padding: var(--space-2);
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--accent);
+      cursor: pointer;
+      font: var(--font-size-xs)/var(--line-height) var(--font);
+      overflow-wrap: anywhere;
+    }
+    .section, .message { color: var(--text-2); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+    .section { font-size: var(--font-size-xs); font-weight: 600; }
+    .settings-row { color: var(--text-2); font-size: var(--font-size-sm); border-top: var(--sep); }
+    .unlock {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: var(--field-height);
+      padding: var(--space-2) var(--space-4);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      background: var(--accent);
+      color: var(--accent-text);
+      cursor: pointer;
+      font: 600 var(--font-size-md)/var(--line-height) var(--font);
+    }
+    .unlock:hover { box-shadow: inset 0 0 0 1px currentColor; }
+  ` + design.tokens('.panel');
 
   // The shared scaffolding behind both surfaces: a light-DOM host carrying our marker,
   // an isolating closed shadow root, and the layout styles marked important so a page
@@ -1869,8 +1976,10 @@
   function mountParentFor(input) {
     const doc = (input && input.ownerDocument) || document;
     try {
-      const dialog = input && typeof input.closest === 'function' ? input.closest('dialog:modal') : null;
-      if (dialog) return dialog;
+      for (let node = input; node?.closest; node = node.getRootNode?.().host) {
+        const dialog = node.closest('dialog:modal');
+        if (dialog) return dialog;
+      }
     } catch (error) {
       // Unsupported pseudo-class: fall through to the document mount.
     }
@@ -2129,6 +2238,7 @@
     const root = doc.createElement('div');
     // Layout rules live in PANEL_HOST_STYLE inside the panel's closed shadow root.
     root.setAttribute('class', 'panel');
+    root.appendChild(design.brand(doc, i18n.t('extName')));
     const rows = [];
     // Every ring's <circle> element, so the caller (togglePanel) can animate them on a single
     // shared ticker while the panel is open — buildPanelContent itself stays a pure, timer-free
@@ -2373,9 +2483,7 @@
     const runsHere = (feature) => isFeatureEnabledInFrame(feature, IS_TOP_FRAME);
 
     const state = {
-      lastCredentialList: [],
       lastLoginPrompt: null,
-      vaultLocked: false,
       totpBannerDismissed: null,
     };
     // Defaults match today's page until chrome.storage answers. Icons wait for
@@ -2383,18 +2491,11 @@
     let pageAutofillSettings = shared.autofillSettings.defaultAutofillSettings();
     let autofillSettingsReady = false;
     const cardSettings = createCardSettingsGate(shared.autofillSettings.normalizeAutofillSettings);
-
-    function requestCredentials() {
-      sendRuntimeMessage({ type: 'getCredentials', url: location.href }, (response) => {
-        // Track lock-state separately from "empty list": a `locked` response
-        // also carries no credentials, but is NOT the same as "genuinely no
-        // matches for this site" — conflating the two lets the save-banner
-        // logic below offer to save a duplicate when the vault was simply
-        // locked at page-load time.
-        state.vaultLocked = !!(response && (response.type === 'locked' || response.type === 'pairingRequired'));
-        state.lastCredentialList = (response && response.type === 'credentialList') ? response.credentials : [];
-      });
-    }
+    const hostedCard = !IS_TOP_FRAME && location.protocol === 'https:' && typeof mypassHostedCardFrame !== 'undefined'
+      ? mypassHostedCardFrame.create({
+        view: window, cardForm: shared.cardForm, setValue: setNativeValue,
+        enabled: () => autofillSettingsReady && cardSettings.on(),
+      }) : null;
 
     const attachedIcons = new Map();
     let openPanel = null;
@@ -2407,6 +2508,77 @@
     // The MutationObserver returned by observeTotpCandidates() below, captured so
     // teardownExtensionContext can disconnect it once the extension context dies.
     let mutationObserver = null;
+    // One bounded tree walk visits at most 4,096 elements across light DOM and 24 open
+    // shadow roots (up to six levels deep). Use observers for edits to discovered roots.
+    // attachShadow() itself emits no mutation, so also discover roots while the tab is visible.
+    let openRoots = [];
+    const loginLandingStarted = Date.now();
+    let cardSubmitWatcher;
+    function bindCardEvents(root, bind) {
+      if (!cardSubmitWatcher) return;
+      const method = bind ? 'addEventListener' : 'removeEventListener';
+      root[method]('submit', cardSubmitWatcher.onSubmit, true);
+      root[method]('click', cardSubmitWatcher.onClick, true);
+    }
+    function fieldRoots() { return [document, ...openRoots]; }
+    const rootObserver = new MutationObserver(() => {
+      clearTimeout(shadowSweep);
+      shadowSweep = setTimeout(() => {
+        attachIcons();
+        automaticCodePage.sweep();
+        reportLoginLandingAfterMutation();
+      }, 400);
+    });
+    let shadowSweep;
+    function discoverOpenRoots() {
+      if (typeof document.createTreeWalker !== 'function') return false;
+      const found = [];
+      const queue = [{ root: document, depth: 0 }];
+      let remaining = 4096;
+      for (let index = 0; index < queue.length && remaining > 0; index++) {
+        const { root, depth } = queue[index];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        let element = walker.nextNode();
+        for (; element && remaining > 0; element = walker.nextNode()) {
+          remaining -= 1;
+          if (element.shadowRoot && depth < 6 && queue.length < 25) {
+            queue.push({ root: element.shadowRoot, depth: depth + 1 });
+          }
+        }
+        // Only hand a shadow root to the shared classifiers if its whole subtree fit
+        // in the walk budget. Their selector queries then stay within that same bound.
+        if (root !== document && !element) found.push(root);
+      }
+      if (found.length === openRoots.length && found.every((root, index) => root === openRoots[index])) return false;
+      rootObserver.disconnect();
+      for (const root of openRoots) {
+        if (!found.includes(root)) {
+          bindLoginEvents(root, false);
+          bindCardEvents(root, false);
+          root.removeEventListener('scroll', scheduleSync, true);
+          root.removeEventListener('input', automaticCodePage.noteEdit, true);
+        }
+      }
+      for (const root of found) {
+        if (!openRoots.includes(root)) {
+          bindLoginEvents(root, true);
+          bindCardEvents(root, true);
+          root.addEventListener('scroll', scheduleSync, true);
+          root.addEventListener('input', automaticCodePage.noteEdit, true);
+        }
+        rootObserver.observe(root, { subtree: true, childList: true, attributes: true,
+          attributeFilter: ['type', 'name', 'autocomplete', 'disabled', 'readonly', 'hidden', 'form', 'class', 'style', 'aria-hidden'] });
+      }
+      openRoots = found;
+      return true;
+    }
+    const shadowDiscoveryTimer = window.setInterval?.(() => {
+      if (!document.hidden && discoverOpenRoots()) {
+        attachIcons();
+        automaticCodePage.sweep();
+      }
+    }, 1000);
+
     const inlineFill = createInlineFillIntent();
     window.addEventListener('pagehide', inlineFill.clear);
 
@@ -2425,7 +2597,7 @@
     // run on exactly that DOM change.
     function pruneDetachedIcons() {
       attachedIcons.forEach((record, input) => {
-        if (!input.isConnected) releaseIcon(input, record);
+        if (!input.isConnected || (input.getRootNode?.().host && !openRoots.includes(input.getRootNode()))) releaseIcon(input, record);
       });
     }
 
@@ -2490,14 +2662,14 @@
       window.requestAnimationFrame(syncIconPositions);
     }
 
-    function attachIconTo(input, kind, isNewPassword) {
+    function attachIconTo(input, kind) {
       if (attachedIcons.has(input)) return;
       // Same reason as observeTotpCandidates: a bodyless document (SVG/XML in an iframe)
       // has nowhere to mount the host. Such a document cannot contain an <input> either,
       // so this should be unreachable — but "should be" is not a guarantee worth an
       // uncaught TypeError in a stranger's ad frame.
       if (!document.body || !document.documentElement) return;
-      const { host, button } = buildIconHost(document, () => togglePanel(input, kind, isNewPassword));
+      const { host, button } = buildIconHost(document, () => togglePanel(input, kind));
       const record = { host, button, kind, verified: false, offset: null };
       attachedIcons.set(input, record);
       // Position synchronously before the first paint so the icon never flashes at the
@@ -2514,9 +2686,10 @@
     }
 
     function attachIcons() {
+      discoverOpenRoots();
       const sweep = autofillSettingsReady && pageAutofillSettings.showFieldIcon;
       const cardSets = sweep ? liveCardSets() : null;
-      rememberPasswordFields(document, cardSets?.cardNodes);
+      for (const scope of fieldRoots()) rememberPasswordFields(scope, cardSets?.cardNodes);
       if (!autofillSettingsReady) return;
       pruneDetachedIcons();
       if (!sweep) {
@@ -2532,24 +2705,36 @@
       const stale = staleIconInputs(attachedIcons, cardInputs, cardNodes, panelAnchor);
       if (stale.closePanel) closePanel();
       for (const input of stale.release) releaseIcon(input, attachedIcons.get(input));
-      for (const input of cardInputs) attachIconTo(input, 'card', false);
+      for (const input of cardInputs) attachIconTo(input, 'card');
       // Registration forms next: their identity and address fields get the identity icon, which
       // takes the place of the login icon on the same field (an email there is a person's email,
       // not the login of a saved account). Password fields keep their own icon and generator.
       const identityInputs = new Set();
       if (identityFeatureOn()) {
-        for (const form of shared.registrationForm.find(document, { cardNodes })) {
+        for (const form of fieldRoots().flatMap((scope) => shared.registrationForm.find(scope, { cardNodes }))) {
           for (const field of shared.registrationForm.fillableFields(form)) {
             if (cardNodes.has(field.node)) continue;
             identityInputs.add(field.node);
-            attachIconTo(field.node, 'identity', false);
+            attachIconTo(field.node, 'identity');
           }
         }
       }
-      for (const field of findFillableFields(document, { cardNodes })) {
-        if (cardNodes.has(field.input)) continue;
-        if (field.kind === 'username' && identityInputs.has(field.input)) continue;
-        attachIconTo(field.input, field.kind, field.isNewPassword);
+      for (const scope of fieldRoots()) {
+        const groups = new Map();
+        const groupFor = (input) => {
+          const key = input.form || input;
+          if (!groups.has(key)) groups.set(key, shared.formDetection.loginGroup(key));
+          return groups.get(key);
+        };
+        for (const field of findFillableFields(scope, { cardNodes })) {
+          if (cardNodes.has(field.input)) continue;
+          if (field.kind === 'username' && identityInputs.has(field.input)) continue;
+          attachIconTo(field.input, field.kind);
+        }
+        for (const form of Array.from(scope.querySelectorAll('form')).slice(0, 128)) {
+          const { username } = groupFor(form);
+          if (username && !identityInputs.has(username) && isFieldVisible(username)) attachIconTo(username, 'username');
+        }
       }
       scheduleSync();
     }
@@ -2557,10 +2742,13 @@
     // The page's checkouts as they are now: every card field (`cardNodes`) and the number fields
     // that get the card icon (`cardInputs`, empty while cards are off).
     function liveCardSets() {
-      const { groups, cardNodes } = shared.cardForm.inspect(document);
+      const cardNodes = new Set();
       const cardInputs = new Set();
-      if (cardFeatureOn()) {
-        for (const group of groups) {
+      for (const scope of fieldRoots()) {
+        const inspected = shared.cardForm.inspect(scope);
+        for (const node of inspected.cardNodes) cardNodes.add(node);
+        if (!cardFeatureOn()) continue;
+        for (const group of inspected.groups) {
           const number = shared.cardForm.numberTarget(group);
           if (number) cardInputs.add(number);
         }
@@ -2686,6 +2874,7 @@
       socialSaveCardPage = null;
       cardSavePage?.dispose();
       cardSavePage = null;
+      disposeLoginSavePage?.();
       socialObservationChanges?.removeListener(onSocialObservationChanged);
       socialObservationChanges = null;
       if (offerPage) {
@@ -2699,6 +2888,22 @@
         window.navigation?.removeEventListener('currententrychange', syncOfferRoute);
       }
       inlineFill.clear();
+      rootObserver.disconnect();
+      clearTimeout(shadowSweep);
+      window.clearInterval?.(shadowDiscoveryTimer);
+      for (const root of fieldRoots()) {
+        bindLoginEvents(root, false);
+        bindCardEvents(root, false);
+      }
+      for (const root of openRoots) {
+        root.removeEventListener('scroll', scheduleSync, true);
+        root.removeEventListener('input', automaticCodePage.noteEdit, true);
+      }
+      document.removeEventListener('input', automaticCodePage.noteEdit, true);
+      document.removeEventListener('focusin', automaticCodePage.sweepSoon, true);
+      document.removeEventListener('visibilitychange', automaticCodePage.sweepSoon, true);
+      automaticCodePage.dispose();
+      openRoots = [];
       closePanel();
       Array.from(attachedIcons.entries()).forEach(([input, record]) => releaseIcon(input, record));
       if (mutationObserver) mutationObserver.disconnect();
@@ -2713,6 +2918,9 @@
     let socialSignInPage = null;
     let socialSaveCardPage = null;
     let cardSavePage = null;
+    let loginSaveSheet = null;
+    let disposeLoginSavePage;
+    let askForLoginSaveSheet;
     let socialObservationChanges = null;
     handleExtensionContextLost = teardownExtensionContext;
 
@@ -2766,7 +2974,7 @@
             if (!isTrustedActivation(event)) return;
             // The exact controls to fill are fixed now, at the user's click, not when the reply
             // comes back.
-            const selection = shared.registrationForm.selectionFor(document, input);
+            const selection = shared.registrationForm.selectionFor(input.getRootNode(), input);
             closePanel();
             if (selection) requestIdentityFill(input, entry || { id: entryId, kind: 'address' }, selection);
           },
@@ -2777,7 +2985,7 @@
           },
           onUnlock: (event) => {
             if (isTrustedActivation(event)) {
-              sendRuntimeMessage({ type: 'requestUnlock' });
+              sendRuntimeMessage({ type: 'requestInlineUnlock' });
               closePanel();
             }
           },
@@ -2800,7 +3008,7 @@
       const content = buildPanelContent(document, routed, {
         onSelect: (event, addressId) => {
           if (!isTrustedActivation(event)) return;
-          const selection = shared.registrationForm.selectionFor(document, input);
+          const selection = shared.registrationForm.selectionFor(input.getRootNode(), input);
           closePanel();
           if (selection) requestIdentityFill(input, person, selection, addressId);
         },
@@ -2817,17 +3025,18 @@
     let identityFiller = null;
     function requestIdentityFill(input, entry, selection, addressId) {
       const pageUrl = location.href;
+      const scope = input.getRootNode();
       identityFiller = identityFiller || createIdentityFiller({
         send: (message, reply) => sendRuntimeMessage(message, (response) => {
           if (typeof chrome !== 'undefined' && chrome && chrome.runtime) void chrome.runtime.lastError;
           reply(response);
         }),
         profile: (person, address) => shared.registrationForm.personProfile(person, address),
-        fill: (chosen, values, stillCurrent) => shared.registrationForm.fillSelection(document, chosen, values,
+        fill: (chosen, values, stillCurrent) => shared.registrationForm.fillSelection(chosen.anchor.getRootNode(), chosen, values,
           shared.addressForm.setNativeAddressValue, { stillCurrent }),
       });
       identityFiller(entry, selection, addressId, pageUrl,
-        () => location.href === pageUrl && identityFeatureOn() && input.isConnected);
+        () => location.href === pageUrl && identityFeatureOn() && input.isConnected && input.getRootNode() === scope);
     }
 
     // The card menu of a checkout's number field: every vault card as brand, last four and holder,
@@ -2850,13 +3059,13 @@
           onSelect: (event, entryId, entry) => {
             if (!isTrustedActivation(event)) return;
             // The exact controls to fill are fixed now, at the user's click.
-            const selection = shared.cardForm.selectionFor(document, input);
+            const selection = shared.cardForm.selectionFor(input.getRootNode(), input);
             closePanel();
             if (selection) requestCardFill(input, entry || { id: entryId, kind: 'card' }, selection);
           },
           onUnlock: (event) => {
             if (isTrustedActivation(event)) {
-              sendRuntimeMessage({ type: 'requestUnlock' });
+              sendRuntimeMessage({ type: 'requestInlineUnlock' });
               closePanel();
             }
           },
@@ -2872,25 +3081,27 @@
     let cardFiller = null;
     function requestCardFill(input, entry, selection) {
       const pageUrl = location.href;
+      const scope = input.getRootNode();
       cardFiller = cardFiller || createCardFiller({
         send: (message, reply) => sendRuntimeMessage(message, (response) => {
           if (typeof chrome !== 'undefined' && chrome && chrome.runtime) void chrome.runtime.lastError;
           reply(response);
         }),
         fill: (chosen, card, stillCurrent) => {
-          shared.cardForm.fillSelection(document, chosen, card, shared.addressForm.setNativeAddressValue, { stillCurrent });
+          const root = chosen.anchor.getRootNode();
+          if (root) shared.cardForm.fillSelection(root, chosen, card, shared.addressForm.setNativeAddressValue, { stillCurrent });
           // A page may format the number as it is written ("4242 4242 ..."): compare digits.
           const number = chosen.controls.find((control) => control.kind === 'number');
-          if (number && String(number.node.value || '').replace(/[\s-]/g, '') === card.number) {
+          if (number && shared.cardForm.numberText(number).replace(/[\s-]/g, '') === card.number) {
             cardFilledNumbers.set(number.node, card.number);
           }
         },
       });
       cardFiller(entry, selection, pageUrl,
-        () => location.href === pageUrl && cardFeatureOn() && input.isConnected);
+        () => location.href === pageUrl && cardFeatureOn() && input.isConnected && input.getRootNode() === scope);
     }
 
-    function togglePanel(input, kind, isNewPassword) {
+    function togglePanel(input, kind) {
       offerPage?.retire();
       const wasOpenForThisInput = !!(openPanel && openPanel.input === input);
       closePanel();
@@ -2912,17 +3123,23 @@
       }
 
       const pageUrl = location.href;
-      const target = snapshotInlineControl(input, kind);
+      const loginGroup = kind === 'password' ? shared.formDetection.loginGroup(input) : null;
+      const isNewPassword = loginGroup?.fresh?.includes(input) || loginGroup?.confirm?.includes(input);
+      if (!isNewPassword && !snapshotLoginSelection(input, kind)) return;
       panelRequestId += 1;
       const requestId = panelRequestId;
       // Always re-ask rather than trusting state.lastCredentialList: the vault may have
       // been unlocked since page load, and a stale locked panel is the exact failure
       // Stage 3 shipped and had to fix.
-      sendRuntimeMessage({ type: 'getCredentials', url: pageUrl }, (response) => {
+      sendRuntimeMessage({ type: 'getCredentials', url: pageUrl, passwordStep: !!loginGroup && !loginGroup.username }, (response) => {
         // Superseded by a later open, a close or a navigation while we were waiting, or the
         // field became a checkout card field meanwhile.
         if (requestId !== panelRequestId || location.href !== pageUrl || !iconStillFits(input, kind)) return;
-        const routed = chooseInlinePanel(response, kind, pageAutofillSettings);
+        const canFill = snapshotLoginSelection(input, kind);
+        if (!canFill && !isNewPassword) return;
+        const routed = !canFill && response?.type === 'credentialList'
+          ? { panel: 'empty', entries: [] }
+          : chooseInlinePanel(response, kind, pageAutofillSettings);
         // Handle for manual verification only (RUN.md) — never used as logic. Identity
         // against `host` is what closePanel/isOwnHost actually rely on. The panel is a
         // list, not a button, so it gets the bare scaffolding — no icon glyph inside it.
@@ -2934,13 +3151,14 @@
               closePanel();
               return;
             }
-            if (inlineFill.select(event, entryId, pageUrl, target, Date.now(), sendRuntimeMessage)) {
+            const target = snapshotLoginSelection(input, kind);
+            if (target && inlineFill.select(event, entryId, pageUrl, target, Date.now(), sendRuntimeMessage)) {
               closePanel();
             }
           },
           onUnlock: (event) => {
             if (isTrustedActivation(event)) {
-              sendRuntimeMessage({ type: 'requestUnlock' });
+              sendRuntimeMessage({ type: 'requestInlineUnlock' });
               closePanel();
             }
           },
@@ -2960,7 +3178,7 @@
                   closePanel();
                   return;
                 }
-                fillGeneratedPassword(document, input, outcome.password, setNativeValue);
+                writeGeneratedLoginPassword(input.getRootNode(), input, outcome.password);
                 showSaveHint(input);
                 closePanel();
                 return;
@@ -2978,28 +3196,113 @@
       });
     }
 
-    function attachSubmitListener(loginForm) {
-      if (!loginForm.form) return;
-      loginForm.form.addEventListener('submit', (event) => {
-        // A save prompt opens browser UI (the popup or a window), so only a submit the user
-        // really caused may raise one. A synthetic `submit` is refused by isTrusted, but
-        // form.requestSubmit() is "trusted" too, so a live user activation is required as well
-        // (see isUserSubmit); the background additionally throttles opening per tab.
-        if (!isUserSubmit(event)) return;
-        // A registration form raises its own prompt, with its extra fields (see below).
-        if (registrationSaveTarget(loginForm.form, event.submitter)) return;
-        if (
-          runsHere('saveBanner') &&
-          pageAutofillSettings.offerSaveLogin &&
-          !state.vaultLocked && state.lastCredentialList.length === 0
-        ) {
-          // The controls found at page load, checked against the page as it is now.
-          const login = submittedLoginValues(loginForm, shared.formDetection.checkoutCardNodes(document));
-          if (login && login.password) {
-            requestSavePrompt(location.href, login.username, login.password, state, sendRuntimeMessage);
-          }
-        }
+    const editedLoginPasswords = new WeakMap();
+    const inlineWritten = new WeakMap();
+
+    function writeGeneratedLoginPassword(root, input, password) {
+      return fillGeneratedPassword(root, input, password, (node, value) => {
+        setNativeValue(node, value);
+        if (node.value === value) editedLoginPasswords.set(node, passwordFingerprint(state, value));
       });
+    }
+    function writeInlineValue(input, value, companion, inlineRequestId) {
+      if (companion && input.value && inlineWritten.get(input)?.fingerprint !== passwordFingerprint(state, input.value)) return;
+      setNativeValue(input, value);
+      if (input.value !== value) return false;
+      inlineWritten.set(input, { fingerprint: passwordFingerprint(state, value), inlineRequestId });
+      return true;
+    }
+    let loginGesture = null;
+    let lastSubmittedLogin = null;
+
+    function trackLoginGesture(event) {
+      if (!isUserSubmit(event)) return;
+      const origin = event.composedPath?.()[0] || event.target;
+      const node = event.type === 'click' ? origin?.closest?.('button, input') : origin;
+      if (!node?.form || node.getRootNode() !== event.currentTarget) return;
+      if (event.type === 'click') {
+        if (!['submit', 'image'].includes(node.type)) return;
+        loginGesture = { form: node.form, submitter: node, at: performance.now() };
+      } else if (event.type === 'keydown' && (event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+        if (['submit', 'image'].includes(node.type)) {
+          loginGesture = { form: node.form, submitter: node, at: performance.now() };
+        } else if (event.key === 'Enter' && node.tagName === 'INPUT' && ['text', 'email', 'tel', 'password'].includes(node.type)) {
+          loginGesture = { form: node.form, submitter: null, at: performance.now() };
+        }
+      }
+    }
+
+    function trackLoginPasswordEdit(event) {
+      const input = event.composedPath?.()[0] || event.target;
+      if (!isTrustedActivation(event) || input?.getRootNode?.() !== event.currentTarget) return;
+      const written = inlineWritten.get(input);
+      inlineWritten.delete(input);
+      if (written && input.type !== 'password' && IS_TOP_FRAME) {
+        // Another account may follow, so the next password step must not assume the picked one.
+        sendRuntimeMessage({ type: 'loginSelectionEdited', inlineRequestId: written.inlineRequestId }, () => void chrome.runtime.lastError);
+      }
+      if (runsHere('saveBanner') && shared.formDetection.isLoginPasswordControl(input, loginPasswordMemory)
+        && !shared.formDetection.isLiveCardField(input) && !shared.formDetection.isOtpControl(input)) {
+        editedLoginPasswords.set(input, passwordFingerprint(state, input.value));
+      }
+    }
+
+    function captureLoginSubmit(event) {
+      if (!isUserSubmit(event) || !autofillSettingsReady || !pageAutofillSettings.offerSaveLogin
+        || !shared.urlMatch.isHttpsAddressPage(location.href)) return;
+      const form = event.target;
+      const gesture = loginGesture;
+      if (!gesture || gesture.form !== form || performance.now() - gesture.at > 1000
+        || (gesture.submitter && event.submitter !== gesture.submitter)) return;
+      loginGesture = null;
+      if (registrationSaveTarget(form, event.submitter)) return;
+      const { username, current, fresh, confirm, ambiguous } = shared.formDetection.loginGroup(form, {
+        ...loginPasswordMemory, submitter: event.submitter,
+      });
+      if (ambiguous || !fresh) return;
+      const candidate = fresh.length || confirm.length ? fresh[0] : current;
+      if (!candidate || !candidate.value || [...fresh.slice(1), ...confirm].some((node) => node.value !== candidate.value)
+        || editedLoginPasswords.get(candidate) !== passwordFingerprint(state, candidate.value)) return;
+      lastSubmittedLogin = { username, candidate, at: Date.now() };
+      requestSavePrompt(location.href, username?.value || '', candidate.value, state, sendRuntimeMessage,
+        undefined, undefined, undefined, true, fresh.length ? current?.value : undefined);
+    }
+
+    function bindLoginEvents(root, bind) {
+      const method = bind ? 'addEventListener' : 'removeEventListener';
+      root[method]('input', trackLoginPasswordEdit, true);
+      if (!runsHere('saveBanner')) return;
+      root[method]('click', trackLoginGesture, true);
+      root[method]('keydown', trackLoginGesture, true);
+      root[method]('submit', captureLoginSubmit, true);
+    }
+    bindLoginEvents(document, true);
+
+    function hasVisibleLoginRejection() {
+      const shown = shared.formDetection.isControlShown;
+      if ([lastSubmittedLogin?.username, lastSubmittedLogin?.candidate].some((node) =>
+        node?.getAttribute('aria-invalid') === 'true' && shown(node))) return true;
+      return fieldRoots().some((root) => Array.from(root.querySelectorAll('[role="alert"], [aria-live], .error, .error-message'))
+        .slice(0, 32).some((node) => shown(node)
+          && shared.formDetection.isLoginRejectionText((node.textContent || '').slice(0, 512))));
+    }
+
+    function hasVisibleLoginForm() {
+      const detection = shared.formDetection;
+      const { cardNodes } = liveCardSets();
+      return fieldRoots().some((root) => Array.from(root.querySelectorAll('input'))
+        .some((node) => detection.isLoginPasswordControl(node, loginPasswordMemory)
+          && !cardNodes.has(node) && !detection.isOtpControl(node) && detection.isControlShown(node)));
+    }
+
+    // Only the worker decides whether a submission is pending. The report carries no page data.
+    function reportLoginLanding() {
+      if (!runsHere('saveBanner') || !shared.urlMatch.isHttpsAddressPage(location.href)) return;
+      sendRuntimeMessage({ type: 'loginLandingReady' }, () => void chrome.runtime.lastError);
+    }
+
+    function reportLoginLandingAfterMutation() {
+      if (Date.now() - (lastSubmittedLogin?.at ?? loginLandingStarted) < 20_000) reportLoginLanding();
     }
 
     // The registration form whose submit may raise a save prompt, or null: https top frame,
@@ -3008,10 +3311,13 @@
     function registrationSaveTarget(node, submitter) {
       if (!runsHere('saveBanner') || !pageAutofillSettings.offerSaveLogin
         || !shared.urlMatch.isHttpsAddressPage(location.href)) return null;
-      rememberPasswordFields(document);
+      const scope = node.getRootNode();
+      const group = shared.formDetection.loginGroup(node, { ...loginPasswordMemory, submitter });
+      if (group.current && !group.signup) return null;
+      rememberPasswordFields(scope);
       const options = { wasPassword: passwordMemory.wasPassword };
       if (submitter) options.submitter = submitter;
-      const form = shared.registrationForm.formFor(document, node, options);
+      const form = shared.registrationForm.formFor(scope, node, options);
       return form && form.newPassword ? form : null;
     }
 
@@ -3029,7 +3335,7 @@
     // vault is not a reason to stay quiet: the prompt itself asks to unlock before it saves.
     function registrationSnapshot(node, submitter) {
       if (!registrationSaveTarget(node, submitter)) return null;
-      return snapshotRegistration(document, node, submitter, { wasPassword: passwordMemory.wasPassword });
+      return snapshotRegistration(node.getRootNode(), node, submitter, { wasPassword: passwordMemory.wasPassword });
     }
     function onRegistrationSubmit(captured, url) {
       requestSavePrompt(url, captured.username, captured.password, state, sendRuntimeMessage,
@@ -3049,7 +3355,7 @@
     document.addEventListener('click', submitWatcher.onClick, true);
     document.addEventListener('keydown', submitWatcher.onKeydown, true);
     if (runsHere('cardCapture')) {
-      const cardSubmitWatcher = createCardSubmitWatcher({
+      cardSubmitWatcher = createCardSubmitWatcher({
         document,
         send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; }),
         enabled: () => autofillSettingsReady && cardSettings.on()
@@ -3057,22 +3363,32 @@
         isUserSubmit,
         wasFilled: (node, digits) => cardFilledNumbers.get(node) === digits,
       });
-      document.addEventListener('submit', cardSubmitWatcher.onSubmit, true);
-      document.addEventListener('click', cardSubmitWatcher.onClick, true);
+      bindCardEvents(document, true);
     }
     // Every value typed or filled into a password field, so a later reveal is recognised.
     document.addEventListener('input', (event) => passwordFieldMemory.observe(event.target), true);
     window.addEventListener('pagehide', submitWatcher.onPageHide, true);
     window.addEventListener('popstate', submitWatcher.onUrlChange, true);
+    for (const type of ['load', 'pageshow', 'popstate', 'hashchange', 'focus']) {
+      window.addEventListener(type, reportLoginLanding, true);
+    }
+    document.addEventListener('visibilitychange', reportLoginLanding);
+    reportLoginLanding();
     window.addEventListener('hashchange', submitWatcher.onUrlChange, true);
 
     let addressSnapshot = null;
-    // Page sheet priority: passkey sheet, autofill offer, social save card, card save card.
+    // Page sheet priority: passkey, autofill offer, social sign-in, payment card, login save.
     const preemptPageCards = () => {
       socialSaveCardPage?.preempt();
       cardSavePage?.preempt();
+      loginSaveSheet?.close();
     };
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (['hostedCardProbe', 'hostedCardCheck', 'hostedCardWrite', 'hostedCardCancel'].includes(message?.type)) {
+        if (!hostedCard || _sender?.id !== chrome.runtime.id || _sender.tab) return false;
+        hostedCard.handle(message).then(sendResponse, () => sendResponse({}));
+        return true;
+      }
       if (message?.type === 'cardPickerLocked') {
         if (!IS_TOP_FRAME || _sender?.id !== chrome.runtime.id || _sender.tab
           || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
@@ -3083,15 +3399,25 @@
         if (openPanel?.containsCardRows && openPanel.cardRequestedAt <= lockedAt) closePanel();
         return;
       }
+      if (message?.type === 'loginSaveSheetReady' || message?.type === 'loginSaveSheetDismiss') {
+        if (_sender?.id !== chrome.runtime.id || _sender.tab || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
+        if (message.type === 'loginSaveSheetReady') askForLoginSaveSheet?.();
+        else if (typeof message.sheetId === 'string') loginSaveSheet?.close(message.sheetId);
+        return;
+      }
       if (message?.type === 'cardSaveShow' || message?.type === 'cardSaveDismiss' || message?.type === 'cardSaveRetry') {
         const response = cardSavePage?.handleMessage(message, _sender);
+        if (response?.type === 'cardSaveMounted') loginSaveSheet?.close();
         if (response) sendResponse(response);
         return;
       }
       if (message?.type === 'socialSaveCardShow' || message?.type === 'socialSaveCardDismiss'
         || message?.type === 'socialSaveCardRetry') {
         const response = socialSaveCardPage?.handleMessage(message, _sender);
-        if (response?.type === 'socialSaveCardMounted') cardSavePage?.preempt();
+        if (response?.type === 'socialSaveCardMounted') {
+          cardSavePage?.preempt();
+          loginSaveSheet?.close();
+        }
         if (response) sendResponse(response);
         return;
       }
@@ -3121,7 +3447,12 @@
       // background can reach this listener, and nothing secret is returned.
       if (message.type === 'promptStillValid') {
         if (_sender && _sender.id !== chrome.runtime.id) return;
-        sendResponse({ type: 'ok', url: location.href });
+        sendResponse({ type: 'ok', url: location.href,
+          ...(message.checkLoginRejection && {
+            loginRejected: hasVisibleLoginRejection(),
+            loginFormPresent: hasVisibleLoginForm(),
+            loginLoading: document.readyState !== 'complete',
+          }) });
         return;
       }
       if (message.type === 'queryAddressForm') {
@@ -3199,8 +3530,17 @@
         sendResponse(found || { value: '', kind: '' });
         return;
       }
+      if (message.type === 'automaticCodeReady') {
+        if (_sender?.id === chrome.runtime.id && !_sender.tab
+          && _sender.url === chrome.runtime.getURL('background-loader.js')) {
+          automaticCodePage.noteLoginFill();
+          automaticCodePage.sweepSoon();
+        }
+        return;
+      }
       if (message.type === 'applyFill') {
         if (_sender?.id !== chrome.runtime.id) return;
+        if (message.exactPageUrl === true && message.url !== location.href) return;
         offerPage?.retire();
         const target = inlineFill.take(message, location.href, document, Date.now());
 
@@ -3208,31 +3548,64 @@
           console.warn('MyPass: applyFill rejected — message URL does not match the current page hostname');
           return;
         }
+        if (message.inlineRequestId !== undefined) {
+          const initialUrl = location.href;
+          let passwordWritten = false;
+          let usernameWritten = false;
+          applyInlineCredential(message, target, document, () => location.href, (input, value, companion) => {
+            if (target.kind === 'otp') {
+              void writeOneTimeCode(input, value, () => location.href === initialUrl);
+            } else if (writeInlineValue(input, value, companion, message.inlineRequestId)) {
+              if (value === message.password && input.type === 'password') passwordWritten = true;
+              else if (value === message.username) usernameWritten = true;
+            }
+          });
+          sendResponse({ passwordWritten, usernameWritten });
+          return;
+        }
         // See resolveApplyFillTargets for the priority order and for why a
         // `fillTarget: 'newPassword'` message must never fall back to the first password
         // field on the page.
-        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, document);
+        let scope = document;
+        while (scope.activeElement?.shadowRoot && openRoots.includes(scope.activeElement.shadowRoot)) {
+          scope = scope.activeElement.shadowRoot;
+        }
+        let targets = resolveApplyFillTargets(message, target, scope);
+        if (scope === document && !Object.values(targets).some(Boolean)) {
+          const candidates = openRoots.map((root) => ({ root, targets: resolveApplyFillTargets(message, null, root) }))
+            .filter(({ targets }) => Object.values(targets).some(Boolean));
+          if (candidates.length === 1) ({ root: scope, targets } = candidates[0]);
+        }
+        const { usernameInput, passwordInput, otpInput } = targets;
+        const initialUrl = location.href;
         // Each write dispatches synchronous events that can change the next target's role.
         const writable = (input) => input && input.isConnected && !shared.formDetection.isLiveCardField(input, document);
 
-        if (message.username && writable(usernameInput)) {
+        let wroteUsername = false;
+        if (message.username && writable(usernameInput) && !shared.formDetection.isOtpControl(usernameInput)) {
           setNativeValue(usernameInput, message.username);
+          wroteUsername = usernameInput.value === message.username;
         }
         let wrotePassword = false;
-        if (message.password && writable(passwordInput)) {
+        if (message.password && writable(passwordInput) && location.href === initialUrl
+          && !shared.formDetection.isOtpControl(passwordInput)
+          && (message.fillTarget === 'newPassword' || shared.formDetection.loginGroup(passwordInput).current === passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
-            const written = fillGeneratedPassword(document, passwordInput, message.password, setNativeValue);
+            const written = writeGeneratedLoginPassword(scope, passwordInput, message.password);
             wrotePassword = written.includes(passwordInput);
             if (wrotePassword) showSaveHint(passwordInput);
           } else {
             setNativeValue(passwordInput, message.password);
-            wrotePassword = true;
+            wrotePassword = passwordInput.value === message.password;
           }
         }
-        if (message.totp && writable(otpInput)) {
-          setNativeValue(otpInput, message.totp);
+        if (!wrotePassword && !wroteUsername && message.totp && writable(otpInput)
+          && (message.exactPageUrl !== true || location.href === initialUrl)) {
+          const filledPage = location.href;
+          void writeOneTimeCode(otpInput, message.totp, () => location.href === filledPage);
         }
+        sendResponse({ passwordWritten: wrotePassword && message.fillTarget !== 'newPassword', usernameWritten: wroteUsername });
         // Opt-in only. click() is not a trusted user click; some sites ignore it.
         // A generated password (fillTarget newPassword) and a code-only fill do not submit.
         if (wrotePassword) {
@@ -3243,14 +3616,6 @@
       }
     });
 
-    // Detect the form and request the current domain's credential list on
-    // load, but NEVER auto-fill here — filling only happens in response to
-    // an explicit "applyFill" message triggered by a popup click (Task 12).
-    const loginForm = findLoginForm();
-    if (loginForm) {
-      requestCredentials();
-      attachSubmitListener(loginForm);
-    }
     function scanTotpBanner() {
       if (!runsHere('totpScan') || !pageAutofillSettings.offerSaveTotp) return;
       const detected = detectTotpCandidateWithPriority(document);
@@ -3258,6 +3623,31 @@
         requestTotpPrompt(location.href, detected.candidate, state, detected.priority, sendRuntimeMessage);
       }
     }
+
+    // The one-time code of the step after a login the user filled (shared/automatic-code.js).
+    function sharesTopOrigin() {
+      try {
+        return window.top.location.origin === location.origin;
+      } catch {
+        return false;
+      }
+    }
+    const automaticCodePage = shared.automaticCode.createPage({
+      document, location, send: sendRuntimeMessage, write: writeOneTimeCode,
+      enabled: () => autofillSettingsReady && pageAutofillSettings.fillOneTimeCodes === true
+        && runsHere('automaticCode') && location.protocol === 'https:' && sharesTopOrigin(),
+      find: () => {
+        const roots = fieldRoots();
+        const target = shared.automaticCode.findTarget(roots, shared);
+        if (!target || roots.some((root) => Array.from(root.querySelectorAll('input[type="password"]'))
+          .some((node) => node.value && !target.nodes.includes(node) && isFieldVisible(node)
+            && shared.formDetection.loginGroup(node).current === node))) return null;
+        return target;
+      },
+    });
+    document.addEventListener('input', automaticCodePage.noteEdit, true);
+    document.addEventListener('focusin', automaticCodePage.sweepSoon, true);
+    document.addEventListener('visibilitychange', automaticCodePage.sweepSoon, true);
 
     function loadPageAutofillSettings() {
       const key = shared.autofillSettings.AUTOFILL_SETTINGS_KEY;
@@ -3271,8 +3661,10 @@
           offerPage?.sweep();
         }
         pageAutofillSettings = shared.autofillSettings.normalizeAutofillSettings(value?.[key]);
+        if (!read) pageAutofillSettings.fillOneTimeCodes = false;
         autofillSettingsReady = true;
         attachIcons();
+        automaticCodePage.sweep();
         scanTotpBanner();
       };
       const storage = chrome.storage && chrome.storage.local;
@@ -3347,7 +3739,7 @@
       // in the capture phase (before the icon/panel's own bubble-phase handlers), so
       // returning early here — rather than closing — is what keeps toggle-to-close
       // working: the icon's own click handler still gets to run and close the panel.
-      if (isOwnHost(event.target)) return;
+      if (isOwnHost(event.target) || event.composedPath?.().some(isOwnHost)) return;
       closePanel();
     }, true);
     document.addEventListener('keydown', (event) => {
@@ -3418,7 +3810,9 @@
     mutationObserver = observeTotpCandidates(
       state, () => {
         attachIcons();
+        automaticCodePage.sweep();
         if (autofillSettingsReady) offerPage?.sweep();
+        reportLoginLandingAfterMutation();
       }, IS_TOP_FRAME, () => autofillSettingsReady && pageAutofillSettings.offerSaveTotp
     );
 
@@ -3537,6 +3931,82 @@
       cardSavePage.start();
     }
     startCardSavePage();
+
+    function startLoginSavePage() {
+      if (!IS_TOP_FRAME || location.protocol !== 'https:' || typeof mypassLoginSaveSheet === 'undefined') return;
+      const higherPriorityOpen = () => passkeySheet?.isOpen() || offerPage?.isOpen()
+        || socialSaveCardPage?.isOpen() || cardSavePage?.isOpen();
+      const send = (message) => new Promise((resolve) => {
+        if (!isExtensionContextAlive()) {
+          teardownExtensionContext();
+          resolve(null);
+          return;
+        }
+        sendRuntimeMessage(message, (reply) => resolve(chrome.runtime.lastError ? null : reply));
+      });
+      const sheet = mypassLoginSaveSheet.createController({ document, send });
+      loginSaveSheet = sheet;
+      let pageUrl = location.href;
+      let revision = 0;
+      let inFlight = false;
+      let wakePending = false;
+      let retryTimer;
+      const clearRetry = () => {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      };
+      askForLoginSaveSheet = () => {
+        if (document.hidden || sheet.isOpen()) return;
+        if (inFlight) {
+          wakePending = true;
+          return;
+        }
+        clearRetry();
+        const requestedAt = revision;
+        const requestedUrl = location.href;
+        inFlight = true;
+        void send({ type: 'loginSaveSheetRequest' }).then((reply) => {
+          if (requestedAt !== revision || requestedUrl !== location.href || document.hidden) return;
+          if (reply?.type === 'loginSaveSheetWaiting') {
+            retryTimer = window.setTimeout(() => askForLoginSaveSheet?.(), 800);
+          } else if (reply?.type === 'loginSaveSheet' && !higherPriorityOpen()) {
+            sheet.show(reply);
+          }
+        }).catch(() => {}).finally(() => {
+          inFlight = false;
+          if (wakePending) {
+            wakePending = false;
+            askForLoginSaveSheet?.();
+          }
+        });
+      };
+      const onPageChange = (event) => {
+        if (event.isTrusted !== true) return;
+        if (document.hidden || pageUrl !== location.href || event.type === 'pagehide') {
+          revision++;
+          pageUrl = location.href;
+          clearRetry();
+          sheet.close();
+        }
+        if (event.type !== 'pagehide') askForLoginSaveSheet?.();
+      };
+      const events = [
+        [window, 'load'], [window, 'pageshow'], [window, 'pagehide'], [window, 'focus'],
+        [window, 'popstate'], [window, 'hashchange'], [window.navigation, 'currententrychange'],
+        [document, 'visibilitychange'],
+      ];
+      for (const [target, type] of events) target?.addEventListener(type, onPageChange);
+      disposeLoginSavePage = () => {
+        revision++;
+        clearRetry();
+        for (const [target, type] of events) target?.removeEventListener(type, onPageChange);
+        sheet.close();
+        loginSaveSheet = null;
+        askForLoginSaveSheet = null;
+      };
+      askForLoginSaveSheet();
+    }
+    startLoginSavePage();
   }
 
   if (typeof module !== 'undefined') {
@@ -3544,7 +4014,7 @@
       scoreUsernameLikeness, findBestUsernameInput, hostnameMatches, fillTargetMatches, scoreOtpLikeness, findOtpField,
       isFieldVisible, findFillableFields, findLoginForm, resolveFillTargets, resolveApplyFillTargets,
       isNewPasswordCandidate, fillGeneratedPassword, snapshotRegistration, createRegistrationSubmitWatcher, showSaveHintToast,
-      createInlineFillIntent, snapshotInlineControl, setNativeValue, createAutofillOfferPage, createSocialSaveCardPage,
+      createInlineFillIntent, snapshotInlineControl, snapshotLoginSelection, applyInlineCredential, setNativeValue, writeOneTimeCode, createAutofillOfferPage, createSocialSaveCardPage,
       detectOtpauthLink, detectOtpauthText, isBase32Secret, detectManualSetupKey,
       decodeQrFromImage, detectQrCandidate,
       detectTotpCandidateWithPriority, shouldShowTotpBanner,

@@ -1,15 +1,19 @@
-/** Ten fixed colours; each keeps at least 4.5:1 contrast with white text (pinned by a test). */
+/**
+ * The one muted tile palette; each colour keeps at least 4.5:1 contrast with white (pinned by a
+ * test). The browser extension draws the same tiles, so the palette and the hash below change in
+ * both places together.
+ */
 export const AVATAR_PALETTE = [
-  "#c0392b",
-  "#b4531a",
-  "#8a6700",
-  "#2f7d1f",
-  "#177a6b",
-  "#2f6feb",
-  "#5b4bc4",
-  "#9b3fae",
-  "#c2336f",
-  "#5b6270",
+  "#8a5a2b",
+  "#4b5563",
+  "#a14b1f",
+  "#2563a8",
+  "#4a5aa8",
+  "#6b52a3",
+  "#36424f",
+  "#0f766e",
+  "#1a7a55",
+  "#9a3f5b",
 ] as const;
 
 /** First character uppercased when it is a letter, `#` otherwise (also for empty text). */

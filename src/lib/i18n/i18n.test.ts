@@ -178,6 +178,11 @@ describe("format", () => {
     expect(formatDate(ms)).not.toContain("1970");
   });
 
+  it("a_date_no_calendar_can_hold_is_a_dash", () => {
+    // KDBX stores seconds in 64 bits, more than a JavaScript date can hold.
+    for (const bad of [9e15, -9e15, Number.NaN]) expect(formatDate(bad, "datetime")).toBe("\u2014");
+  });
+
   it("format_bytes_units", () => {
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(0)).toBe("0 B");

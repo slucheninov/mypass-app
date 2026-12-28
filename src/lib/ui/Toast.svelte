@@ -2,6 +2,7 @@
   import { t } from "../i18n/index.svelte";
   import type { Toast } from "../stores/toasts.svelte";
   import Button from "./Button.svelte";
+  import Icon from "./Icon.svelte";
 
   let {
     toast,
@@ -20,6 +21,7 @@
   onfocusin={() => onpause?.(toast.id)}
   onfocusout={() => onresume?.(toast.id)}
 >
+  {#if toast.kind !== "info"}<span class="glyph"><Icon name={toast.kind === "error" ? "warning" : "check"} /></span>{/if}
   <div class="body">
     <span class="text">{toast.text}</span>
     {#if toast.detail}
@@ -36,25 +38,32 @@
   .toast {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    max-width: 360px;
-    padding: 8px 8px 8px 12px;
-    border-radius: var(--radius);
-    background: var(--bg);
+    gap: 9px;
+    max-width: 380px;
+    padding: 7px 7px 7px 13px;
+    border-radius: var(--radius-card);
+    background: var(--popover);
     color: var(--text);
     box-shadow: var(--shadow);
-    border-left: 3px solid var(--accent);
+    animation: appear var(--motion);
   }
-  .error {
-    border-left-color: var(--danger);
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
-  .success {
-    border-left-color: var(--text-2);
+  .glyph {
+    display: inline-flex;
+    padding-top: 6px;
+    color: var(--accent);
+  }
+  .error .glyph {
+    color: var(--danger);
   }
   .body {
     flex: 1;
     min-width: 0;
-    padding-top: 3px;
+    padding-top: 5px;
   }
   .detail {
     margin: 4px 0 0;

@@ -39,7 +39,7 @@
   }
 </script>
 
-<Modal open={true} title={target.mode === "edit" ? t("Edit group…") : t("New Group")} {onclose}>
+<Modal open={true} title={target.mode === "edit" ? t("Edit group…") : t("New Group")} width={380} {onclose}>
   <div class="form">
     <label class="field">
       <span>{t("Group name")}</span>
@@ -61,27 +61,28 @@
   .form {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    min-width: 320px;
+    gap: var(--space-6);
   }
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
+    gap: var(--space-2);
     color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
   input[type="text"] {
-    padding: 6px 8px;
-    border: 1px solid var(--control-border);
+    min-height: var(--field-height);
+    box-sizing: border-box;
+    padding: 0 10px;
+    border: 0;
     border-radius: var(--radius);
     background: var(--control-bg);
+    box-shadow: 0 0 0 1px var(--control-border);
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--font-size-md);
   }
   .error {
     margin: 0;
     color: var(--danger);
-    font-size: 12px;
   }
 </style>

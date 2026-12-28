@@ -9,9 +9,9 @@
     body {
       position: relative;
       overflow: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: var(--font);
       color: var(--mp-text);
-      background: var(--mp-bg);
+      background: var(--canvas);
       display: flex;
       flex-direction: column;
     }
@@ -29,7 +29,7 @@
       flex-direction: column;
       background: var(--mp-bg);
       transform: translateX(100%);
-      transition: transform 0.24s ease;
+      transition: transform var(--motion);
     }
     body.show-history #history-view { transform: translateX(0); }
     @media (prefers-reduced-motion: reduce) {
@@ -51,7 +51,7 @@
     .icon-close, .back-btn {
       border: 0;
       background: transparent;
-      color: #8e8e93;
+      color: var(--text-2);
       font-size: 20px;
       cursor: pointer;
       line-height: 1;
@@ -61,8 +61,10 @@
     .actions {
       display: flex;
       align-items: center;
-      gap: 10px;
-      margin-bottom: 12px;
+      justify-content: flex-end;
+      gap: var(--space-3);
+      flex-wrap: wrap;
+      margin: var(--space-5) 0;
     }
     .btn-copy, .btn-fill, .regen {
       box-sizing: border-box;
@@ -79,39 +81,50 @@
       cursor: pointer;
     }
     .btn-copy, .regen {
-      border: 1px solid var(--mp-line, #d2d2d7);
-      background: var(--mp-fill, #f5f5f7);
-      color: var(--mp-text, #1d1d1f);
+      border: 1px solid var(--mp-line);
+      background: var(--mp-fill);
+      color: var(--mp-text);
     }
     .regen {
       width: var(--mp-control-height, 32px);
       padding: 0;
-      border-radius: 50%;
-      font-size: 16px;
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--text-2);
+      font-size: 19px;
     }
     .btn-fill {
-      margin-left: auto;
       border: 0;
-      background: var(--mp-blue, #007aff);
-      color: #fff;
+      background: var(--accent);
+      color: var(--accent-text);
       max-width: 180px;
     }
     .btn-fill:disabled { opacity: 0.45; cursor: default; }
+    .password-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--space-2) var(--space-4);
+      padding: var(--space-5);
+      border: var(--sep);
+      border-radius: var(--radius-card);
+      background: var(--card);
+    }
+    .regen:hover { background: var(--hover); }
     .password-box {
-      border: 1px solid #d8d8de;
-      border-radius: 10px;
       min-height: 24px;
-      padding: 12px 14px;
-      font-size: 18px;
+      font: var(--font-size-lg)/var(--line-height) var(--mono);
       line-height: 1.35;
       word-break: break-all;
     }
-    .pw-digit { color: #007aff; }
-    .pw-symbol { color: #e85d4c; }
+    .pw-digit { color: var(--digit); }
+    .pw-symbol { color: var(--symbol); }
     .pw-letter { color: var(--mp-text); }
     .strength {
+      grid-column: 1 / -1;
       height: 4px;
-      margin: 8px 0 4px;
+      margin: var(--space-2) 0 0;
       background: var(--mp-hairline);
       border-radius: 2px;
       overflow: hidden;
@@ -123,7 +136,7 @@
       font-size: 13px;
       line-height: 1.35;
     }
-    .generator-error { color: #d70015; }
+    .generator-error { color: var(--danger); }
     .option-row {
       display: flex;
       align-items: center;
@@ -138,7 +151,7 @@
     #type-btn {
       box-sizing: border-box;
       height: var(--mp-control-height, 32px);
-      border: 1px solid var(--mp-line, #d2d2d7);
+      border: 1px solid var(--mp-line);
       background: var(--mp-bg);
       border-radius: var(--mp-control-radius, 8px);
       font: inherit;
@@ -156,9 +169,9 @@
       z-index: 3;
       min-width: 230px;
       background: var(--mp-bg);
-      border: 1px solid #e5e5e7;
-      border-radius: 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+      border: 1px solid var(--separator);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow);
       padding: 4px;
     }
     .type-option {
@@ -170,20 +183,20 @@
       font-size: 14px;
       text-align: left;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: var(--radius);
       cursor: pointer;
     }
     .type-option.selected::after {
       content: '✓';
       margin-left: auto;
-      color: #007aff;
+      color: var(--accent);
     }
     .type-option:hover { background: var(--mp-fill); }
     .slider-row input[type="range"] { flex: 1; margin-left: auto; }
     .slider-row input[type="number"] {
       width: 52px;
-      border: 1px solid #d2d2d7;
-      border-radius: 8px;
+      border: 1px solid var(--control-border);
+      border-radius: var(--radius);
       font: inherit;
       font-size: 14px;
       text-align: center;
@@ -191,19 +204,19 @@
     }
     select#memorable-separator {
       margin-left: auto;
-      border: 1px solid #d2d2d7;
+      border: 1px solid var(--control-border);
       background: var(--mp-bg);
-      border-radius: 8px;
+      border-radius: var(--radius);
       font: inherit;
       font-size: 14px;
       padding: 4px 8px;
     }
     .switch { position: relative; width: 42px; height: 26px; margin-left: auto; flex-shrink: 0; }
-    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; }
     .track {
       position: absolute;
       inset: 0;
-      background: #e5e5ea;
+      background: var(--control-border);
       border-radius: 13px;
       cursor: pointer;
     }
@@ -214,12 +227,12 @@
       height: 22px;
       top: 2px;
       left: 2px;
-      background: var(--mp-bg);
+      background: var(--control-bg);
       border-radius: 50%;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     }
-    .switch input:checked + .track { background: #34c759; }
-    .switch input:checked + .track::after { transform: translateX(16px); }
+    .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .switch input:checked + .track { background: var(--accent); }
+    .switch input:checked + .track::after { transform: translateX(16px); background: var(--accent-text); }
     .history-link {
       display: flex;
       width: 100%;
@@ -229,7 +242,7 @@
       border: 0;
       border-top: 1px solid var(--mp-hairline);
       background: transparent;
-      color: #8e8e93;
+      color: var(--text-2);
       font-size: 14px;
       padding: 14px 0;
       cursor: pointer;
@@ -240,7 +253,7 @@
       width: 100%;
       box-sizing: border-box;
       height: var(--mp-control-height, 32px);
-      border: 1px solid var(--mp-line, #d2d2d7);
+      border: 1px solid var(--mp-line);
       border-radius: var(--mp-control-radius, 8px);
       font: inherit;
       font-size: var(--mp-control-font, 13px);
@@ -249,14 +262,14 @@
     }
     .history-day {
       margin: 14px 0 8px;
-      color: #8e8e93;
+      color: var(--text-2);
       font-size: 13px;
       font-weight: 500;
     }
     .history-row {
       position: relative;
-      border: 1px solid #e6e6eb;
-      border-radius: 12px;
+      border: 1px solid var(--separator);
+      border-radius: var(--radius-card);
       padding: 10px 12px;
       margin-bottom: 8px;
     }
@@ -264,7 +277,7 @@
     .history-top { display: flex; align-items: flex-start; gap: 8px; }
     .history-title {
       flex: 1;
-      color: #5e4bdb;
+      color: var(--accent);
       font-size: 14px;
       font-weight: 650;
       word-break: break-all;
@@ -289,7 +302,7 @@
       width: 28px;
       height: 28px;
       border-radius: 6px;
-      background: #d8d8de;
+      background: var(--control-border);
       color: var(--mp-text);
     }
     .history-menu {
@@ -298,8 +311,8 @@
       top: 40px;
       z-index: 2;
       background: var(--mp-bg);
-      border-radius: 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow);
       padding: 4px;
       min-width: 140px;
     }
@@ -308,18 +321,18 @@
       width: 100%;
       text-align: left;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: var(--radius);
       font-size: 14px;
     }
     .history-menu button:hover { background: var(--mp-fill); }
     .history-secret {
       margin-top: 4px;
-      color: #8e8e93;
+      color: var(--text-2);
       font-size: 13px;
       letter-spacing: 0.12em;
     }
     .history-secret.is-revealed { letter-spacing: 0; word-break: break-all; }
-    .history-empty { color: #8e8e93; font-size: 14px; }
+    .history-empty { color: var(--text-2); font-size: 14px; }
   </style>
 </head>
 <body>
@@ -329,13 +342,15 @@
       <button id="close-btn" class="icon-close" type="button" data-i18n-aria-label="close">×</button>
     </header>
     <main>
+      <div class="password-card">
+        <div id="password-display" class="password-box" role="textbox" aria-readonly="true" data-i18n-aria-label="password"></div>
+        <button id="regenerate-btn" class="regen" type="button" data-i18n-aria-label="regenerate" data-i18n-title="regenerate">↻</button>
+        <div class="strength" aria-hidden="true"><div id="strength-fill"></div></div>
+      </div>
       <div class="actions">
         <button id="copy-btn" class="btn-copy" type="button" data-i18n="copy"></button>
-        <button id="regenerate-btn" class="regen" type="button" data-i18n-aria-label="regenerate">↻</button>
         <button id="autofill-btn" class="btn-fill" type="button" data-i18n="autofill"></button>
       </div>
-      <div id="password-display" class="password-box" role="textbox" aria-readonly="true" data-i18n-aria-label="password"></div>
-      <div class="strength" aria-hidden="true"><div id="strength-fill"></div></div>
       <p id="generator-error" class="generator-error" hidden></p>
       <div class="option-row">
         <span class="option-label" data-i18n="typeLabel"></span>
@@ -358,11 +373,11 @@
         </div>
         <div class="option-row">
           <span data-i18n="digits"></span>
-          <label class="switch"><input id="random-digits" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="random-digits" type="checkbox" data-i18n-aria-label="digits" checked><span class="track"></span></label>
         </div>
         <div class="option-row">
           <span data-i18n="symbols"></span>
-          <label class="switch"><input id="random-symbols" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="random-symbols" type="checkbox" data-i18n-aria-label="symbols" checked><span class="track"></span></label>
         </div>
       </div>
       <div id="memorable-options" hidden>
@@ -383,11 +398,11 @@
         </div>
         <div class="option-row">
           <span data-i18n="capitalize"></span>
-          <label class="switch"><input id="memorable-capitalize" type="checkbox"><span class="track"></span></label>
+          <label class="switch"><input id="memorable-capitalize" type="checkbox" data-i18n-aria-label="capitalize"><span class="track"></span></label>
         </div>
         <div class="option-row">
           <span data-i18n="fullWords"></span>
-          <label class="switch"><input id="memorable-full-words" type="checkbox" checked><span class="track"></span></label>
+          <label class="switch"><input id="memorable-full-words" type="checkbox" data-i18n-aria-label="fullWords" checked><span class="track"></span></label>
         </div>
       </div>
       <div id="pin-options" hidden>
@@ -399,7 +414,7 @@
       </div>
       <div class="option-row">
         <span data-i18n="useByDefault"></span>
-        <label class="switch"><input id="use-default" type="checkbox"><span class="track"></span></label>
+        <label class="switch"><input id="use-default" type="checkbox" data-i18n-aria-label="useByDefault"><span class="track"></span></label>
       </div>
       <button id="history-link" class="history-link" type="button">
         <span aria-hidden="true">◷</span>
@@ -420,6 +435,7 @@
   </section>
   <script src="shared/i18n.js"></script>
   <script src="shared/appearance-settings.js"></script>
+  <script src="shared/design.js"></script>
   <script src="shared/theme.js"></script>
   <script src="shared/password-generator.js"></script>
   <script src="generator.js"></script>

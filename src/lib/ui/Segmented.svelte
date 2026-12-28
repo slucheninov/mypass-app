@@ -43,18 +43,23 @@
     display: inline-flex;
     padding: 2px;
     gap: 2px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius);
-    background: var(--sidebar-bg);
+    border-radius: 8px;
+    background: var(--selected);
   }
   button {
-    padding: 2px 12px;
+    min-height: 24px;
+    padding: 1px 12px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 6px;
     background: transparent;
+    transition: background var(--motion-fast);
+  }
+  button:hover:not([aria-checked="true"]) {
+    background: var(--hover);
   }
   button[aria-checked="true"] {
-    background: var(--control-bg);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    background: var(--segment);
+    box-shadow: 0 0 0 1px var(--separator), 0 1px 2px rgba(0, 0, 0, 0.14);
+    font-weight: 500;
   }
 </style>

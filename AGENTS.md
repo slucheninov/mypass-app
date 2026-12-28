@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 69 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 75 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -55,10 +55,11 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/test-extension.sh` | Runs every `extension/tests/*.test.js` suite in its own node process (`--list` prints them); part of the `js` part |
 | `scripts/make-locked-icons.mjs` | Generates the four locked toolbar PNGs from the shipped key icons. A Node test compares the committed pixels with the generator |
 | `scripts/make-app-icons.mjs` | Draws the green key from `scripts/key-shape.mjs` on light and dark app tiles into `src-tauri/icons/`; `pnpm tauri icon src-tauri/icons/source.png` then makes the bundle icons. A Node test compares the committed pixels with the generator |
+| `scripts/ui-shots/run.sh` | Dev-only screenshot lab: the real UI on the fake backend and the extension pages on stubbed chrome APIs, in headless Chromium and WebKit, into the git-ignored `scripts/ui-shots/out/`. Its own package and lockfile pin Playwright; nothing of it is in a build |
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF8), and the payment card checks (PC1 to PC8) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF9), the payment card checks (PC1 to PC9), and the login checks (LG1 to LG4) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -190,7 +191,11 @@ change is done.
   AES-256-CBC, gzip and a ChaCha20 inner stream.
 - **Hostile input.** Limits are named constants in `format/limits.rs` (Argon2 memory, iterations,
   parallelism, salt length, AES-KDF rounds, block length, decompressed size, XML nesting). Parsers
-  return `Err` and never panic. User-initiated open, create, unlock and backup validation use the
+  return `Err` and never panic. Open and save bound gzip decompression and the complete file
+  separately. Both count the bytes behind every attachment reference, history included. An edit
+  must fit the limits or reduce an existing excess without increasing another. `Database::save`
+  refuses to write a vault that exceeds either limit (`VaultTooLarge`). User-initiated open,
+  create, unlock and backup validation use the
   standard local KDF limits, including for iCloud files and the migration source. Automatic
   reloads after an external change or save race, secondary sync, iCloud conflict versions and
   migration destination validation use an additional budget. Each budget dimension is the
@@ -214,6 +219,10 @@ change is done.
 - **`FileIo` seam.** All vault-file I/O goes through the `FileIo` trait (`PlainFileIo` in production,
   `FailingFileIo` under the `test-util` feature in tests). There is no `cfg(test)` failure injection
   in production code. `VaultFile` (in `mypass-kdbx`) wraps atomic saves and conflict detection; `SaveOutcome` reports their result.
+  Primary saves and backup restores prefer guarded replacement. On volumes that refuse it before
+  touching the vault, they recheck the file digest and atomically rename a synced sibling file.
+  Another writer can still commit between that digest check and rename. Secondary sync keeps the
+  strict refusal on those volumes.
 - **Generated files.** `src/lib/bindings.ts` is generated: regenerate it with
   `cargo test -p mypass-app export_bindings_regenerate -- --ignored` and never edit it (the test
   `bindings_are_up_to_date` fails when it drifts). `src-tauri/tests/commands.snap` lists every
@@ -248,6 +257,8 @@ change is done.
   and then written. The remote save settings are kept, along with remote metadata unless edited
   locally. An over-budget replacement produces a dedicated error and leaves the live contents
   and any pending edits intact. On explicit unlock, reconciliation uses the local-open limits.
+  An edit that would nest the XML deeper than the reader accepts is refused when it is made, and
+  so is a merge into the live vault, which keeps both versions.
   `flush` is `Ok` only when every edit is on disk. `lock` saves first and keeps the encrypted bytes when that
   save fails: a timer writes them over an unchanged file, otherwise the next unlock merges them,
   and switching vaults first writes them as an `unsaved-*` copy into the backup folder (the
@@ -266,6 +277,8 @@ change is done.
   (idle time is the larger of the wall-clock and the monotonic measure, so neither a sleep nor a
   clock set back defeats it); platform event sinks only hand events to the scheduler (`AutoLock::event_sink`),
   because a sink must never block and `lock` waits for an in-flight save.
+  A lock the session refuses (edits that cannot be encoded for recovery) is retried every 30 s
+  until it succeeds or the user is active again. A wake or a settings change keeps the retry.
   `mypass_session::clipboard_service::ClipboardService` always schedules the clear and clears
   only through `clear_if_unchanged`, so a later copy by the user is never wiped.
 - **Platform seam.** Everything OS-specific goes through `mypass_platform::Platform` (trait objects,
@@ -352,13 +365,42 @@ change is done.
   system locale by its primary subtag (`uk*`, `ru*`, `de*` such as de-DE, de-AT, de-CH; anything else is
   English) in both `resolveSystemLanguage` and `i18n::language_for_locale`. A new language means all of those
   places plus the guards. A catalog key nothing references is deleted from every catalog
-  (`every_catalog_key_is_referenced`), so the key set only holds live strings. The extension keeps its own
+  (`src/i18n.audit.test.ts`), so the key set only holds live strings. The extension keeps its own
   catalogs.
 - **UI.** The Svelte UI talks only through the generated `src/lib/bindings.ts`; tests run on a fake backend
   (`src/test/fakeBackend.ts`) that is type-checked against those bindings. Secrets held by stores are
   cleared on close, save and lock, and the single `{@html}` site renders sanitised markdown. The main
   window reports whether its editor holds unsaved changes (`app_set_editor_dirty`), and the quit flow
   asks before discarding them.
+  The main window has no toolbar. `Shell.svelte` lays out three full-height panes, each topped by a
+  `PaneHeader` that drags the window. The shell gives it `--inset-left` and `--inset-right`, so the first
+  visible pane clears the macOS traffic lights (`trafficLightPosition` in `tauri.macos.conf.json`) and the
+  last one the Windows caption buttons. The banners sit at the bottom edge for the same reason.
+  `VaultFooter` (Deleted, Lock, Settings) sits under the sidebar, or under the list while the sidebar is
+  hidden. Below 900 px the sidebar hides by itself without changing the stored choice.
+  List rows carry only what `EntrySummary` holds: for a card the last four digits, brand, parsed
+  expiry and unprotected holder. Live codes in the Codes view come from
+  `entry_totps`, in batches of up to 256 visible rows (the detail uses `entry_totp`), so the TOTP secret stays
+  in Rust. Polling stops while the window is hidden and a code goes at the expiry the backend names.
+  The Security badge counts the flagged logins. While Security is open with no entry selected, the detail pane
+  holds `SecurityPane.svelte`: a dashboard with one tile per problem the backend reports (reused, weak, no
+  password, insecure website) plus possible duplicates, and an "all good" state when there is none. A tile sets
+  `navigation.securityFilter`; the list shows only those logins, with a chip that clears the filter, and names
+  each row's problems, the filtered one first. Tile counts come from the same rows as the list. Possible
+  duplicates have a tile but do not raise the badge, because a duplicate need not be flagged.
+  The duplicates tile opens `PossibleDuplicates.svelte`, one pair at a time side by side in the detail pane,
+  stacked when the pane is too narrow for two columns (a container query). `entry_duplicate_differences` names
+  the withheld fields that differ and answers only for a live duplicate pair; it never returns a value. A value
+  is read with `entry_reveal` after a click and dropped on hide, lock, a hidden window, a minute without focus
+  and when the pair changes. Merging needs a finished comparison and is bound to what the screen showed: both
+  entries, their revisions and groups, and the same unlocked session. Any change in between refuses the merge.
+  Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
+  controls); colours, radii and spacing come only from the tokens in `src/app.css`.
+  The editors, settings panes, unlock screens, dialogs and the tray panel are built from the same primitives.
+  On Windows a narrow editor header starts below the caption buttons (`--caption-height` from `Shell.svelte`,
+  pinned by `src/scaffold.test.ts`; the `windows-editor-restore-*` shots check the geometry).
+  Settings → Browser holds the passkey proxy toggle and folds diagnostics: a browser's last report opens by
+  itself when it names something to fix, and a failed or stale registration is shown above the fold.
   `browser_proposal_take` is the one command that hands a browser's proposed password to the webview, once, after
   the user opened the proposal; like typed input it may land in an encrypted editor draft. `browser_status` never
   returns a secret or a hash.
@@ -393,6 +435,13 @@ change is done.
   retry or the master password. Terminal device errors suppress device unlock for that locked
   vault. The count and terminal state reset on unlock or vault switch. The popup observes the
   outcome of a prompt from a closed popup through its locked poll.
+- **Extension appearance.** `extension/shared/design.js` installs the app's light and dark tokens in
+  extension documents and inside closed page roots. `shared/entry-visuals.js` mirrors the desktop
+  avatar palette and hash. The extension suites pin both against the app sources. Document pages
+  follow the extension appearance setting, and in-page controls follow the system scheme. The
+  popup searches across the vault, while site matches come from the active page. The checkout
+  approval displays the full page host and recipient host, including nonstandard ports, before the
+  card choice. The screenshot lab covers the popup and page sheets in English and German.
 - **Browser bridge.** Three hops: the extension talks to `mypass-host` (native messaging, one host process per
   message), the host to the app's loopback server (`127.0.0.1`, `mypass_bridge::server`, thread per connection, no async
   runtime). The host never links the session, core or KDBX crates. Each launch draws a fresh token and port and
@@ -476,9 +525,9 @@ change is done.
   A vault switch that the worker does not observe as a transition from unlocked to locked (within
   one continuous locked period, or while the app was unreachable or restarting) can replay an
   unexpired queued confirmation into the vault that is unlocked next.
-  The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
+  The popup offers Remember, Not now, and Never for this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
-  also adds the exact host to the never-ask list. More actions clears the sign-in prompt, autofill offer and payment card exceptions.
+  also adds the exact host to the never-ask list.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
   summaries carry the mark only when the login's recorded host matches the page host.
 
@@ -498,11 +547,11 @@ change is done.
   A blocked card can retry eligibility when the higher-priority sheet clears. The worker records
   one show per click across tabs after the shared page sheet reports the panel visible. A
   higher-priority sheet can close the card during receipt persistence and the receipt still counts.
-  Save and Never on this site require a trusted click and 500 ms of stable visibility. The shared
+  Save and Never for this site require a trusted click and 500 ms of stable visibility. The shared
   guard retires the card if visibility tracking is unavailable or the panel stays unseen for 1.5 s
   after mounting. The card expires after 60 s. Close, Escape and expiry leave the observation
   available in the popup.
-  Not now dismisses the observation. Never on this site also adds the exact host to the never-ask
+  Not now dismisses the observation. Never for this site also adds the exact host to the never-ask
   list. Save sends a paired card confirmation with the binding from the lookup. The bridge
   checks the instance and unlocked vault incarnation under the session lock before updating a
   matching Login or creating a root Login for the site's origin. A Save refused for a locked
@@ -563,9 +612,7 @@ change is done.
   own settings and behavior.
 
   - **Residual risks (owner-accepted).** Before a click, the existing field icon depends on the
-    page's fields and local preferences. The existing page-load lookup uses matches internally for
-    duplicate-save suppression while leaving that icon independent of the result. The offer's host
-    appears only on a match, so a site can passively learn that a matching Login exists. It can observe
+    page's fields and local preferences. The offer's host appears only on a match, so a site can passively learn that a matching Login exists. It can observe
     host geometry, which may reveal details about the list. Summary text appears as CSS generated
     content in the closed shadow root, so `window.find()` cannot match it. A compromised renderer
     can read it. The page can remove or cover the card. Occlusion reports lag by about 100 ms plus
@@ -580,6 +627,124 @@ change is done.
     recall data already resolved. The worker and content script drop replies when they observe a
     revocation or the form intent has expired. If a reply expires after 60 seconds or fails the
     page recheck, the bridge may already have recorded entry use and a password sign-in.
+
+- **Browser login fill and save.** A trusted inline Login choice fills the clicked field and the
+  one eligible companion in the same native form, or the nearest unambiguous formless group within
+  four ancestors. Each write rechecks the document, route, visible writable control, live role and
+  group. A clicked current-password field may have a unique replacement in the same form by id or
+  name and role. A companion must be the original control. A nonempty companion is preserved unless
+  it still holds the extension's previous fill and has had no trusted edit since. Saved credentials
+  never go into new or confirmation password, checkout, or OTP controls through a Login choice.
+  Selecting a code from its own icon keeps the separate code-only action. Inline Login selection
+  leaves submission to the user. The worker remembers a username-only selection id and source URL
+  for 90 seconds, up to 128 tabs in memory. An observed lock or pairing change clears it, and so does
+  a trusted edit of the username it filled. The bridge
+  promotes the selected account for a password step only when both HTTPS URLs share the same
+  PSL-based matching site and the account is still a valid matching Login with a password.
+  A toolbar fill goes to the document the popup opened on, also when that document has rewritten its
+  URL on the same origin meanwhile. The bridge matches the Login against the URL at the click.
+  The visible tab can discover open shadow roots once per second and on debounced mutations. One
+  walk inspects at most 4,096 elements across light and shadow DOM, observes up to 24 open roots,
+  and descends at most six shadow levels. Detection and fill run within the control's root,
+  including the shared checkout, OTP and registration identity classifiers. Closed roots are
+  opaque. The inline Unlock action tries the extension toolbar popup in the active, focused tab's
+  window, then uses the existing desktop unlock request if Chromium refuses it. The website never
+  hosts the master-password input.
+
+  An ordinary sign-in or password change needs a trusted same-form submit gesture, live activation,
+  and a password that still matches the last trusted edit or MyPass generator write in that
+  control. Each gesture is consumed once. A password change compares the new password, with any
+  visible confirmation fields agreeing. The worker keeps a capture for up to 20 seconds and
+  checks again when the landing document reports in. It starts at 650 ms and requires a loaded
+  document with the password form gone. A visible submitted credential with
+  `aria-invalid="true"` or a recognized visible rejection retires the capture.
+  The paired, unlocked bridge checks the submit and landing sites against the Public Suffix List
+  and compares the submitted password with live URL-matched Logins. Email-like usernames compare
+  case-insensitively. A change without a username can resolve to a recent selected Login, the sole
+  candidate, or the unique candidate matching the submitted current password. Unchanged values
+  and ambiguous matches yield no prompt. An unknown username yields Save. A changed value for a
+  unique Login yields Update password. Both decisions bind to the bridge instance and unlocked
+  vault incarnation. An update also binds to its entry. No stored credential data comes back.
+  The worker keeps the captured values and gives the isolated top-frame script only a sheet id,
+  Save or Update, the submitted username, the submit host and a deadline. The page asks on load,
+  route change or focus. MyPass mounts the card in a closed shadow root on the verified HTTPS
+  landing document, with the password form gone and no recognized rejection. The order is passkey,
+  autofill offer, social sign-in, payment card, then password save. Save, Update and Never require
+  a trusted click and 500 ms of stable visibility. Not now, Close and Escape can dismiss immediately.
+  MyPass offers the page card once, for at most 60 seconds from submit. A navigation, an observed
+  lock or unpair, or a higher-priority sheet retires it. The badge and toolbar popup remain as
+  fallback. Both surfaces use the same single-use confirmation and recheck the page and binding.
+  The desktop editor checks the vault incarnation inside the write, including
+  when it restores a binned Login or recreates a purged Login. Updates retain the old values in
+  history according to the vault's retention settings.
+  Login prompt passwords and bindings stay in the worker's memory, at most 32 prompts for up to
+  120 seconds or until the worker stops. Session storage holds only the prompt id, kind, tab and
+  expiry. A restart drops all login prompts, including registration prompts, and sweeps their
+  metadata and any orphaned badge. Registration retains its signup-success evidence and opener.
+  **Never for this site** covers both save and update for the canonical exact HTTPS host
+  (`loginSaveNeverHosts`, newest 500). More actions clears it with the other site exceptions.
+
+  - **Residual risk (owner-accepted, 2026-12-28).** The page can observe the card host inserted
+    into its DOM. It thereby learns that the submitted password differs from the stored one or
+    is not saved. The closed shadow root hides the card contents from normal page scripts.
+  - **Other residual risks.** Sites control their sign-in UI and can hide failures or present them
+    late or in an unrecognized form. The heuristic can suppress valid submissions. A hostile page
+    can induce a real edit and submit. Browser internals and a compromised extension context can
+    see captured submissions. The existing autofill offer can reveal a matching Login before
+    interaction.
+
+- **Automatic one-time codes.** After a user chooses a Login and MyPass writes its password, the
+  next step can receive its authenticator code. The extension's `fillOneTimeCodes` setting defaults
+  on. A failed settings read disables automatic codes. The worker takes the opaque `totpHandle`
+  out of the bridge reply and waits for the password-write acknowledgement from the intended
+  document. A username-only fill records the selected account for the password picker. The next
+  password fill is the step that can start a code continuation. Choosing the Login from an OTP
+  field's own menu fills that code explicitly and clears the previous continuation.
+
+  `shared/automatic-code.js` keeps up to 128 wait records in worker memory for at most 120 seconds.
+  Each belongs to the tab and frame that received the password. A top-level continuation can
+  follow same-site navigation. A subframe continuation requires that same frame and a top
+  document of the same origin. Closing or replacing the tab, an observed lock, unpairing or
+  pairing change, disabling the setting, a newer fill, or a top-level navigation to HTTP or a
+  different site according to the worker's host prefilter ends the wait. Before and after a claim,
+  the worker checks the browser's live tab, frame, document id and URL. Navigating the claiming
+  document while the request is in flight revokes the reply.
+
+  `getAutomaticTotp` consumes a random, bridge-owned grant bound to the paired browser, unlocked
+  vault incarnation, entry and source site. The bridge keeps at most 128 grants and expires them
+  after 120 seconds on either clock. It requires the same registrable site and a live Login
+  matching the destination's full HTTPS URL through the Public Suffix List. A different vault,
+  relock, expired grant or repeated request gets no code. The request records no use and does
+  not reset the idle timer.
+
+  The page looks for one empty authenticator field across the document and its discovered open
+  shadow roots after the filled password step has gone. OTP detection requires positive evidence
+  and excludes recognized SMS, email, backup and other unrelated codes. The field must be shown,
+  at least 2 by 2 px and in the scrollable area. The finder checks visibility, role, identity
+  and trusted edits again before writing. `shared/otp-boxes.js` supports 4 to 8 split boxes. The
+  writer rechecks the widget between digits and follows replacements only inside its original
+  container and form. MyPass leaves submission and the clipboard alone.
+
+  - **Residual risks.** A hostile page on the matching site can present a convincing code field.
+    Its page script can read and submit the code after the write. A compromised content-script
+    renderer in the eligible document may claim the one current code. The worker's fast site
+    prefilter compares the last two host labels. A navigation through a different registrable
+    site under a shared suffix can preserve the pending wait, although the bridge refuses a
+    claim on that site. The visibility check does not account for every cover or clipping
+    shape. The app does not push desktop locks to the extension, so a lock after the bridge
+    answered can race delivery to the document.
+
+- **Address sections and phones.** `shared/form-sections.js` groups fields by autocomplete
+  section and purpose, their labels and surrounding legends or headings, local containers,
+  then repeated address fields. Both the toolbar and the inline menu fill the chosen section
+  only. The fill rechecks the section before each write and skips the “billing same as shipping”
+  checkbox. A country change can populate region and dialling-code menus before they are filled.
+  `shared/phone-field.js` needs a unique option for the dialling code and uses the entry country
+  to distinguish shared options. A valid +1 territory number works with its specific prefix or
+  the general +1. A conflicting selected code leaves the phone field alone. Beside a blank dial field, the phone field
+  can receive the separately formatted national number. The national number drops a domestic
+  trunk prefix and preserves significant zeros such as Italy's. A single phone field gets the
+  full stored number.
 
 - **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
   mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text
@@ -602,8 +767,11 @@ change is done.
   controls it calls card fields, and each fill target is rechecked right before its write. Form
   reads go past controls that shadow form properties by name. A checkout group is one native card
   number field with an optional holder, expiry (combined or a month and year pair) and CVC in the
-  same form or, without a form, in a nearby container; split or duplicated number fields form no
-  group. A number known only from its label or name (no `cc-*` token) beside a password that is
+  same form or, without a form, in a nearby container. Four adjacent four-digit fields, or three of
+  4, 6 and 5 digits, are one split number: the icon sits on the first, a fill writes one part per
+  field (a number of another length writes none) and a capture reads the joined digits. Two whole
+  number fields, or a split number beside a whole one, form no group. A number field whose label or
+  name says gift, loyalty or membership card is no payment card and does not stop the group. A number known only from its label or name (no `cc-*` token) beside a password that is
   not itself a card field is the login of a card portal unless the scope also holds a `cc-*` peer,
   an expiry (a bare Month and Year pair included) or a card code. A masked field labelled with a
   card code word ("CVV (3 digits)") is a card field even without a number field and with conflicting
@@ -638,8 +806,8 @@ change is done.
   `showCards` (default on) gates the icon, the fill and capture, and the autofill settings must
   load successfully first: a failed read keeps cards off.
 
-  No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
-  entry that stores one. The content script's password visibility tracking skips the fields the
+  No CVC is captured from pages or saved by the extension. The bridge returns a CVC only in a
+  `fillCard` reply for an entry that stores one. The content script's password visibility tracking skips the fields the
   card role decision calls card fields, so it never reads or fingerprints a masked CVC. A trusted native submit with live user activation, or a trusted click on
   a recognized localized pay control in the group, captures a plausible number, the holder and an
   `MM/YY` expiry (read from every shape the filler writes, compact `MMYY` and `MMYYYY` included,
@@ -689,9 +857,49 @@ change is done.
   Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
   number, holder and expiry and no CVV. Never for this site adds the registrable site, which
   covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
-  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
-  prompt, offer and card exceptions** clears the list together with the sign-in prompt and
-  autofill offer exceptions. Cross-origin payment iframes are not supported.
+  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in,
+  autofill, password save and card exceptions** clears the list together with the sign-in prompt and
+  autofill offer and login save exceptions.
+
+  **Hosted-frame fill.** In the toolbar popup, **Fill card in payment
+  frame** appears when the active HTTPS tab has another HTTPS origin in a frame. The popup names
+  the top page and the intended recipient separately,
+  including nondefault ports, before the trusted card choice. It also names every other origin
+  whose frame holds the recipient. It lists cards only in extension UI.
+  The discovery message contains only frame routing, a short-lived ticket and its deadline.
+  It is sent before reading card authorization and is the same at every vault state. Discovery
+  uses the existing all-frame content script, tab and webNavigation access. It refuses non-HTTPS
+  URLs anywhere in the ancestor chain, inactive or errored documents and unsupported frame types.
+  The target checks its effective origin, Chromium's ancestor origins, visibility and dimensions.
+  An opaque sandbox, an inherited-origin URL and an unsupported visibility check fail closed.
+  A hosted frame can fill a recognized checkout or a single recognized card control. No capture
+  or save runs in a hosted frame.
+
+  The worker keeps one in-memory approval per popup document. It binds the tab, top document,
+  ancestor documents, exact frame documents and origins, and the worker's card authorization.
+  Only a card offered in that approval can be chosen. The worker consumes the approval once and
+  its lifetime is at most 60 seconds. Distinct single-field roles can share one approval only
+  among siblings of the same origin and parent document. The popup states how many frames it
+  will fill. Each sibling gets only its value, including only a month or only a year for separate
+  expiry fields. A CVC is sent only if stored. Mixed origins are distinct choices.
+
+  The worker rechecks the active tab, browser document chain, card setting and authorization
+  after card resolution, and checks each recipient's original form and visibility. A fresh
+  authenticated card list must still contain the exact incarnation-qualified id before
+  delivery. The worker sends values to exact frame and document ids and rejects delivery
+  three seconds after starting card resolution. Navigation, observed locks, unpairing and turning
+  cards off drop the approval. Cancellation is sent to any chosen recipients with pending work.
+  Each recipient consumes its ticket and checks the origin, ancestors, route, original form and
+  controls, deadline and a fresh Chromium visibility sample again before each write. Hosted card
+  values stay in memory and do not enter extension logs or storage.
+
+  - **Hosted-frame residual risks (owner-accepted, 2026-12-28).** After a write the named
+    processor can read and forward its values. A desktop lock or native unpairing after the
+    final bridge check can race the write. A cancellation delivered after a write cannot recall
+    that value. A cross-origin ancestor
+    can change visibility between Chromium's visibility sample and the write. A field that changes
+    during the fill may leave earlier writes in place. Closed shadow roots, ambiguous fields and
+    pages that withhold ancestor origins can prevent fill.
 
   - **Residual risks (owner-accepted, 2026-12-19).**
     - After a fill the page reads every filled value, the CVC included when one is stored.
@@ -796,7 +1004,8 @@ change is done.
        and user handles never leave the entry.
     5. While the proxy is attached, hardware keys and other providers are unavailable to Chrome, also while MyPass
        is locked (the proxy stays attached and every request fails with "MyPass is locked"; only the toggle
-       detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Passkeys work only on `https` sites.
+       detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Chromium's
+       request proxy supports explicit ceremonies and disables conditional mediation.
     6. The page owns the DOM and can hide or remove the sheet or otherwise deny service.
        Occlusion depends on the browser's visibility heuristics. With the IntersectionObserver v2
        delay of 100 ms, a click within about 100 ms plus one frame after the page covers the

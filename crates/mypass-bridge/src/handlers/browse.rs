@@ -5,13 +5,15 @@
 //! gate's `is_unlocked` snapshot is never relied on for this.
 
 use mypass_core::entry_ext::{EntryExt, EntryType, UriMatchMode};
-use mypass_core::matcher::{credential_candidates, MAX_MATCH_URL_BYTES};
+use mypass_core::matcher::{credential_candidates, registrable_domain_of, MAX_MATCH_URL_BYTES};
 use mypass_kdbx::{Database, Entry};
 use mypass_session::fields::{bin_id, is_history_group, EntryFields};
 use mypass_session::queries::{entry_matches, SearchScope};
 use url::Url;
 
-use crate::protocol::{AutofillOfferLogin, ExtensionCredentialSummary, Response};
+use crate::protocol::{
+    AutofillOfferLogin, ExtensionCredentialSummary, InlineLoginPreference, Response,
+};
 use crate::service::Ctx;
 use crate::views::{browse_summary, credential_summary, error, session_error_response, wire_id};
 
@@ -87,13 +89,40 @@ fn category<'a>(db: &'a Database, name: &str) -> Option<Vec<&'a Entry>> {
     Some(v)
 }
 
-pub(crate) fn get_credentials(ctx: &Ctx<'_>, url: &str, for_popup: bool) -> Response {
+pub(crate) fn get_credentials(
+    ctx: &Ctx<'_>,
+    url: &str,
+    for_popup: bool,
+    preference: Option<&InlineLoginPreference>,
+) -> Response {
     let url = url.trim();
     // Matching also accepts scheme-less input. A hint requires an actual HTTPS page host.
     let page = https_page(url);
     let page_host = page.as_ref().and_then(Url::host_str);
+    let preferred_id = preference
+        .filter(|choice| {
+            if for_popup || https_page(&choice.url).is_none() || page.is_none() {
+                return false;
+            }
+            let site = registrable_domain_of(url);
+            site.is_some() && site == registrable_domain_of(&choice.url)
+        })
+        .and_then(|choice| crate::views::parse_wire_id(&choice.id));
     rows(ctx.deps.session.with_db(|db| {
-        credential_candidates(db, url)
+        let mut candidates = credential_candidates(db, url);
+        if let Some(position) = candidates.iter().position(|entry| {
+            Some(entry.uuid) == preferred_id
+                && entry.entry_type() == EntryType::Login
+                && entry
+                    .field("Password")
+                    .is_some_and(|password| !password.is_empty())
+        }) {
+            // Moving this one candidate keeps the match order of every other login.
+            if let Some(prefix) = candidates.get_mut(..=position) {
+                prefix.rotate_right(1);
+            }
+        }
+        candidates
             .into_iter()
             .map(|entry| credential_summary(entry, page_host, for_popup))
             .collect()
@@ -194,6 +223,7 @@ mod tests {
             token,
             url: url.into(),
             for_popup: false,
+            inline_preference: None,
             pairing,
         }
     }
@@ -226,6 +256,45 @@ mod tests {
 
     fn titles(r: &Response) -> Vec<String> {
         credential_rows(r).iter().map(|c| c.title.clone()).collect()
+    }
+
+    #[test]
+    fn inline_preference_reorders_only_a_same_site_non_popup_listing() {
+        let now = mypass_kdbx::Timestamp(1);
+        let mut db = mypass_session::testing::fast_database("Test");
+        let root = db.root_id();
+        for name in ["Alice", "Bob"] {
+            let mut entry = Entry::new(now);
+            entry.set_field("Title", name, false);
+            entry.set_field("UserName", name, false);
+            entry.set_field("Password", "fixture-password", true);
+            entry.set_field("URL", "https://example.test/", false);
+            db.add_entry(root, entry, now).unwrap();
+        }
+        let f = fx_with_db(Arc::new(RecordingPasskeys::default()), db);
+        let url = "https://app.example.test/password";
+        let normal = send(&f, creds(url));
+        let baseline = credential_rows(&normal);
+        assert_eq!(baseline.len(), 2);
+
+        let query = |source: &str, for_popup| {
+            send(&f, |token, pairing| Request::GetCredentials {
+                token,
+                pairing,
+                for_popup,
+                url: url.into(),
+                inline_preference: Some(InlineLoginPreference {
+                    id: baseline[1].id.clone(),
+                    url: source.into(),
+                }),
+            })
+        };
+        let preferred = query("https://login.example.test/username", false);
+        assert_eq!(credential_rows(&preferred)[0].id, baseline[1].id);
+        let cross_site = query("https://other.test/", false);
+        assert_eq!(credential_rows(&cross_site)[0].id, baseline[0].id);
+        let popup = query("https://login.example.test/username", true);
+        assert_eq!(credential_rows(&popup)[0].id, baseline[0].id);
     }
 
     #[test]
@@ -267,7 +336,7 @@ mod tests {
                 .categories
                 .into_iter()
                 .find(|c| c.category == Category::Passkeys)
-                .and_then(|c| c.count);
+                .map(|c| c.count);
             let all = EntryQuery {
                 scope: Scope::Category {
                     category: Category::All,
@@ -794,7 +863,7 @@ mod tests {
         f.session.lock(LockReason::Manual);
         let ctx = f.svc.ctx_for_test();
         assert_eq!(
-            get_credentials(&ctx, "https://github.com", false),
+            get_credentials(&ctx, "https://github.com", false, None),
             Response::Locked
         );
         assert_eq!(get_favorites(&ctx, false), Response::Locked);

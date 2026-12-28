@@ -47,6 +47,18 @@ var mypassPaymentCard = (() => {
     return String(month).padStart(2, '0') + '/' + String(year).slice(-2);
   }
 
+  // The digits of each box of a split number, or null when they do not end in the last box.
+  function splitDigits(digits, lengths) {
+    if (!digits) return null;
+    const pieces = [];
+    let start = 0;
+    for (const length of lengths) {
+      pieces.push(digits.slice(start, start + length));
+      start += length;
+    }
+    return digits.length <= start && pieces.every(Boolean) ? pieces : null;
+  }
+
   function lastFour(digits) {
     return digits.slice(-4);
   }
@@ -101,7 +113,7 @@ var mypassPaymentCard = (() => {
 
   return {
     PENDING_TTL_MS, SHEET_LIFETIME_MS, NEVER_SITES_LIMIT, PENDING_TAB_LIMIT,
-    cardDigits, luhnValid, isPlausibleCardNumber, parseExpiry, formatExpiry, lastFour,
+    cardDigits, luhnValid, isPlausibleCardNumber, parseExpiry, formatExpiry, splitDigits, lastFour,
     pathKey, mayShareSite, isNeverSite, addNeverSite, landingVerdict,
   };
 })();

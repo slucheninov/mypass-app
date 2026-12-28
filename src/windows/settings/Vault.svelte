@@ -17,7 +17,10 @@
   import { session } from "../../lib/stores/session.svelte";
   import { settings } from "../../lib/stores/settings.svelte";
   import { connectedInfo, statusKind, statusLabel } from "../../screens/vault-status";
+  import Banner from "../../lib/ui/Banner.svelte";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import Icon from "../../lib/ui/Icon.svelte";
   import Modal from "../../lib/ui/Modal.svelte";
   import Select from "../../lib/ui/Select.svelte";
   import Stepper from "../../lib/ui/Stepper.svelte";
@@ -124,72 +127,82 @@
   onMount(() => () => count.flush());
 </script>
 
-<section class="card" aria-label={t("Vault")}>
-  <p class="name">{session.status.vaultName ?? dash}</p>
-  {#if session.status.vaultPath}<p class="path">{session.status.vaultPath}</p>{/if}
-  {#if kind}
-    <p class="status">
-      <span>{statusLabel(kind)}</span>
-      {#if info && info.size !== null}<span>{formatBytes(info.size)}</span>{/if}
-      {#if info && info.modified}<span>{formatDate(info.modified, "datetime")}</span>{/if}
-    </p>
-  {/if}
-</section>
-
-<StorageBanner />
-<p>{sync.storage.location === "iCloudDrive" ? t("iCloud Drive") : t("Local file")}</p>
-{#if platform.os === "macos"}<Button disabled={choosing || session.status.state !== "unlocked"} onclick={() => void choose(true)}>{t("Choose folder in iCloud Drive…")}</Button>{/if}
-<Button disabled={choosing || session.status.state !== "unlocked"} onclick={() => void choose(false)}>{t("Move to a local folder…")}</Button>
+<FormError message={error} />
+<StorageBanner inset />
+<Card label={t("Vault")}>
+  <div class="vault">
+    <span class="tile" aria-hidden="true"><Icon name="vault" size={20} /></span>
+    <div class="about">
+      <p class="name">{session.status.vaultName ?? dash}</p>
+      {#if session.status.vaultPath}<p class="path">{session.status.vaultPath}</p>{/if}
+      {#if kind}
+        <p class="status" class:problem={kind !== "connected" && kind !== "downloading"}>
+          <span>{statusLabel(kind)}</span>
+          {#if info && info.size !== null}<span>{formatBytes(info.size)}</span>{/if}
+          {#if info && info.modified}<span>{formatDate(info.modified, "datetime")}</span>{/if}
+        </p>
+      {/if}
+    </div>
+  </div>
+  <div class="place">
+    <span class="where">{sync.storage.location === "iCloudDrive" ? t("iCloud Drive") : t("Local file")}</span>
+    {#if platform.os === "macos"}<Button size="small" disabled={choosing || session.status.state !== "unlocked"} onclick={() => void choose(true)}>{t("Choose folder in iCloud Drive…")}</Button>{/if}
+    <Button size="small" disabled={choosing || session.status.state !== "unlocked"} onclick={() => void choose(false)}>{t("Move to a local folder…")}</Button>
+  </div>
+</Card>
 {#if target}<LocationChangeSheet {target} {requestedIcloud} onclose={() => target = null} />{/if}
+
 <SecondaryFolderSection />
 <DisplacedCopiesSection />
-<h2>{t("Backups")}</h2>
+
 {#if settings.value}
-  <Row label={t("Keep")}>
-    <Stepper
-      value={count.value}
-      min={COUNT_MIN}
-      max={COUNT_MAX}
-      step={1}
-      label={t("Keep")}
-      onchange={(v) => {
-        error = null;
-        count.set(v);
-      }}
-    />
-  </Row>
-  <Row label={t("Backup interval")}>
-    {#key resets}
-      <Select
-        value={settings.value.backupInterval}
-        options={intervals}
-        label={t("Backup interval")}
-        onchange={(backupInterval) => send({ backupInterval })}
+  <Card heading={t("Backups")} level={2}>
+    {#snippet actions()}<Button variant="plain" size="small" onclick={reveal}><Icon name="folder" size={13} />{revealLabel}</Button>{/snippet}
+    <Row label={t("Keep")}>
+      <Stepper
+        value={count.value}
+        min={COUNT_MIN}
+        max={COUNT_MAX}
+        step={1}
+        label={t("Keep")}
+        onchange={(v) => {
+          error = null;
+          count.set(v);
+        }}
       />
-    {/key}
-  </Row>
+    </Row>
+    <Row label={t("Backup interval")}>
+      {#key resets}
+        <Select
+          value={settings.value.backupInterval}
+          options={intervals}
+          label={t("Backup interval")}
+          onchange={(backupInterval) => send({ backupInterval })}
+        />
+      {/key}
+    </Row>
+  </Card>
 {/if}
 
 {#if backups?.lastFailure}
-  <p class="banner" role="status">
+  <Banner role="status">
     {t("Last backup failed")}{#if backups.lastFailure.at !== null}{": "}{formatDate(backups.lastFailure.at, "datetime")}{/if}
-  </p>
+  </Banner>
 {/if}
 
 {#if backups && backups.items.length > 0}
-  <ul class="list">
-    {#each backups.items as item (item.id)}
-      <li>
-        <span class="when">{item.created === null ? dash : formatDate(item.created, "datetime")}</span>
-        <span class="size">{item.size === null ? dash : formatBytes(item.size)}</span>
-        <Button onclick={() => (restoring = item.id)}>{t("Restore…")}</Button>
-      </li>
-    {/each}
-  </ul>
+  <Card label={t("Backups")}>
+    <ul>
+      {#each backups.items as item (item.id)}
+        <li>
+          <span class="when">{item.created === null ? dash : formatDate(item.created, "datetime")}</span>
+          <span class="size">{item.size === null ? dash : formatBytes(item.size)}</span>
+          <Button size="small" onclick={() => (restoring = item.id)}>{t("Restore…")}</Button>
+        </li>
+      {/each}
+    </ul>
+  </Card>
 {/if}
-
-<p class="reveal"><Button onclick={reveal}>{revealLabel}</Button></p>
-<FormError message={error} />
 
 <Modal open={restoring !== null} title={t("Restore this backup?")} onclose={() => (restoring = null)}>
   <p>{t("Restore this backup? Your current vault is backed up first.")}</p>
@@ -200,15 +213,30 @@
 </Modal>
 
 <style>
-  .card {
-    padding: 10px 12px;
-    border: var(--sep);
-    border-radius: var(--radius);
+  .vault {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    padding: var(--space-6) 14px;
   }
-  .card p {
-    margin: 2px 0;
+  .tile {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--selected-tint);
+    color: var(--accent);
+  }
+  .about {
+    min-width: 0;
+  }
+  .about p {
+    margin: 0;
   }
   .name {
+    font-size: var(--font-size-lg);
     font-weight: 600;
   }
   .status span + span::before {
@@ -218,39 +246,35 @@
   .path,
   .status {
     color: var(--text-2);
-    word-break: break-all;
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
   }
-  h2 {
-    margin: 18px 0 4px;
-    font-size: 14px;
-    font-weight: 600;
+  .status.problem {
+    color: var(--warning);
   }
-  .banner {
-    margin: 10px 0;
-    padding: 8px 10px;
-    border: 1px solid var(--danger);
-    border-radius: var(--radius);
-    color: var(--danger);
+  .place {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    padding: var(--space-4) 14px;
   }
-  .list {
-    margin: 10px 0;
-    padding: 0;
-    list-style: none;
+  .where {
+    flex: 1 0 auto;
   }
   li {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 6px 0;
-    border-bottom: var(--sep);
+    gap: var(--space-6);
+    min-height: 38px;
+    padding: 0 14px;
   }
   .when {
     flex: 1;
   }
   .size {
     color: var(--text-2);
-  }
-  .reveal {
-    margin: 12px 0 0;
+    font-size: var(--font-size-sm);
   }
 </style>

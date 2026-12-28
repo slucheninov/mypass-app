@@ -2,15 +2,16 @@
 //!
 //! Secrets leave Rust only through the commands that say so: `entry_reveal` and
 //! `entry_history_reveal` (one value after an explicit click), `entry_edit_model` (the editor, dropped by the UI on close, save and lock)
-//! and `entry_totp` (a display code). `entry_passkey_details` adds only the public credential id
+//! and `entry_totp` and `entry_totps` (display codes). `entry_passkey_details` adds only the public credential id
 //! to the passkey metadata.
 
 use super::{blocking, ensure_unlocked};
 use crate::files::FileGrants;
 use crate::state::{AppState, ShellState};
 use mypass_session::dto::{
-    DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary,
-    EntryTypeDto, FieldRef, HistoryItem, PasskeyDetails, SecretText, TotpDto,
+    DuplicateDifferencesDto, DuplicateEntryVersion, DuplicateListDto, EntryDetailDto,
+    EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto, FieldRef,
+    HistoryItem, PasskeyDetails, SecretText, TotpDto,
 };
 use mypass_session::ApiError;
 use tauri::State;
@@ -30,6 +31,17 @@ pub fn entry_duplicates(state: State<'_, AppState>) -> Result<DuplicateListDto, 
     state.0.entry_duplicates()
 }
 
+/// Which withheld parts of two possible duplicates differ (password, code, passkey, notes, files,
+/// custom fields), never their values.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_duplicate_differences(
+    state: State<'_, AppState>,
+    request: EntryMergeRequest,
+) -> Result<DuplicateDifferencesDto, ApiError> {
+    state.0.entry_duplicate_differences(&request)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn entry_merge(state: State<'_, AppState>, request: EntryMergeRequest) -> Result<(), ApiError> {
@@ -38,8 +50,12 @@ pub fn entry_merge(state: State<'_, AppState>, request: EntryMergeRequest) -> Re
 
 #[tauri::command]
 #[specta::specta]
-pub fn entry_get(state: State<'_, AppState>, id: String) -> Result<EntryDetailDto, ApiError> {
-    state.0.entry_get(&id)
+pub fn entry_get(
+    state: State<'_, AppState>,
+    id: String,
+    expected: Option<DuplicateEntryVersion>,
+) -> Result<EntryDetailDto, ApiError> {
+    state.0.entry_get_version(&id, expected.as_ref())
 }
 
 /// The passkey with its credential id, after the user's explicit click on the Passkey row;
@@ -59,6 +75,16 @@ pub fn entry_totp(state: State<'_, AppState>, id: String) -> Result<TotpDto, Api
     state.0.entry_totp(&id)
 }
 
+/// The codes of the visible rows of the Codes view, `null` where a row has none to show.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_totps(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<Option<TotpDto>>, ApiError> {
+    state.0.entry_totps(&ids)
+}
+
 /// Reveal command: returns one secret value after the user's explicit click.
 #[tauri::command]
 #[specta::specta]
@@ -66,8 +92,9 @@ pub fn entry_reveal(
     state: State<'_, AppState>,
     id: String,
     field: FieldRef,
+    expected: Option<DuplicateEntryVersion>,
 ) -> Result<SecretText, ApiError> {
-    state.0.entry_reveal(&id, field)
+    state.0.entry_reveal_version(&id, field, expected.as_ref())
 }
 
 #[tauri::command]
@@ -175,6 +202,13 @@ pub fn entry_set_favorite(
     favorite: bool,
 ) -> Result<(), ApiError> {
     state.0.entry_set_favorite(&id, favorite)
+}
+
+/// Adds a copy of the entry next to it, without its passkey and history; returns the new id.
+#[tauri::command]
+#[specta::specta]
+pub fn entry_clone(state: State<'_, AppState>, id: String) -> Result<String, ApiError> {
+    state.0.entry_clone(&id)
 }
 
 #[tauri::command]

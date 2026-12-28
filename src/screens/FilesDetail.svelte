@@ -7,6 +7,7 @@
   import { t } from "../lib/i18n/index.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Icon from "../lib/ui/Icon.svelte";
 
   let { entryId, attachments }: { entryId: string; attachments: AttachmentMeta[] } = $props();
@@ -18,49 +19,44 @@
     });
 </script>
 
-<div class="files" role="group" aria-label={t("Attachments")}>
-  <h3>{t("Attachments")}</h3>
+<Card heading={t("Attachments")}>
   <ul>
     {#each attachments as file (file.name)}
       <li>
-        <Icon name="paperclip" size={14} />
+        <Icon name="paperclip" />
         <span class="name">{file.name}</span>
         {#if file.size !== null}<span class="size">{formatBytes(file.size)}</span>{/if}
-        <Button variant="plain" onclick={() => exportFile(file.name)}>{t("Export…")}</Button>
+        <Button variant="plain" size="small" onclick={() => exportFile(file.name)}>{t("Export…")}</Button>
       </li>
     {/each}
   </ul>
-</div>
+</Card>
 
 <style>
-  .files {
-    margin-top: 16px;
-  }
-  h3 {
-    margin: 0 0 4px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-2);
-  }
   ul {
-    list-style: none;
     margin: 0;
     padding: 0;
+    list-style: none;
   }
   li {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 0;
-    border-bottom: var(--sep);
+    gap: 9px;
+    min-height: 44px;
+    padding: 6px 8px 6px 14px;
+    color: var(--text-2);
+  }
+  li + li {
+    background: linear-gradient(var(--separator), var(--separator)) 14px 0 / 100% 1px no-repeat;
   }
   .name {
     flex: 1;
     min-width: 0;
+    color: var(--text);
     overflow-wrap: anywhere;
   }
   .size {
-    color: var(--text-2);
+    font-size: var(--font-size-sm);
     font-variant-numeric: tabular-nums;
   }
 </style>

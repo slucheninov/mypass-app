@@ -25,10 +25,11 @@ use crate::csv_import::{self, CsvImportError};
 use crate::device_unlock::DeviceUnlockService;
 use crate::drafts::{self, DraftStore, DraftVersionDto};
 use crate::dto::{
-    AppInfo, CsvPreview, DuplicateListDto, EntryDetailDto, EntryEditModel, EntryMergeRequest,
-    EntryQuery, EntrySummary, EntryTypeDto, FieldRef, FoundVaultFileDto, GenerateRequest,
-    GeneratedPassword, GeneratorHistoryItem, HistoryItem, ImportResult, LoginItemStatus,
-    OpenWarning, PasskeyDetails, RecentVaultDto, RulesSummary, SecretText, Sidebar, TotpDto,
+    AppInfo, CsvPreview, DuplicateDifferencesDto, DuplicateEntryVersion, DuplicateListDto,
+    EntryDetailDto, EntryEditModel, EntryMergeRequest, EntryQuery, EntrySummary, EntryTypeDto,
+    FieldRef, FoundVaultFileDto, GenerateRequest, GeneratedPassword, GeneratorHistoryItem,
+    HistoryItem, ImportResult, LoginItemStatus, OpenWarning, PasskeyDetails, RecentVaultDto,
+    RulesSummary, SecretText, Sidebar, TotpDto,
 };
 use crate::editing;
 use crate::generator_service;
@@ -52,6 +53,9 @@ use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// One main-window request covers up to this many visible list rows.
+const MAX_TOTP_BATCH: usize = 256;
+
 /// The stable error code the UI localises. Serialised in camelCase.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +68,8 @@ pub enum ErrorCode {
     InvalidInput,
     LimitExceeded,
     SyncKdfLimitExceeded,
+    /// The change would make a vault that could not be opened again, so nothing was changed.
+    VaultTooLarge,
     Corrupt,
     Unsupported,
     ChangedOnDisk,
@@ -131,6 +137,7 @@ impl From<SessionError> for ApiError {
             S::InvalidInput(m) => (C::InvalidInput, m.clone()),
             S::LimitExceeded(m) => (C::LimitExceeded, m.clone()),
             S::SyncKdfLimitExceeded => (C::SyncKdfLimitExceeded, String::new()),
+            S::VaultTooLarge => (C::VaultTooLarge, String::new()),
             S::Corrupt(m) => (C::Corrupt, m.clone()),
             S::Unsupported(m) => (C::Unsupported, m.clone()),
             S::ChangedOnDisk => (C::ChangedOnDisk, e.to_string()),
@@ -527,8 +534,7 @@ impl AppCore {
     }
 
     pub fn vault_lock(&self) -> Result<(), ApiError> {
-        self.session.lock(LockReason::Manual);
-        Ok(())
+        Ok(self.session.try_lock(LockReason::Manual)?)
     }
 
     /// `.kdbx` files below `roots` (the command supplies the roots), newest first.
@@ -598,8 +604,62 @@ impl AppCore {
             })?)
     }
 
+    /// Which withheld parts of a possible duplicate pair differ, never their values.
+    pub fn entry_duplicate_differences(
+        &self,
+        request: &EntryMergeRequest,
+    ) -> Result<DuplicateDifferencesDto, ApiError> {
+        Ok(self.session.with_db_and_incarnation(|db, incarnation| {
+            let (left, right) = queries::duplicate_pair(
+                db,
+                parse_id(&request.keeper_id)?,
+                parse_id(&request.donor_id)?,
+            )?;
+            if request.session_ref != incarnation.to_string()
+                || editing::duplicate_revision(db, left).as_deref()
+                    != Some(&request.keeper_revision)
+                || editing::duplicate_revision(db, right).as_deref()
+                    != Some(&request.donor_revision)
+            {
+                return Err(editing::stale_duplicate());
+            }
+            Ok(queries::duplicate_differences(left, right))
+        })??)
+    }
+
     pub fn entry_get(&self, id: &str) -> Result<EntryDetailDto, ApiError> {
-        self.read(|db| queries::entry_detail(db, parse_id(id)?).ok_or(SessionError::NotFound))
+        self.entry_get_version(id, None)
+    }
+
+    pub fn entry_get_version(
+        &self,
+        id: &str,
+        expected: Option<&DuplicateEntryVersion>,
+    ) -> Result<EntryDetailDto, ApiError> {
+        self.read_entry_version(id, expected, |db, id| {
+            queries::entry_detail(db, id).ok_or(SessionError::NotFound)
+        })
+    }
+
+    fn read_entry_version<R>(
+        &self,
+        id: &str,
+        expected: Option<&DuplicateEntryVersion>,
+        read: impl FnOnce(&Database, Uuid) -> Result<R, SessionError>,
+    ) -> Result<R, ApiError> {
+        Ok(self.session.with_db_and_incarnation(|db, incarnation| {
+            let id = parse_id(id)?;
+            if let Some(expected) = expected {
+                let entry = db.find_entry(id).ok_or(SessionError::NotFound)?;
+                if expected.session_ref != incarnation.to_string()
+                    || db.is_in_recycle_bin(id)
+                    || editing::duplicate_revision(db, entry).as_deref() != Some(&expected.revision)
+                {
+                    return Err(editing::stale_duplicate());
+                }
+            }
+            read(db, id)
+        })??)
     }
 
     /// The passkey of an entry with its credential id, after an explicit click; `None` when the
@@ -620,10 +680,32 @@ impl AppCore {
         })
     }
 
+    /// The codes of the rows a list shows, in one request (see [`queries::totps_now`]).
+    pub fn entry_totps(&self, ids: &[String]) -> Result<Vec<Option<TotpDto>>, ApiError> {
+        let now = self.now_secs();
+        self.read(|db| {
+            if ids.len() > MAX_TOTP_BATCH {
+                return Err(SessionError::LimitExceeded("too many entry ids".into()));
+            }
+            Ok(queries::totps_now(db, ids, now))
+        })
+    }
+
     /// One plain value, after an explicit click.
     pub fn entry_reveal(&self, id: &str, field: FieldRef) -> Result<SecretText, ApiError> {
+        self.entry_reveal_version(id, field, None)
+    }
+
+    pub fn entry_reveal_version(
+        &self,
+        id: &str,
+        field: FieldRef,
+        expected: Option<&DuplicateEntryVersion>,
+    ) -> Result<SecretText, ApiError> {
         let now = self.now_secs();
-        let value = self.read(|db| editing::reveal_at(db, parse_id(id)?, &field, now))?;
+        let value = self.read_entry_version(id, expected, |db, id| {
+            editing::reveal_at(db, id, &field, now)
+        })?;
         Ok(SecretText::new(value))
     }
 
@@ -706,6 +788,13 @@ impl AppCore {
             self.clear_drafts(&[id]);
         }
         Ok(id.simple().to_string())
+    }
+
+    /// Adds a copy of an entry next to it (without its passkey and history); returns the new id.
+    pub fn entry_clone(&self, id: &str) -> Result<String, ApiError> {
+        self.writable()?;
+        let copy = editing::clone_entry(&self.session, parse_id(id)?)?;
+        Ok(copy.simple().to_string())
     }
 
     pub fn entry_delete(&self, id: &str) -> Result<(), ApiError> {
@@ -1046,12 +1135,15 @@ impl AppCore {
     /// reloaded and every draft is dropped (they belong to the replaced content).
     pub fn backup_restore(&self, id: &str) -> Result<(), ApiError> {
         self.writable()?;
-        let vault_id = self.vault_id()?;
+        let (incarnation, vault_id, password) = self.session.identity_with_password()?;
         let bytes = self.backups.read(&vault_id, id)?;
-        let restored = self.session.restore_from_backup(&bytes);
+        let mut written = false;
+        let restored =
+            self.session
+                .restore_from_backup_for(&bytes, incarnation, &password, &mut written);
         // A reload failure after the write locks the session: the file already holds the
         // restored content, so the drafts are dropped in that case too.
-        if restored.is_ok() || !self.session.is_unlocked() {
+        if written {
             let _serial = lock(&self.drafts);
             // `clear_all` needs no key; the zero key only satisfies the constructor.
             self.draft_store(&vault_id, [0u8; 32])?.clear_all();
@@ -1389,6 +1481,7 @@ fn migration_error(error: crate::migration::MigrationError) -> ApiError {
         M::TargetWriteFailed => ErrorCode::MigrationTargetWriteFailed,
         M::SourceInvalid => ErrorCode::MigrationSourceInvalid,
         M::SyncKdfLimitExceeded => ErrorCode::SyncKdfLimitExceeded,
+        M::VaultTooLarge => ErrorCode::VaultTooLarge,
         M::SameFile => ErrorCode::MigrationSameFile,
         M::ValidationFailed => ErrorCode::MigrationValidationFailed,
     };
@@ -1429,6 +1522,7 @@ mod tests {
             (M::TargetWriteFailed, ErrorCode::MigrationTargetWriteFailed),
             (M::SourceInvalid, ErrorCode::MigrationSourceInvalid),
             (M::SyncKdfLimitExceeded, ErrorCode::SyncKdfLimitExceeded),
+            (M::VaultTooLarge, ErrorCode::VaultTooLarge),
             (M::SameFile, ErrorCode::MigrationSameFile),
             (M::ValidationFailed, ErrorCode::MigrationValidationFailed),
         ];
@@ -1533,6 +1627,7 @@ mod tests {
                 SessionError::SyncKdfLimitExceeded,
                 ErrorCode::SyncKdfLimitExceeded,
             ),
+            (SessionError::VaultTooLarge, ErrorCode::VaultTooLarge),
             (
                 SessionError::GeneratorRules(G::NoClass),
                 ErrorCode::GeneratorNoClass,
@@ -1628,6 +1723,13 @@ mod tests {
             order: crate::dto::SortOrder::Ascending,
         }));
         call!("entry_duplicates", c, a => c.entry_duplicates());
+        call!("entry_duplicate_differences", c, a => c.entry_duplicate_differences(&EntryMergeRequest {
+            session_ref: "invalid".into(),
+            keeper_id: a.entry.clone(),
+            keeper_revision: String::new(),
+            donor_id: "invalid".into(),
+            donor_revision: String::new(),
+        }));
         call!("entry_merge", c, a => c.entry_merge(EntryMergeRequest {
             session_ref: "invalid".into(),
             keeper_id: "invalid".into(),
@@ -1637,6 +1739,7 @@ mod tests {
         }));
         call!("entry_get", c, a => c.entry_get(&a.entry));
         call!("entry_totp", c, a => c.entry_totp(&a.entry));
+        call!("entry_totps", c, a => c.entry_totps(std::slice::from_ref(&a.entry)));
         call!("entry_passkey_details", c, a => c.entry_passkey_details(&a.entry));
         call!("entry_reveal", c, a => c.entry_reveal(&a.entry, FieldRef::Password));
         call!("entry_copy", c, a => c.entry_copy(&a.entry, FieldRef::Password));
@@ -1648,6 +1751,7 @@ mod tests {
         call!("entry_purge", c, a => c.entry_purge(&a.entry));
         call!("entry_empty_bin", c, a => c.entry_empty_bin());
         call!("entry_set_favorite", c, a => c.entry_set_favorite(&a.entry, true));
+        call!("entry_clone", c, a => c.entry_clone(&a.entry));
         call!("entry_move", c, a => c.entry_move(&a.entry, &a.root));
         call!("entry_history", c, a => c.entry_history(&a.entry));
         call!("entry_history_restore", c, a => c.entry_history_restore(&a.entry, "rev"));
@@ -2247,6 +2351,66 @@ mod tests {
         // An entry without a TOTP is not found as one.
         let plain = f.login("Plain", "x");
         assert_eq!(code(f.core.entry_totp(&plain)), ErrorCode::InvalidInput);
+        // A list asks for all its rows at once; what has no code to show is a gap, not an error.
+        let ask = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+            f.core.entry_totps(&ids).unwrap()
+        };
+        assert_eq!(
+            ask(&["junk", &plain, &id]),
+            [None, None, Some(shown.clone())]
+        );
+        assert!(shown.expires_at > (T0 * 1000) as f64);
+        f.core.entry_delete(&id).unwrap();
+        assert_eq!(ask(&[&id]), [None], "a deleted entry shows no code");
+    }
+
+    #[test]
+    fn list_codes_enforce_a_batch_limit_and_keep_locked_precedence() {
+        let f = fx_open();
+        let max = vec!["bad id".to_owned(); MAX_TOTP_BATCH];
+        assert_eq!(
+            f.core.entry_totps(&max).unwrap(),
+            vec![None; MAX_TOTP_BATCH]
+        );
+        let too_many = vec![String::new(); MAX_TOTP_BATCH + 1];
+        assert_eq!(
+            code(f.core.entry_totps(&too_many)),
+            ErrorCode::LimitExceeded
+        );
+        f.core.vault_lock().unwrap();
+        assert_eq!(code(f.core.entry_totps(&too_many)), ErrorCode::Locked);
+    }
+
+    #[test]
+    fn list_codes_isolate_an_invalid_secret_and_do_not_extend_idle_time() {
+        let f = fx_open();
+        let broken = f.login("Broken", "pw");
+        let healthy = f.login("Working", "pw");
+        f.core
+            .session
+            .mutate(|db, _| {
+                for (id, value) in [(&broken, "%%% invalid %%%"), (&healthy, "JBSWY3DPEHPK3PXP")] {
+                    let entry = db.find_entry_mut(Uuid::parse_str(id).unwrap()).unwrap();
+                    entry.set_field(crate::fields::OTP, value, true);
+                }
+                Ok(())
+            })
+            .unwrap();
+        f.core
+            .settings_update(SettingsPatch {
+                auto_lock_idle_timeout: Some(crate::settings::IdleTimeout::OneMinute),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        f.clock.advance(Duration::from_secs(59));
+        let ids = [broken, healthy.clone(), healthy];
+        let codes = f.core.entry_totps(&ids).unwrap();
+        assert!(codes[0].is_none());
+        assert!(codes[1].is_some());
+        assert_eq!(codes[1], codes[2]);
+        f.clock.advance(Duration::from_secs(1));
+        assert_eq!(code(f.core.entry_totps(&ids)), ErrorCode::Locked,);
     }
 
     #[test]
@@ -2791,7 +2955,11 @@ mod tests {
             })
             .unwrap();
         f.core.session.flush().unwrap();
-        no_overlap.donor_revision = editing::revision_of(&duplicate_entry(&f, donor));
+        no_overlap.donor_revision = f
+            .core
+            .session
+            .with_db(|db| editing::duplicate_revision(db, db.find_entry(donor).unwrap()).unwrap())
+            .unwrap();
         assert_duplicate_refused(&f, no_overlap, ErrorCode::InvalidInput);
 
         f.core
@@ -2824,6 +2992,195 @@ mod tests {
         };
         assert_eq!(code(f.core.entry_merge(invalid)), ErrorCode::Locked);
         assert_eq!(code(f.core.entry_duplicates()), ErrorCode::Locked);
+    }
+
+    #[test]
+    fn duplicate_differences_name_what_differs_and_never_a_value() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let compare = || {
+            f.core
+                .entry_duplicate_differences(&duplicate_request(&f, keeper, donor))
+        };
+        let set = |id: Uuid, key: &str, value: &str, protected: bool| {
+            f.core
+                .session
+                .mutate(|db, now| {
+                    db.update_entry(id, now, |entry| entry.set_field(key, value, protected))?;
+                    Ok(())
+                })
+                .unwrap();
+        };
+
+        let same = DuplicateDifferencesDto {
+            password: false,
+            totp: false,
+            passkey: false,
+            notes: false,
+            attachments: false,
+            custom_fields: Vec::new(),
+        };
+        assert_eq!(compare().unwrap(), same);
+        // An empty value and other protection are not a difference; nor is another spelling of
+        // the same one-time code setup.
+        set(donor, "Notes", "", false);
+        set(keeper, "PIN", "pin-sentinel", true);
+        set(donor, "PIN", "pin-sentinel", false);
+        set(keeper, "otp", "JBSWY3DPEHPK3PXP", true);
+        set(
+            donor,
+            "otp",
+            "otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=30&digits=6",
+            true,
+        );
+        assert_eq!(compare().unwrap(), same);
+
+        set(donor, crate::fields::NOTES_BODY, "imported notes", true);
+        assert!(compare().unwrap().notes);
+        set(donor, crate::fields::NOTES_BODY, "", true);
+        assert_eq!(compare().unwrap(), same);
+
+        set(donor, "Password", "other-password-sentinel", true);
+        set(donor, "otp", "GEZDGNBVGY3TQOJQ", true);
+        set(donor, "Notes", "notes-sentinel", false);
+        set(donor, "PIN", "other-pin-sentinel", true);
+        set(keeper, "Only here", "extra-sentinel", false);
+        set(donor, "KPEX_PASSKEY_USERNAME", "passkey-sentinel", false);
+        let differences = compare().unwrap();
+        assert_eq!(
+            differences,
+            DuplicateDifferencesDto {
+                password: true,
+                totp: true,
+                passkey: true,
+                notes: true,
+                attachments: false,
+                custom_fields: vec!["PIN".into(), "Only here".into()],
+            }
+        );
+        assert!(!serde_json::to_string(&differences)
+            .unwrap()
+            .contains("sentinel"));
+    }
+
+    #[test]
+    fn duplicate_differences_refuse_entries_that_are_not_a_live_duplicate_pair() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let other = f.login("Unrelated", "original-password-sentinel");
+        let request = duplicate_request(&f, keeper, donor);
+        let compare = |left: &str, right: &str| {
+            code(f.core.entry_duplicate_differences(&EntryMergeRequest {
+                keeper_id: left.into(),
+                donor_id: right.into(),
+                ..request.clone()
+            }))
+        };
+        let left = &request.keeper_id;
+        let right = &request.donor_id;
+        let missing = Uuid::new_v4().simple().to_string();
+        assert_eq!(compare(left, left), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, &other), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, "bad-id"), ErrorCode::InvalidInput);
+        assert_eq!(compare(left, &missing), ErrorCode::NotFound);
+        assert_eq!(compare(&missing, right), ErrorCode::NotFound);
+        assert_eq!(compare(&missing, &missing), ErrorCode::NotFound);
+        f.core.entry_delete(right).unwrap();
+        assert_eq!(compare(left, right), ErrorCode::NotFound);
+        f.core.vault_lock().unwrap();
+        assert_eq!(compare(left, right), ErrorCode::Locked);
+        assert_eq!(
+            code(fx().core.entry_duplicate_differences(&request)),
+            ErrorCode::NoVault
+        );
+    }
+
+    #[test]
+    fn duplicate_comparison_reads_refuse_changed_revisions_and_unlocks() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        let version = DuplicateEntryVersion {
+            session_ref: request.session_ref.clone(),
+            revision: request.keeper_revision.clone(),
+        };
+        let detail = |expected| f.core.entry_get_version(&request.keeper_id, Some(expected));
+        let reveal = |expected| {
+            f.core
+                .entry_reveal_version(&request.keeper_id, FieldRef::Password, Some(expected))
+        };
+        assert!(detail(&version).is_ok());
+        assert!(reveal(&version).is_ok());
+        assert!(f.core.entry_duplicate_differences(&request).is_ok());
+
+        let mut model = f.core.entry_edit_model(&request.keeper_id).unwrap();
+        model.password = "edited-password-sentinel".into();
+        f.core.entry_save(model).unwrap();
+        assert_eq!(code(detail(&version)), ErrorCode::InvalidInput);
+        assert_eq!(code(reveal(&version)), ErrorCode::InvalidInput);
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::InvalidInput
+        );
+
+        let fresh = duplicate_request(&f, keeper, donor);
+        f.core.vault_lock().unwrap();
+        f.core.vault_unlock(pw("pw")).unwrap();
+        let fresh_version = DuplicateEntryVersion {
+            session_ref: fresh.session_ref.clone(),
+            revision: fresh.keeper_revision.clone(),
+        };
+        assert_eq!(code(detail(&fresh_version)), ErrorCode::InvalidInput);
+        assert_eq!(code(reveal(&fresh_version)), ErrorCode::InvalidInput);
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&fresh)),
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn duplicate_differences_do_not_record_usage_or_extend_idle_time() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        let before = (duplicate_entry(&f, keeper), duplicate_entry(&f, donor));
+        f.core
+            .settings_update(SettingsPatch {
+                auto_lock_idle_timeout: Some(crate::settings::IdleTimeout::OneMinute),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        f.clock.advance(Duration::from_secs(59));
+        assert!(f.core.entry_duplicate_differences(&request).is_ok());
+        assert_eq!(
+            (duplicate_entry(&f, keeper), duplicate_entry(&f, donor)),
+            before
+        );
+        f.clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::Locked
+        );
+    }
+
+    #[test]
+    fn duplicate_review_rejects_an_entry_moved_after_comparison() {
+        let f = fx_open();
+        let (keeper, donor, _) = duplicate_pair(&f, true);
+        let request = duplicate_request(&f, keeper, donor);
+        // A move changes the location shown in the comparison without editing the entry fields.
+        f.core.entry_move(&request.donor_id, &f.root()).unwrap();
+        assert_eq!(
+            code(f.core.entry_duplicate_differences(&request)),
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(code(f.core.entry_merge(request)), ErrorCode::InvalidInput);
+        assert!(
+            !f.core
+                .entry_get(&donor.simple().to_string())
+                .unwrap()
+                .in_recycle_bin
+        );
     }
 
     // ---- backups ----

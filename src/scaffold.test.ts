@@ -47,13 +47,16 @@ function offenders(
   return files.filter(test).map((f) => f.path);
 }
 
-it("toolbar spacing matches the design", () => {
+it("pane headers keep clear of the traffic lights and the Windows caption buttons", () => {
   const shell = readFileSync(resolve("src/screens/Shell.svelte"), "utf8");
-  const toolbar = readFileSync(resolve("src/screens/Toolbar.svelte"), "utf8");
-  expect(shell).toMatch(/\.sidebar-toggle\s*\{[^}]*padding-left: var\(--space-6\)/);
-  expect(toolbar).toMatch(/\.toolbar\s*\{[^}]*gap: var\(--space-5\)/);
-  expect(toolbar).toMatch(/\.toolbar\s*\{[^}]*padding: 0 var\(--space-6\) 0 var\(--space-5\)/);
-  expect(shell).toMatch(/class="sidebar-toggle"[\s\S]*?<\/div>\s*<Toolbar\s/);
+  const header = readFileSync(resolve("src/lib/ui/PaneHeader.svelte"), "utf8");
+  expect(header).toMatch(/padding-left: calc\(16px \+ var\(--inset-left, 0px\)\)/);
+  expect(header).toMatch(/padding-right: calc\(14px \+ var\(--inset-right, 0px\)\)/);
+  // Hidden sidebar: the list header starts after the lights and the toggle.
+  expect(shell).toMatch(/\.mac\s*\{[^}]*--lights: 80px/);
+  expect(shell).toMatch(/\.collapsed \.list\s*\{[^}]*--inset-left: calc\(max\(var\(--lights\)/);
+  // Three caption buttons of 46 px.
+  expect(shell).toMatch(/\.windows \.detail\s*\{[^}]*--inset-right: 138px/);
 });
 
 describe("source scan coverage", () => {
@@ -183,6 +186,20 @@ describe("no_eval_or_function_constructor", () => {
       (f) => /\beval\s*\(/.test(f.text) || /new\s+Function\s*\(/.test(f.text),
     );
     expect(bad).toEqual([]);
+  });
+});
+
+// ---- the Windows caption strip -----------------------------------------------------------
+
+// jsdom has no layout: the geometry itself is checked by the `windows-editor-restore-*` shots of
+// scripts/ui-shots. This pins the two halves of the rule, so neither can go without the other.
+describe("editor header and the Windows caption buttons", () => {
+  it("the shell publishes the strip and a narrow editor puts its bar below it", () => {
+    const shell = readFileSync(resolve("src/screens/Shell.svelte"), "utf8");
+    const editor = readFileSync(resolve("src/screens/EntryEditor.svelte"), "utf8");
+    expect(shell).toMatch(/\.windows \.detail \{[^}]*--inset-right:[^}]*--caption-height: 32px;/s);
+    expect(editor).toContain("container-type: inline-size");
+    expect(editor).toMatch(/@container \(max-width: 640px\) \{.*?padding-top: calc\(var\(--caption-height, 0px\)/s);
   });
 });
 

@@ -8,7 +8,9 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.com/' } = {}) {
+function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.com/', clipboard,
+  getActiveTab = () => ({ url: tabUrl }), webNavigation,
+} = {}) {
   const elements = new Map();
   const listeners = {};
   const storageListeners = [];
@@ -70,7 +72,8 @@ function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.
         if (result !== undefined) cb?.(result);
       },
     },
-    tabs: { query: (_, cb) => cb([{ url: tabUrl }]) },
+    tabs: { query: (_, cb) => cb([getActiveTab()]) },
+    webNavigation,
     windows: { create: (options, cb) => { windowsCreated.push(options.url); cb?.(); } },
   });
   function schedule(fn, delay, repeat) {
@@ -79,7 +82,7 @@ function openPopup({ reply, startedAt, now = 200_000, tabUrl = 'https://example.
     return id;
   }
   const context = vm.createContext({
-    document, chrome, console, URL, URLSearchParams, TextEncoder,
+    document, chrome, console, URL, URLSearchParams, TextEncoder, navigator: { clipboard },
     Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, delay) => schedule(fn, delay, false),
     setInterval: (fn, delay) => schedule(fn, delay, true),

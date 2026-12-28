@@ -31,6 +31,14 @@
 //!   a write succeeds or the disk is seen changed. The backup manager also skips a snapshot whose
 //!   bytes equal the newest backup.
 //!
+//! - **A vault that could not be opened again is never written.** Opening counts the bytes behind
+//!   every attachment reference, history included (`Database::check_size`). Edits are measured
+//!   before they are committed ([`VaultSession::mutate`]) and merges before they are applied. When
+//!   the MERGE with a newer file is too large, the save fails with `VaultTooLarge`: the live edits
+//!   stay unsaved, the file is untouched and keeps its old stamp (nothing overwrites it later), and
+//!   the retries succeed once the user has deleted enough. An unlock that meets the same merge
+//!   restores exactly that state instead of refusing to open the vault.
+//!
 //! # Remote content: entries, metadata and save settings
 //!
 //! `mypass_core::merge::merge` merges entries, groups and tombstones and keeps the LOCAL
@@ -70,7 +78,8 @@
 //! callers on a UI or event thread must not call it directly from a platform event sink:
 //! `AutoLock` hands system events to the scheduler for that reason. If the save on lock fails,
 //! the re-encryption into `pending_bytes` runs under the session lock (one KDF); `status()`
-//! blocks for that time, which only happens on that failure path.
+//! blocks for that time, which only happens on that failure path. If recovery serialization
+//! also fails, the session reports the error and keeps the edits accessible.
 //!
 //! # Recovery when the kept edits cannot be merged
 //!
@@ -155,7 +164,8 @@ struct Work {
 
 enum WriteResult {
     Saved(u64),
-    Remote(Box<Database>),
+    /// The disk content, and the file as it was known before the reload.
+    Remote(Box<Database>, VaultFile),
     Failed(SessionError),
 }
 
@@ -188,6 +198,7 @@ pub(crate) struct InFlight<'a> {
 impl<'a> InFlight<'a> {
     fn begin(session: &'a VaultSession, inner: &mut Inner, file: VaultFile, slot: Slot) -> Self {
         inner.in_flight = true;
+        inner.in_flight_meta = Some(file.known_metadata());
         Self {
             session,
             file: Some(file),
@@ -215,7 +226,9 @@ impl<'a> InFlight<'a> {
 
     fn restore(&mut self, inner: &mut Inner) {
         inner.in_flight = false;
+        inner.in_flight_meta = None;
         inner.recovering = false;
+        inner.restoring = false;
         if let Some(file) = self.file.take() {
             match self.slot {
                 Slot::File => inner.file = Some(file),
@@ -259,12 +272,28 @@ impl Drop for InFlight<'_> {
         let mut inner = lock(&session.0.inner);
         self.restore(&mut inner);
         // Unwinding from a bug: keep the edits on the slow retry timer, not the 1 s debounce.
-        if inner.save_job.is_none() {
-            if inner.db.is_some() && inner.is_dirty() {
-                session.schedule_job(&mut inner, PENDING_RETRY, false);
-            } else if inner.db.is_none() && inner.pending_bytes.is_some() {
-                session.schedule_job(&mut inner, PENDING_RETRY, true);
+        let panicking = std::thread::panicking();
+        let mut out = Outbox::default();
+        if inner.db.is_some() && inner.is_dirty() {
+            let delay = if panicking {
+                PENDING_RETRY
+            } else {
+                // Edits during a failed open were not announced. Their timer might still be
+                // armed, or it might already have found the write slot taken.
+                if inner.save == SaveStatus::idle() {
+                    out.save = inner.set_save(SaveStatus::pending());
+                }
+                AUTOSAVE_DEBOUNCE
+            };
+            if inner.save_job.is_none() {
+                session.schedule_job(&mut inner, delay, false);
             }
+        } else if inner.db.is_none() && inner.pending_bytes.is_some() && inner.save_job.is_none() {
+            session.schedule_job(&mut inner, PENDING_RETRY, true);
+        }
+        drop(inner);
+        if out.save.is_some() {
+            session.emit(out);
         }
     }
 }
@@ -368,6 +397,16 @@ fn wrong_password_message() -> String {
 
 fn file_unavailable() -> SessionError {
     SessionError::Io("the vault file is not available".into())
+}
+
+fn close_unlocked(inner: &mut Inner, reason: LockReason, out: &mut Outbox) {
+    inner.db = None;
+    inner.password = None;
+    inner.file = None;
+    inner.incarnation = inner.incarnation.wrapping_add(1);
+    inner.lock_reason = Some(reason);
+    inner.device_unlock_attempts = Default::default();
+    out.state_changed = true;
 }
 
 impl VaultSession {
@@ -492,11 +531,12 @@ impl VaultSession {
             match file.save(&w.db, &w.password) {
                 Ok(SaveOutcome::Saved) => WriteResult::Saved(w.gen),
                 Ok(SaveOutcome::ChangedOnDisk) => {
+                    let known = file.clone();
                     match file.reload_with_limits(
                         &w.password,
                         KdfLimits::remote(Some(&w.db.settings.kdf)),
                     ) {
-                        Ok(remote) => WriteResult::Remote(Box::new(remote)),
+                        Ok(remote) => WriteResult::Remote(Box::new(remote), known),
                         Err(e) => WriteResult::Failed(e.into()),
                     }
                 }
@@ -548,17 +588,20 @@ impl VaultSession {
                             Step::Done
                         }
                     }
-                    WriteResult::Remote(remote) => {
+                    WriteResult::Remote(remote, known) => {
                         rounds += 1;
-                        hook = Some((inner.conflict_hook.clone(), ConflictEvent::MergedOnSave));
-                        self.apply_remote(&mut inner, &remote, &mut out);
-                        if !inner.is_dirty() {
-                            out.save(inner.set_save(SaveStatus::idle()));
-                            Step::Done
-                        } else if rounds >= MAX_SAVE_ROUNDS {
-                            Step::Fail(SessionError::ChangedOnDisk)
+                        if let Err(e) = self.apply_remote(&mut inner, &remote, known, &mut out) {
+                            Step::Fail(e)
                         } else {
-                            Step::Again
+                            hook = Some((inner.conflict_hook.clone(), ConflictEvent::MergedOnSave));
+                            if !inner.is_dirty() {
+                                out.save(inner.set_save(SaveStatus::idle()));
+                                Step::Done
+                            } else if rounds >= MAX_SAVE_ROUNDS {
+                                Step::Fail(SessionError::ChangedOnDisk)
+                            } else {
+                                Step::Again
+                            }
                         }
                     }
                     WriteResult::Failed(e) => Step::Fail(e),
@@ -591,13 +634,27 @@ impl VaultSession {
     /// in the module docs: a clean session adopts it wholesale and stays clean; a dirty one
     /// [`reconcile`]s and stays dirty only when the result differs from the disk. Returns
     /// whether the live content changed.
-    fn apply_remote(&self, inner: &mut Inner, remote: &Database, out: &mut Outbox) -> bool {
+    ///
+    /// An error when the merge is too large or too deep to be saved and opened again. Nothing changes
+    /// then: the live vault keeps its unsaved edits, and the file goes back to its stamp from
+    /// before the reload (`known`), so no later save overwrites the remote content.
+    fn apply_remote(
+        &self,
+        inner: &mut Inner,
+        remote: &Database,
+        known: VaultFile,
+        out: &mut Outbox,
+    ) -> Result<bool, SessionError> {
         let Some(live) = &inner.db else {
-            return false;
+            return Ok(false);
         };
         let dirty = inner.is_dirty();
         let (next, changed, on_disk) = if dirty {
             let merged = reconcile(live, remote, inner.disk_meta.as_ref());
+            if let Err(e) = self.check_merged(&merged) {
+                inner.file = Some(known);
+                return Err(e);
+            }
             let changed = !same_content(&merged, live);
             let on_disk = same_on_disk(&merged, remote);
             (merged, changed, on_disk)
@@ -620,7 +677,7 @@ impl VaultSession {
         } else if changed {
             inner.dirty_gen = inner.dirty_gen.wrapping_add(1);
         }
-        changed
+        Ok(changed)
     }
 
     /// Writes unsaved edits now. `Ok` ONLY when everything is on disk: if a background write is
@@ -670,12 +727,30 @@ impl VaultSession {
     /// path. If the save fails, the encrypted bytes are kept (see the module docs). Works while
     /// quitting.
     pub fn lock(&self, reason: LockReason) {
+        let _ = self.try_lock(reason);
+    }
+
+    pub(crate) fn try_lock(&self, reason: LockReason) -> Result<(), SessionError> {
+        self.try_lock_if(reason, |_| true)
+    }
+
+    /// Like `try_lock`, with a condition checked under the session lock both before the flush
+    /// and before closing. The flush can wait for I/O while the user is active or switches vaults.
+    pub(crate) fn try_lock_if(
+        &self,
+        reason: LockReason,
+        still_due: impl Fn(Option<u64>) -> bool,
+    ) -> Result<(), SessionError> {
+        let due = |inner: &Inner| still_due(inner.db.as_ref().map(|_| inner.incarnation));
         {
             let mut inner = lock(&self.0.inner);
+            if !due(&inner) {
+                return Ok(());
+            }
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
-                return;
+                return Ok(());
             }
             inner.cancel_save_job();
         }
@@ -683,31 +758,38 @@ impl VaultSession {
         let mut out = Outbox::default();
         {
             let mut inner = self.wait_quiescent(lock(&self.0.inner));
+            if !due(&inner) {
+                return Ok(());
+            }
             if inner.db.is_none() {
                 // Even a repeated lock revokes any device authorization already in progress.
                 inner.incarnation = inner.incarnation.wrapping_add(1);
-                return;
+                return Ok(());
             }
             inner.cancel_save_job();
             if inner.is_dirty() {
-                if let (Some(db), Some(password)) = (&inner.db, &inner.password) {
-                    // Only fails when the OS has no randomness left; nothing more can be kept.
-                    inner.pending_bytes = db.save(password).ok();
-                }
-                if inner.pending_bytes.is_some() {
-                    inner.pending_file = inner.file.take();
-                    self.schedule_job(&mut inner, PENDING_RETRY, true);
-                }
+                let recovery = match (&inner.db, &inner.password) {
+                    (Some(db), Some(password)) => db.save(password).map_err(SessionError::from),
+                    _ => Err(file_unavailable()),
+                };
+                let bytes = match recovery {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        out.save(inner.set_save(SaveStatus::failed(&error, error.to_string())));
+                        self.schedule_job(&mut inner, PENDING_RETRY, false);
+                        drop(inner);
+                        self.emit(out);
+                        return Err(error);
+                    }
+                };
+                inner.pending_bytes = Some(bytes);
+                inner.pending_file = inner.file.take();
+                self.schedule_job(&mut inner, PENDING_RETRY, true);
             }
-            inner.db = None;
-            inner.password = None;
-            inner.file = None;
-            inner.incarnation = inner.incarnation.wrapping_add(1);
-            inner.lock_reason = Some(reason);
-            inner.device_unlock_attempts = Default::default();
-            out.state_changed = true;
+            close_unlocked(&mut inner, reason, &mut out);
         }
         self.emit(out);
+        Ok(())
     }
 
     /// Writes the kept edits while locked, only over an unchanged file. `Ok` when nothing is
@@ -814,7 +896,7 @@ impl VaultSession {
     /// unsaved; an `Err` means no copy could be written (the caller exits anyway: the user
     /// consented). Works while quitting.
     pub fn keep_unsaved_for_quit(&self) -> Result<Option<PathBuf>, SessionError> {
-        self.lock(LockReason::Quit);
+        self.try_lock(LockReason::Quit)?;
         let kept = lock(&self.0.inner).pending_bytes.is_some();
         if kept {
             self.keep_unsaved_copy().map(Some)
@@ -826,7 +908,7 @@ impl VaultSession {
     /// Writes the kept edits to `<backups>/<vault_id>/unsaved-<secs>[-<n>].kdbx` and lets them
     /// go from memory. Returns the copy's path.
     ///
-    /// The bytes go through the `FileIo` seam to a temporary dot-file, which is then hard-linked
+    /// The bytes go through the `FileIo` seam to a file in a private working directory, then linked
     /// to the first free final name: a hard link fails with `AlreadyExists` instead of replacing
     /// a file, so an existing copy (or anything else of that name) is never overwritten. A file
     /// system without hard links refuses the copy (and so the switch); the edits stay kept.
@@ -845,21 +927,32 @@ impl VaultSession {
         };
         let folder = self.0.backups.ensure_folder(&vault_id)?;
         let secs = self.now().0.max(0);
-        let temp = folder.join(format!(".{UNSAVED_COPY_PREFIX}{secs}.tmp"));
-        self.0.io.write_atomic(&temp, &bytes)?;
-        let linked = (0..=MAX_UNSAVED_SUFFIX)
-            .map(|n| match n {
-                0 => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}.kdbx")),
-                n => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}-{n}.kdbx")),
-            })
-            .find_map(|path| match std::fs::hard_link(&temp, &path) {
-                Ok(()) => Some(Ok(path)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
-                Err(e) => Some(Err(SessionError::Io(e.to_string()))),
-            })
-            .unwrap_or(Err(SessionError::AlreadyExists));
-        // The temporary name is ours alone; a leftover is harmless and overwritten next time.
+        let work = folder.join(format!(
+            ".{UNSAVED_COPY_PREFIX}{}.tmp",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work).map_err(|error| SessionError::Io(error.to_string()))?;
+        let temp = work.join("vault.kdbx");
+        let linked = self
+            .0
+            .io
+            .write_atomic(&temp, &bytes)
+            .map_err(SessionError::from)
+            .and_then(|()| {
+                (0..=MAX_UNSAVED_SUFFIX)
+                    .map(|n| match n {
+                        0 => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}.kdbx")),
+                        n => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}-{n}.kdbx")),
+                    })
+                    .find_map(|path| match std::fs::hard_link(&temp, &path) {
+                        Ok(()) => Some(Ok(path)),
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                        Err(e) => Some(Err(SessionError::Io(e.to_string()))),
+                    })
+                    .unwrap_or(Err(SessionError::AlreadyExists))
+            });
         let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_dir(&work);
         let path = linked?;
         let mut inner = lock(&self.0.inner);
         if inner.pending_bytes.as_ref() == Some(&bytes) {
@@ -882,8 +975,23 @@ impl VaultSession {
     /// database is the replaced content, and unlocking reads the restored file.
     pub fn restore_from_backup(&self, backup: &[u8]) -> Result<(), SessionError> {
         self.check_not_quitting()?;
-        let password = self.with_db_and_password(|_, p| p.clone())?;
-        let backup_kdf = match Database::open(backup, &password) {
+        let (incarnation, _, password) = self.identity_with_password()?;
+        let mut written = false;
+        self.restore_from_backup_for(backup, incarnation, &password, &mut written)
+    }
+
+    pub(crate) fn restore_from_backup_for(
+        &self,
+        backup: &[u8],
+        incarnation: u64,
+        password: &SecretString,
+        written: &mut bool,
+    ) -> Result<(), SessionError> {
+        self.check_not_quitting()?;
+        if !self.is_incarnation(incarnation) {
+            return Err(SessionError::ChangedOnDisk);
+        }
+        let backup_kdf = match Database::open(backup, password) {
             Ok(db) => db.settings.kdf,
             Err(KdbxError::WrongPassword) => {
                 return Err(SessionError::InvalidInput(
@@ -894,9 +1002,12 @@ impl VaultSession {
         };
         self.flush()?;
         let (mut guard, vault_id) = {
-            let mut inner = self.wait_idle(lock(&self.0.inner));
+            let mut inner = self.wait_quiescent(lock(&self.0.inner));
             if inner.quitting {
                 return Err(SessionError::Quitting);
+            }
+            if inner.incarnation != incarnation {
+                return Err(SessionError::ChangedOnDisk);
             }
             if inner.db.is_none() {
                 return Err(inner.not_unlocked());
@@ -911,6 +1022,8 @@ impl VaultSession {
                 return Err(file_unavailable());
             };
             inner.cancel_save_job();
+            inner.recovering = true;
+            inner.restoring = true;
             let vault_id = inner.vault_id.clone();
             (
                 InFlight::begin(self, &mut inner, file, Slot::File),
@@ -918,7 +1031,6 @@ impl VaultSession {
             )
         };
         let now = self.now().0;
-        let written = std::sync::atomic::AtomicBool::new(false);
         let result = guard.run(|file| {
             if let Some(id) = &vault_id {
                 // `first_write_of_session`: always due, so the file being replaced is kept.
@@ -926,31 +1038,39 @@ impl VaultSession {
                     .backups
                     .snapshot_before_save(id, file.path(), now, true);
             }
-            file.io().write_atomic(file.path(), backup)?;
-            written.store(true, std::sync::atomic::Ordering::SeqCst);
-            file.reload_with_limits(&password, KdfLimits::remote(Some(&backup_kdf)))
+            if file.replace_checked_bytes(backup)? == SaveOutcome::ChangedOnDisk {
+                return Err(SessionError::ChangedOnDisk);
+            }
+            *written = true;
+            let known = file.clone();
+            file.reload_with_limits(password, KdfLimits::remote(Some(&backup_kdf)))
+                .map(|db| (db, known))
+                .map_err(SessionError::from)
         });
         let mut out = Outbox::default();
         let r = {
             let mut inner = guard.finish();
-            match result {
+            let result = match result {
                 None => Err(file_unavailable()),
-                Some(Err(e)) => Err(e.into()),
-                Some(Ok(db)) => {
-                    self.apply_remote(&mut inner, &db, &mut out);
-                    // The restored content is on disk: nothing is pending.
-                    out.save(inner.set_save(SaveStatus::idle()));
-                    Ok(())
+                Some(Err(e)) => Err(e),
+                Some(Ok((db, known))) => {
+                    let applied = self.apply_remote(&mut inner, &db, known, &mut out);
+                    if applied.is_ok() {
+                        inner.incarnation = inner.incarnation.wrapping_add(1);
+                        // The restored content is on disk: nothing is pending.
+                        out.save(inner.set_save(SaveStatus::idle()));
+                    }
+                    applied.map(|_| ())
                 }
+            };
+            if result.is_err() && *written {
+                // The backup was installed, but readback failed. Close this incarnation while
+                // still holding the reservation so the old content cannot be saved over it.
+                close_unlocked(&mut inner, LockReason::Manual, &mut out);
             }
+            result
         };
         self.emit(out);
-        if r.is_err() && written.load(std::sync::atomic::Ordering::SeqCst) {
-            // The backup is on disk but the live database is still the old content: lock, so
-            // nothing can later merge the old database over the restored file. Unlocking reads
-            // the restored file.
-            self.lock(LockReason::Manual);
-        }
         r
     }
 
@@ -982,7 +1102,11 @@ impl VaultSession {
             Self::merge_conflicts_before_read(conflicts.as_ref(), file.path(), &password, limits);
             match file.has_changed_on_disk() {
                 Ok(false) => Ok(None),
-                Ok(true) => file.reload_with_limits(&password, limits).map(Some),
+                Ok(true) => {
+                    let known = file.clone();
+                    file.reload_with_limits(&password, limits)
+                        .map(|db| Some((db, known)))
+                }
                 Err(e) => Err(e),
             }
         });
@@ -995,29 +1119,33 @@ impl VaultSession {
                 Some(Err(KdbxError::WrongPassword)) => Err(SessionError::WrongPassword),
                 Some(Err(e)) => Err(e.into()),
                 Some(Ok(None)) => Ok(ExternalChange::None),
-                Some(Ok(Some(remote))) => {
+                Some(Ok(Some((remote, known)))) => {
                     let was_dirty = inner.is_dirty();
-                    let changed = self.apply_remote(&mut inner, &remote, &mut out);
-                    if inner.is_dirty() {
-                        if !was_dirty || changed {
-                            out.save(inner.set_save(SaveStatus::pending()));
+                    match self.apply_remote(&mut inner, &remote, known, &mut out) {
+                        Err(e) => {
+                            // The finish path re-arms the save, whose retries try again.
+                            out.save(inner.set_save(SaveStatus::failed(&e, e.to_string())));
+                            Err(e)
                         }
-                        self.schedule_autosave(&mut inner);
-                    } else {
-                        inner.cancel_save_job();
-                        out.save(inner.set_save(SaveStatus::idle()));
+                        Ok(changed) => {
+                            if inner.is_dirty() {
+                                if !was_dirty || changed {
+                                    out.save(inner.set_save(SaveStatus::pending()));
+                                }
+                                self.schedule_autosave(&mut inner);
+                            } else {
+                                inner.cancel_save_job();
+                                out.save(inner.set_save(SaveStatus::idle()));
+                            }
+                            let (ev, found) = if changed {
+                                (ConflictEvent::MergedOnCheck, ExternalChange::Merged)
+                            } else {
+                                (ConflictEvent::ReloadedOnCheck, ExternalChange::Reloaded)
+                            };
+                            hook = Some((inner.conflict_hook.clone(), ev));
+                            Ok(found)
+                        }
                     }
-                    let ev = if changed {
-                        ConflictEvent::MergedOnCheck
-                    } else {
-                        ConflictEvent::ReloadedOnCheck
-                    };
-                    hook = Some((inner.conflict_hook.clone(), ev));
-                    Ok(if changed {
-                        ExternalChange::Merged
-                    } else {
-                        ExternalChange::Reloaded
-                    })
                 }
             }
         };
@@ -1061,6 +1189,7 @@ mod tests {
         #[default]
         Write,
         Metadata,
+        Read,
     }
 
     /// Test-only IO that blocks the next call of the armed kind after `arm` until `release`.
@@ -1120,6 +1249,7 @@ mod tests {
 
     impl FileIo for GateIo {
         fn read(&self, path: &Path) -> mypass_kdbx::Result<Vec<u8>> {
+            self.pass(GateOp::Read);
             PlainFileIo.read(path)
         }
         fn write_atomic(&self, path: &Path, bytes: &[u8]) -> mypass_kdbx::Result<()> {
@@ -1355,6 +1485,224 @@ mod tests {
     }
 
     #[test]
+    fn primary_displacement_keeps_a_visible_copy_without_retrying_our_bytes() {
+        for mode in [
+            "autosave",
+            "flush",
+            "lock",
+            "quit",
+            "locked retry",
+            "restore",
+        ] {
+            let (f, io) = failing_setup();
+            let restore = (mode == "restore").then(|| vault_bytes(&["Mine"], "pw"));
+            if restore.is_none() {
+                f.add("Mine").unwrap();
+            }
+            if mode == "locked retry" {
+                io.fail_write_atomic(ErrorKind::PermissionDenied);
+                f.session.lock(LockReason::Manual);
+                assert!(f.has_pending_bytes());
+                io.heal();
+            }
+            let path = f.path.clone();
+            let other = vault_bytes(&["Theirs"], "pw");
+            let retained_bytes = other.clone();
+            io.before_next_aside_move(move |_| fs::write(&path, &other).unwrap());
+            let before = io.write_calls();
+            match mode {
+                "autosave" => f.clock.advance(AUTOSAVE_DEBOUNCE),
+                "flush" => f.session.flush().unwrap(),
+                "lock" => f.session.lock(LockReason::Manual),
+                "quit" => {
+                    f.session.begin_quit();
+                    f.session.flush().unwrap();
+                    assert_eq!(f.session.keep_unsaved_for_quit().unwrap(), None);
+                }
+                "locked retry" => f.clock.advance(PENDING_RETRY),
+                "restore" => f.session.restore_from_backup(&restore.unwrap()).unwrap(),
+                _ => unreachable!(),
+            }
+            let copies = crate::displaced::list(
+                &crate::displaced::targets(Some(f.path.clone()), None),
+                &[],
+                None,
+            );
+            assert_eq!(copies.count, 1, "{mode}");
+            let copy = f.path.with_file_name(&copies.copies[0].name);
+            assert_eq!(fs::read(&copy).unwrap(), retained_bytes, "{mode}");
+            assert_eq!(f.state(), SaveState::Idle, "{mode}");
+            assert!(!f.has_pending_bytes(), "{mode}");
+            f.clock.advance(PENDING_RETRY * 2);
+            assert_eq!(io.write_calls(), before + 1, "{mode}");
+            let wanted = if mode == "restore" {
+                v(&["Mine"])
+            } else {
+                v(&["Mine", "first"])
+            };
+            assert_eq!(f.disk(), wanted, "{mode}");
+        }
+    }
+
+    #[test]
+    fn primary_displacement_with_a_third_writer_reloads_and_merges_the_primary() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        let mut third = disk_db(&f.path);
+        let mut entry = Entry::new(Timestamp(T0 + 1));
+        entry.set_field("Title", "At primary", false);
+        third.root.entries.push(entry);
+        let primary = third.save(&pw("pw")).unwrap();
+        let displaced = vault_bytes(&["Retained"], "pw");
+        let original = displaced.clone();
+        let path = f.path.clone();
+        io.before_next_aside_move(move |_| fs::write(&path, &displaced).unwrap());
+        let path = f.path.clone();
+        io.after_next_aside_move(move || fs::write(&path, &primary).unwrap());
+
+        assert!(
+            matches!(f.session.flush(), Err(SessionError::Io(message)) if message.contains("previous vault is kept"))
+        );
+        assert_eq!(f.disk(), v(&["At primary", "first"]));
+        let copies = crate::displaced::list(
+            &crate::displaced::targets(Some(f.path.clone()), None),
+            &[],
+            None,
+        );
+        assert_eq!(copies.count, 1);
+        assert_eq!(
+            fs::read(f.path.with_file_name(&copies.copies[0].name)).unwrap(),
+            original
+        );
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(f.disk(), v(&["At primary", "Mine", "first"]));
+        assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
+    fn primary_move_aside_hides_the_absence_from_status_and_serializes_vault_operations() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        let (entered, aside) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        io.after_next_aside_move(move || {
+            entered.send(()).unwrap();
+            proceed.recv_timeout(HELPER_TIMEOUT).unwrap();
+        });
+        let saving = f.session.clone();
+        let first = std::thread::spawn(move || saving.flush());
+        aside.recv_timeout(HELPER_TIMEOUT).unwrap();
+        assert!(!f.path.exists(), "the real file was moved aside");
+        let status = f.session.status().file_status;
+        let watcher = f.session.clone();
+        let second = f.session.clone();
+        let creator = f.session.clone();
+        let path = f.path.clone();
+        let (done, completed) = mpsc::channel();
+        let watcher_done = done.clone();
+        let second_done = done.clone();
+        let check = std::thread::spawn(move || {
+            watcher_done
+                .send(watcher.check_external_change().map(|_| ()))
+                .unwrap();
+        });
+        let flush = std::thread::spawn(move || {
+            second_done.send(second.flush()).unwrap();
+        });
+        let create = std::thread::spawn(move || {
+            done.send(creator.create_vault_with(&path, pw("other"), fast_database("Other")))
+                .unwrap();
+        });
+        let early = completed.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(
+            early.is_err(),
+            "an operation completed while the path was absent"
+        );
+        first.join().unwrap().unwrap();
+        for task in [check, flush, create] {
+            task.join().unwrap();
+        }
+        let outcomes: Vec<_> = completed.try_iter().collect();
+        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 2);
+        assert!(outcomes.contains(&Err(SessionError::AlreadyExists)));
+        assert!(matches!(
+            status,
+            crate::vault_files::VaultFileStatus::Connected { .. }
+        ));
+        assert_eq!(f.disk(), v(&["Mine", "first"]));
+    }
+
+    /// Opening another vault holds the write slot during its read and KDF. An edit made then must
+    /// show as unsaved and reach disk on the ordinary debounce when that open fails.
+    #[test]
+    fn an_edit_during_a_failed_open_is_saved_on_the_normal_debounce() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        let other = another_vault(&f);
+        io.arm_on(GateOp::Read);
+        let opening = f.session.clone();
+        let open = std::thread::spawn(move || opening.open_vault(&other, pw("wrong")));
+        io.wait_entered();
+        f.add("meanwhile").unwrap();
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first"]), "the write slot is taken");
+        io.release();
+        assert_eq!(open.join().unwrap(), Err(SessionError::WrongPassword));
+        assert_eq!(f.state(), SaveState::Pending);
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first", "meanwhile"]));
+        assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
+    fn a_failed_open_reports_unsaved_edits_before_the_original_debounce() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        let other = another_vault(&f);
+        io.arm_on(GateOp::Read);
+        let opening = f.session.clone();
+        let open = std::thread::spawn(move || opening.open_vault(&other, pw("wrong")));
+        io.wait_entered();
+        f.add("meanwhile").unwrap();
+        io.release();
+        assert_eq!(open.join().unwrap(), Err(SessionError::WrongPassword));
+        assert_eq!(f.state(), SaveState::Pending);
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first", "meanwhile"]));
+        assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
+    fn unlock_waits_for_a_locked_retry_in_the_move_aside_window() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        io.fail_write_atomic(ErrorKind::PermissionDenied);
+        f.session.lock(LockReason::Manual);
+        io.heal();
+        let (entered, aside) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        io.after_next_aside_move(move || {
+            entered.send(()).unwrap();
+            proceed.recv_timeout(HELPER_TIMEOUT).unwrap();
+        });
+        let retry = f.session.clone();
+        let writing = std::thread::spawn(move || retry.flush());
+        aside.recv_timeout(HELPER_TIMEOUT).unwrap();
+        assert!(!f.path.exists());
+        let unlocking = f.session.clone();
+        let (done, completed) = mpsc::channel();
+        let unlocking = std::thread::spawn(move || done.send(unlocking.unlock(pw("pw"))).unwrap());
+        let early = completed.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(early.is_err());
+        writing.join().unwrap().unwrap();
+        unlocking.join().unwrap();
+        completed.try_recv().unwrap().unwrap();
+        assert_eq!(f.titles(), v(&["Mine", "first"]));
+    }
+
+    #[test]
     fn background_merge_result_is_kept_and_saved() {
         let f = setup();
         let log = record(&f.session);
@@ -1542,6 +1890,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_recovery_encode_does_not_discard_live_edits() {
+        let f = setup();
+        f.add("unsaved").unwrap();
+        let original = f.session.with_db(|db| db.root.created).unwrap();
+        f.session
+            .touch(|db, _| db.root.created = Timestamp(i64::MAX))
+            .unwrap();
+
+        f.session.lock(LockReason::Manual);
+        assert_eq!(f.session.status().state, SessionState::Unlocked);
+        assert_eq!(f.state(), SaveState::Failed);
+        assert_eq!(f.titles(), v(&["first", "unsaved"]));
+        assert_eq!(f.disk(), v(&["first"]));
+
+        f.session.touch(|db, _| db.root.created = original).unwrap();
+        f.session.lock(LockReason::Manual);
+        assert_eq!(f.session.status().state, SessionState::Locked);
+        assert_eq!(f.disk(), v(&["first", "unsaved"]));
+    }
+
+    #[test]
     fn failed_save_on_lock_is_saved_by_the_next_unlock() {
         let (f, io) = failing_setup();
         f.add("A").unwrap();
@@ -1685,6 +2054,244 @@ mod tests {
             "{states:?}"
         );
         assert_eq!(f.disk(), v(&["A", "first"]));
+    }
+
+    const MB: usize = 1_000_000;
+
+    /// An entry `title` with one attachment of `MB` bytes of its own.
+    fn big_entry(title: &str, at: i64) -> Entry {
+        let mut e = Entry::new(Timestamp(at));
+        e.set_field("Title", title, false);
+        e.attachments.push(mypass_kdbx::Attachment {
+            name: "file".into(),
+            data: vec![title.len() as u8; MB],
+            protected: false,
+        });
+        e
+    }
+
+    fn add_big(f: &Fx, title: &str) -> Result<uuid::Uuid, SessionError> {
+        f.session.mutate(|db, now| {
+            let e = big_entry(title, now.0);
+            let id = e.uuid;
+            let root = db.root_id();
+            db.add_entry(root, e, now)?;
+            Ok(id)
+        })
+    }
+
+    /// The vault holds `first`; this session adds `mine`, another device `theirs`. Each side
+    /// fits the limit, their merge does not.
+    fn oversized_merge() -> (Fx, uuid::Uuid) {
+        let f = setup();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+        let mine = add_big(&f, "mine").unwrap();
+        let (mut file, mut db) = VaultFile::open(&f.path, &pw("pw")).unwrap();
+        let root = db.root_id();
+        db.add_entry(root, big_entry("theirs", T0 + 1), Timestamp(T0 + 1))
+            .unwrap();
+        assert_eq!(file.save(&db, &pw("pw")).unwrap(), SaveOutcome::Saved);
+        (f, mine)
+    }
+
+    fn assert_too_large(f: &Fx, disk: &[u8]) {
+        let save = f.session.status().save;
+        assert_eq!(save.state, SaveState::Failed);
+        assert_eq!(
+            save.error_code,
+            Some(crate::app_core::ErrorCode::VaultTooLarge)
+        );
+        assert_eq!(f.session.with_db(titles).unwrap(), ["first", "mine"]);
+        assert_eq!(fs::read(&f.path).unwrap(), disk, "their version is intact");
+    }
+
+    #[test]
+    fn an_edit_that_would_not_reopen_is_refused_and_changes_nothing() {
+        let f = setup();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+        let id = add_big(&f, "mine").unwrap();
+        f.session.flush().unwrap();
+        let disk = fs::read(&f.path).unwrap();
+        // A second entry, and a history snapshot of the first: both repeat the bytes.
+        assert_eq!(add_big(&f, "more"), Err(SessionError::VaultTooLarge));
+        let edited = f.session.mutate(|db, now| {
+            Ok(db.update_entry(id, now, |e| e.set_field("Title", "renamed", false))?)
+        });
+        assert_eq!(edited, Err(SessionError::VaultTooLarge));
+        assert_eq!(f.session.with_db(titles).unwrap(), ["first", "mine"]);
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        f.session.flush().unwrap();
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Small edits and deletions still work.
+        f.add("small").unwrap();
+        f.session.flush().unwrap();
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "mine", "small"]);
+    }
+
+    #[test]
+    fn an_open_vault_over_the_write_limit_can_edit_back_under_it() {
+        let f = setup();
+        let old = add_big(&f, "old").unwrap();
+        let second = add_big(&f, "second").unwrap();
+        add_big(&f, "keep").unwrap();
+        f.session.flush().unwrap();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+
+        assert_eq!(add_big(&f, "too much"), Err(SessionError::VaultTooLarge));
+        assert_eq!(f.titles(), v(&["first", "keep", "old", "second"]));
+        for id in [old, second] {
+            f.session
+                .mutate(|db, _| {
+                    db.root.entries.retain(|entry| entry.uuid != id);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        f.session.flush().unwrap();
+        assert_eq!(f.disk(), v(&["first", "keep"]));
+    }
+
+    #[test]
+    fn an_oversized_merge_on_save_never_overwrites_the_other_version() {
+        let (f, mine) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        assert_too_large(&f, &disk);
+        // The retry timer, the external check and another flush meet the same refusal.
+        f.clock.advance(PENDING_RETRY);
+        assert_too_large(&f, &disk);
+        assert_eq!(
+            f.session.check_external_change(),
+            Err(SessionError::VaultTooLarge)
+        );
+        assert_too_large(&f, &disk);
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        assert_too_large(&f, &disk);
+        // Deleting enough lets the next retry merge and save both sides.
+        f.session
+            .mutate(|db, now| {
+                db.delete_entry(mine, now)?;
+                db.delete_entry(mine, now)?;
+                Ok(())
+            })
+            .unwrap();
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "theirs"]);
+    }
+
+    #[test]
+    fn an_oversized_merge_survives_lock_and_unlock() {
+        let (f, _) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        f.session.lock(LockReason::Manual);
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Both versions are safe, and the user still gets into the vault.
+        f.session.unlock(pw("pw")).unwrap();
+        assert_too_large(&f, &disk);
+        f.session.lock(LockReason::Manual);
+        f.session.unlock(pw("pw")).unwrap();
+        assert_too_large(&f, &disk);
+        f.session.set_size_limit(u64::MAX);
+        f.session.flush().unwrap();
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "mine", "theirs"]);
+    }
+
+    /// This session moves a group to the deepest allowed level while another device adds an entry
+    /// whose history has custom data to it. Each side can be read back, their merge nests one
+    /// element too deep (the merge itself caps only the groups).
+    #[test]
+    fn a_merge_too_deep_to_be_saved_is_refused_and_keeps_both_versions() {
+        fn chain(db: &mut Database, mut parent: uuid::Uuid, levels: usize) -> uuid::Uuid {
+            for _ in 0..levels {
+                let group = mypass_kdbx::Group::new("g", Timestamp(T0));
+                let id = group.uuid;
+                db.add_group(parent, group, Timestamp(T0)).unwrap();
+                parent = id;
+            }
+            parent
+        }
+        let f = setup();
+        let (bottom, moved) = f
+            .session
+            .mutate(|db, _| {
+                let root = db.root_id();
+                Ok((chain(db, root, 91), chain(db, root, 1)))
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        let (mut file, mut db) = VaultFile::open(&f.path, &pw("pw")).unwrap();
+        let mut entry = Entry::new(Timestamp(T0));
+        let mut old = entry.clone();
+        old.custom_data.push(mypass_kdbx::CustomDataItem {
+            key: "k".into(),
+            value: "v".into(),
+            last_modified: None,
+        });
+        entry.history.push(old);
+        db.add_entry(moved, entry, Timestamp(T0)).unwrap();
+        assert_eq!(file.save(&db, &pw("pw")).unwrap(), SaveOutcome::Saved);
+        let disk = fs::read(&f.path).unwrap();
+        f.session
+            .mutate(|db, now| Ok(db.move_group(moved, bottom, now)?))
+            .unwrap();
+
+        assert!(f.session.flush().is_err());
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        let encodes = || f.session.with_db(|db| db.save(&pw("pw")).is_ok()).unwrap();
+        assert!(encodes(), "the live vault still saves and locks");
+        f.session.lock(LockReason::Manual);
+        assert!(!f.session.is_unlocked());
+        f.session.unlock(pw("pw")).unwrap();
+        assert!(encodes(), "the kept edits are live again");
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Moving the group back up lets both sides merge.
+        f.session
+            .mutate(|db, now| {
+                let root = db.root_id();
+                Ok(db.move_group(moved, root, now)?)
+            })
+            .unwrap();
+        f.session.flush().unwrap();
+        assert_ne!(fs::read(&f.path).unwrap(), disk);
+    }
+
+    #[test]
+    fn a_merge_must_fit_even_if_the_live_vault_is_already_too_deep() {
+        let f = setup();
+        f.add("mine").unwrap();
+        // Model a live vault whose preserved XML makes it too deep to write back.
+        f.session
+            .touch(|db, _| {
+                db.meta.extra.push(mypass_kdbx::RawXml(format!(
+                    "{}<Leaf/>{}",
+                    "<Extra>".repeat(98),
+                    "</Extra>".repeat(98)
+                )));
+            })
+            .unwrap();
+        external_add(&f.path, "theirs", T0);
+        let disk = fs::read(&f.path).unwrap();
+
+        assert_eq!(
+            f.session.check_external_change(),
+            Err(SessionError::InvalidInput("XML depth".into()))
+        );
+        assert_eq!(f.state(), SaveState::Failed);
+        assert_eq!(f.titles(), v(&["first", "mine"]));
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+    }
+
+    #[test]
+    fn quitting_with_an_oversized_merge_keeps_the_edits_as_a_copy() {
+        let (f, _) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        f.session.begin_quit();
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        let copy = f.session.keep_unsaved_for_quit().unwrap().unwrap();
+        assert_eq!(disk_titles(&copy, "pw"), ["first", "mine"]);
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
     }
 
     #[test]
@@ -2168,6 +2775,20 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_copy_does_not_replace_another_operations_temporary_file() {
+        let (f, _) = lock_with_kept_edits_and_external_change();
+        let vault_id = f.session.vault_id().unwrap();
+        let folder = f.session.0.backups.ensure_folder(&vault_id).unwrap();
+        let secs = f.session.now().0;
+        let other_temp = folder.join(format!(".{UNSAVED_COPY_PREFIX}{secs}.tmp"));
+        fs::write(&other_temp, b"other recovery in progress").unwrap();
+
+        let written = f.session.keep_unsaved_copy().unwrap();
+        assert_eq!(disk_titles(&written, "pw"), v(&["A", "first"]));
+        assert_eq!(fs::read(other_temp).unwrap(), b"other recovery in progress");
+    }
+
+    #[test]
     fn unsaved_copy_goes_through_the_file_io_seam() {
         let (f, io) = lock_with_kept_edits_and_external_change();
         let other = another_vault(&f);
@@ -2294,6 +2915,77 @@ mod tests {
                 .unwrap_or(false)
         }));
         assert_ne!(fs::read(&f.path).unwrap(), before);
+    }
+
+    #[test]
+    fn backup_restore_cannot_land_in_a_vault_opened_during_flush() {
+        let f = setup();
+        let other = another_vault(&f);
+        let original = fs::read(&other).unwrap();
+        let session = f.session.weak();
+        let switched_path = other.clone();
+        let switch = std::sync::atomic::AtomicBool::new(true);
+        f.session.add_observer(Arc::new(move |event| {
+            if matches!(event, SessionEvent::SaveChanged(save) if save.state == SaveState::Idle)
+                && switch.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                VaultSession(session.upgrade().unwrap())
+                    .open_vault(&switched_path, pw("x"))
+                    .unwrap();
+            }
+        }));
+        f.add("flush me").unwrap();
+
+        assert_eq!(
+            f.session.restore_from_backup(&vault_bytes(&["old"], "pw")),
+            Err(SessionError::ChangedOnDisk)
+        );
+        assert_eq!(
+            f.session.vault_path(),
+            Some(fs::canonicalize(&other).unwrap())
+        );
+        assert_eq!(fs::read(&other).unwrap(), original);
+        assert_eq!(f.disk(), v(&["first", "flush me"]));
+    }
+
+    #[test]
+    fn backup_restore_does_not_replace_an_external_write_after_flush() {
+        let f = setup();
+        let path = f.path.clone();
+        let competitor = vault_bytes(&["external"], "pw");
+        let expected = competitor.clone();
+        let replace = std::sync::atomic::AtomicBool::new(true);
+        f.session.add_observer(Arc::new(move |event| {
+            if matches!(event, SessionEvent::SaveChanged(save) if save.state == SaveState::Idle)
+                && replace.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                fs::write(&path, &competitor).unwrap();
+            }
+        }));
+        f.add("flush me").unwrap();
+
+        assert_eq!(
+            f.session.restore_from_backup(&vault_bytes(&["old"], "pw")),
+            Err(SessionError::ChangedOnDisk)
+        );
+        assert_eq!(fs::read(&f.path).unwrap(), expected);
+    }
+
+    #[test]
+    fn backup_restore_refuses_edits_while_the_replacement_is_in_flight() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        io.arm();
+        let session = f.session.clone();
+        let restore =
+            std::thread::spawn(move || session.restore_from_backup(&vault_bytes(&["old"], "pw")));
+        io.wait_entered();
+        let edit = f.add("edit during restore");
+        io.release();
+        assert_eq!(edit, Err(SessionError::ChangedOnDisk));
+        restore.join().unwrap().unwrap();
+        assert_eq!(f.titles(), v(&["old"]));
+        assert_eq!(f.disk(), v(&["old"]));
     }
 
     #[test]

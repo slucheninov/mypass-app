@@ -9,7 +9,10 @@
   import { t } from "../../lib/i18n/index.svelte";
   import { lockGuard } from "../../lib/lock-guard";
   import { toasts } from "../../lib/stores/toasts.svelte";
-  import Button from "../../lib/ui/Button.svelte";
+  import AddRow from "../../lib/ui/AddRow.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import Icon from "../../lib/ui/Icon.svelte";
+  import IconButton from "../../lib/ui/IconButton.svelte";
 
   let {
     model = $bindable(),
@@ -50,63 +53,51 @@
   const size = (bytes: number | null) => (bytes === null ? "" : formatBytes(bytes));
 </script>
 
-<div class="files">
-  <div><Button onclick={add}>{t("Add files…")}</Button></div>
+{#snippet row(name: string, bytes: number | null, remove: () => void)}
+  <li>
+    <span class="glyph"><Icon name="paperclip" /></span>
+    <span class="name">{name}</span>
+    <span class="size">{size(bytes)}</span>
+    <IconButton icon="trash" label={t("Remove")} onclick={remove} />
+  </li>
+{/snippet}
+
+<Card label={t("Files")} note={t("8 files per item, 5 MB each")}>
   {#if existing.length + picked.length > 0}
     <ul aria-label={t("Attachments")}>
-      {#each existing as file (file.name)}
-        <li>
-          <span class="name">{file.name}</span>
-          <span class="size">{size(file.size)}</span>
-          <Button variant="plain" onclick={() => removeExisting(file.name)}>{t("Remove")}</Button>
-        </li>
-      {/each}
-      {#each picked as file (file.token)}
-        <li>
-          <span class="name">{file.name}</span>
-          <span class="size">{size(file.size)}</span>
-          <Button variant="plain" onclick={() => removeQueued(file.token)}>{t("Remove")}</Button>
-        </li>
-      {/each}
+      {#each existing as file (file.name)}{@render row(file.name, file.size, () => removeExisting(file.name))}{/each}
+      {#each picked as file (file.token)}{@render row(file.name, file.size, () => removeQueued(file.token))}{/each}
     </ul>
   {/if}
   {#if error}<p class="error" role="alert" tabindex="-1">{error}</p>{/if}
-  <p class="hint">{t("8 files per item, 5 MB each")}</p>
-</div>
+  <AddRow label={t("Add files…")} onclick={add} />
+</Card>
 
 <style>
-  .files {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
   li {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 0;
-    border-bottom: var(--sep);
+    min-height: 44px;
+    padding: 4px 8px 4px 14px;
+  }
+  .glyph {
+    display: flex;
+    flex: none;
+    color: var(--accent);
   }
   .name {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .size,
-  .hint {
+  .size {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
-  .hint,
   .error {
     margin: 0;
-  }
-  .error {
+    padding: 10px 14px;
     color: var(--danger);
   }
 </style>

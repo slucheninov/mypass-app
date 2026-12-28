@@ -72,13 +72,14 @@ pub enum Category {
     Favorites,
     Codes,
     Passkeys,
-    SignIn,
-    Addresses,
-    People,
+    Security,
+    Logins,
     Cards,
+    People,
+    Addresses,
     Notes,
     Files,
-    Security,
+    SignIn,
     Deleted,
 }
 
@@ -172,13 +173,20 @@ pub struct EntrySummary {
     pub has_passkey: bool,
     pub attachment_count: u32,
     /// Unix milliseconds.
+    pub created: f64,
+    /// Unix milliseconds.
     pub modified: f64,
+    /// Unix milliseconds; when a field was last copied or filled.
+    pub accessed: f64,
     pub group_id: String,
     pub in_recycle_bin: bool,
     pub flags: Vec<SecurityFlag>,
     /// The social sign-in method remembered on the entry (a list badge), absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_provider: Option<SignInProvider>,
+    /// What a card row shows, present for Card entries only. Never the full number or the CVV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardDto>,
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
@@ -207,6 +215,20 @@ pub struct DuplicateMemberDto {
     pub revision: String,
 }
 
+/// Which parts of two possible duplicates differ, for the parts whose values a detail withholds.
+/// Never a value: the webview reveals one with `entry_reveal`, after an explicit click.
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateDifferencesDto {
+    pub password: bool,
+    pub totp: bool,
+    pub passkey: bool,
+    pub notes: bool,
+    pub attachments: bool,
+    /// The names of the custom fields that differ or that only one of the two has.
+    pub custom_fields: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryMergeRequest {
@@ -217,12 +239,20 @@ pub struct EntryMergeRequest {
     pub donor_revision: String,
 }
 
-/// `count` is `None` for `Security`: the sidebar shows an em dash instead of a number.
+/// A comparison read is authorized for the exact entry version selected for review.
+#[derive(Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateEntryVersion {
+    pub session_ref: String,
+    pub revision: String,
+}
+
+/// `count` of `Security` is the number of logins with at least one warning.
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryCount {
     pub category: Category,
-    pub count: Option<u32>,
+    pub count: u32,
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
@@ -408,8 +438,46 @@ pub struct LinkedAddressDto {
 pub struct CardDto {
     pub holder: String,
     pub number_last4: String,
-    pub expiry: String,
+    /// The payment network by number prefix, absent when the prefix is unknown.
+    pub brand: Option<String>,
+    /// Whether an expiry is stored. When `expires` is absent too, its text is not a date and can
+    /// hold anything (an imported field), so it leaves only through a reveal.
+    pub has_expiry: bool,
+    /// The expiry as a month, absent when the text is empty or no expiry date. The card is good
+    /// through the end of that month; the UI compares it with the local date.
+    pub expires: Option<CardExpiryDto>,
+    pub has_number: bool,
     pub has_cvv: bool,
+}
+
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CardExpiryDto {
+    /// 1 to 12.
+    pub month: u8,
+    /// Four digits.
+    pub year: u16,
+}
+
+/// An address or a person as the lines of one text block, the way it is written on an envelope.
+/// `FieldRef::Block` copies exactly these lines. The parts are stored protected, so the lines are
+/// a secret copy: they wipe on drop and `Debug` prints nothing.
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Default)]
+#[serde(transparent)]
+pub struct TextBlock(pub Vec<String>);
+
+impl Drop for TextBlock {
+    fn drop(&mut self) {
+        for line in &mut self.0 {
+            line.zeroize();
+        }
+    }
+}
+
+impl std::fmt::Debug for TextBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TextBlock").finish_non_exhaustive()
+    }
 }
 
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Debug)]
@@ -484,12 +552,18 @@ pub struct EntryDetailDto {
     /// The person's linked Address entries that still exist outside the recycle bin, in the
     /// person's order (missing and deleted ones are skipped). Empty for every other type.
     pub person_addresses: Vec<LinkedAddressDto>,
+    /// The formatted address or person; empty for every other type.
+    pub block: TextBlock,
     pub card: Option<CardDto>,
     pub has_notes: bool,
     pub custom_fields: Vec<CustomFieldDto>,
     pub attachments: Vec<AttachmentMeta>,
     pub history_count: u32,
     pub in_recycle_bin: bool,
+    /// The warnings of a live login; empty for a deleted entry.
+    pub flags: Vec<SecurityFlag>,
+    /// The titles of the other live logins with the same password, A to Z.
+    pub reused_with: Vec<String>,
     /// The social sign-in method remembered on the entry, absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInDto>,
@@ -506,11 +580,13 @@ pub struct SignInDto {
 }
 
 /// A TOTP display value (the code is meant to be shown, the secret never leaves Rust).
-#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TotpDto {
     pub code: String,
-    pub seconds_remaining: u32,
+    /// The moment the code stops being the current one, Unix milliseconds.
+    pub expires_at: f64,
+    /// Seconds.
     pub period: u32,
 }
 
@@ -518,7 +594,7 @@ impl std::fmt::Debug for TotpDto {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TotpDto")
             .field("code", &"<redacted>")
-            .field("seconds_remaining", &self.seconds_remaining)
+            .field("expires_at", &self.expires_at)
             .field("period", &self.period)
             .finish()
     }
@@ -668,6 +744,10 @@ pub struct EntryEditModel {
     /// passkey stored after the editor opened (a browser replace) is never removed unseen.
     #[serde(default)]
     pub passkey_ref: Option<String>,
+    /// Present only on a browser password update. The editor may save it only in the same
+    /// unlocked session that approved the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_update_session: Option<String>,
     /// The user explicitly chose to bring this deleted entry back: when it sits in the recycle
     /// bin, a save is refused unless this is set, and then it moves the entry to `group_id`.
     #[serde(default)]
@@ -743,14 +823,26 @@ pub enum FieldRef {
     Username,
     Password,
     Url,
-    UrlAt { index: u32 },
+    UrlAt {
+        index: u32,
+    },
     NotesBody,
     CardNumber,
+    CardHolder,
+    CardExpiry,
     CardCvv,
-    Address { name: String },
-    Person { name: String },
+    Address {
+        name: String,
+    },
+    Person {
+        name: String,
+    },
+    /// The whole address or person as formatted lines (`EntryDetailDto::block`).
+    Block,
     Totp,
-    Custom { key: String },
+    Custom {
+        key: String,
+    },
 }
 
 /// One earlier version of an entry. `index` 0 is the newest; `changed_fields` names what the next
@@ -984,12 +1076,12 @@ mod tests {
     fn wipe_clears_the_totp_code() {
         let mut t = TotpDto {
             code: "123456".into(),
-            seconds_remaining: 12,
+            expires_at: 12_000.0,
             period: 30,
         };
         t.wipe();
         assert!(t.code.is_empty());
-        assert_eq!((t.seconds_remaining, t.period), (12, 30));
+        assert_eq!((t.expires_at, t.period), (12_000.0, 30));
     }
 
     #[test]
@@ -1013,7 +1105,7 @@ mod tests {
         address.address_line1 = "221B Baker Street".into();
         let totp = TotpDto {
             code: "482913".into(),
-            seconds_remaining: 12,
+            expires_at: 12_000.0,
             period: 30,
         };
         let secret_text = SecretText::new(Zeroizing::new("reveal-me-pw".to_owned()));

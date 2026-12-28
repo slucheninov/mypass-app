@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/svelte";
+import { act, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../lib/api";
 import type { BrowserDiagnosticsDto_Serialize, BrowserStatus_Serialize } from "../../lib/bindings";
 import { setLanguage } from "../../lib/i18n/index.svelte";
 import { browser } from "../../lib/stores/browser.svelte";
@@ -227,6 +228,35 @@ describe("Browser pane", () => {
     expect(within(panel()).queryByText("Brave")).toBeNull();
   });
 
+  it("a late repair result cannot replace the registrations after relocking", async () => {
+    const user = userEvent.setup();
+    const { fake } = await open({ canReinstallHost: true });
+    type Registrations = BrowserStatus_Serialize["registrations"];
+    let reply!: (registrations: Registrations) => void;
+    const pending = new Promise<Registrations>((resolve) => (reply = resolve));
+    fake.handlers.browserReinstallHost = () => pending;
+    const reinstall = vi.spyOn(api, "browserReinstallHost");
+    await user.click(await screen.findByRole("button", { name: "Repair" }));
+    const repairing = reinstall.mock.results[0]?.value;
+    reinstall.mockRestore();
+    expect(repairing).toBeDefined();
+    expect(calls(fake, "browserReinstallHost")).toHaveLength(1);
+
+    await act(() => fake.handlers.vaultLock({}));
+    await screen.findByTestId("settings-locked");
+    fake.state.browser = status({ registrations: [{ id: "chrome", display: "Current registration", state: "ok", manifestPath: null, detail: null }] });
+    await act(() => fake.handlers.vaultUnlock({ password: fake.state.masterPassword }));
+    await screen.findByText("Current registration");
+
+    await act(async () => {
+      reply([{ id: "edge", display: "Old registration", state: "ok", manifestPath: null, detail: null }]);
+      await repairing;
+    });
+    expect(browser.status?.registrations.map((item) => item.display)).toEqual(["Current registration"]);
+    expect(screen.queryByText("Old registration")).toBeNull();
+    expect(screen.getByText("Current registration")).toBeTruthy();
+  });
+
   it("pairing_store_failure_offers_a_confirmed_reset", async () => {
     const user = userEvent.setup();
     const { fake } = await open({ listening: false, pairingStoreFailed: true });
@@ -375,5 +405,62 @@ describe("BrowserHelpSheet", () => {
       expect((uk as Record<string, string>)[k], `uk ${k}`).toBeTruthy();
       expect((ru as Record<string, string>)[k], `ru ${k}`).toBeTruthy();
     }
+  });
+});
+
+describe("passkey proxy", () => {
+  const toggle = () => screen.getByRole("switch", { name: "Use MyPass for Chrome passkeys" });
+
+  it("settings_passkey_toggle_defaults_on_and_calls_settings_update", async () => {
+    const user = userEvent.setup();
+    const { fake } = await open();
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle());
+    expect(calls(fake, "settingsUpdate").map((c) => c.args.patch)).toEqual([{ passkeyProxyEnabled: false }]);
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+  });
+
+  it("settings_toggle_helper_text_switches_with_state", async () => {
+    const user = userEvent.setup();
+    await open();
+    expect(screen.getByText(/^Reopen the MyPass browser extension to apply this setting/)).toBeTruthy();
+    await user.click(toggle());
+    await waitFor(() => expect(screen.getByText(/^Turn this on to save and use passkeys in MyPass/)).toBeTruthy());
+    expect(screen.queryByText(/^Reopen the MyPass browser extension to apply/)).toBeNull();
+  });
+
+  it("settings_toggle_follows_settings_changed_event", async () => {
+    const { fake } = await open();
+    await fake.changeSettings({ passkeyProxyEnabled: false });
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+    await fake.changeSettings({ passkeyProxyEnabled: true });
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("folded diagnostics", () => {
+  const report = async (over: Partial<BrowserDiagnosticsDto_Serialize>) => {
+    await open({ paired: [{ id: "b1", label: "Chrome (Work)", createdAt: CONNECTED, diagnostics: diagnostics(over) }] });
+    const summary = await screen.findByText("Last browser check");
+    return summary.closest("details") as HTMLDetailsElement;
+  };
+
+  it("a_report_with_nothing_to_fix_is_folded", async () => {
+    expect((await report({})).open).toBe(false);
+  });
+
+  it.each([
+    ["an_enabled_manager", { enabledManagers: ["Bitwarden"] }],
+    ["an_attachment_error", { proxyState: "attachment-error" }],
+    ["a_lost_pairing", { proxyState: "unpaired" }],
+  ])("%s_opens_the_report", async (_name, over) => {
+    expect((await report(over)).open).toBe(true);
+  });
+
+  it("a_failed_registration_is_an_alert_outside_the_fold", async () => {
+    await open({ registrations: [{ id: "edge", display: "Microsoft Edge", state: "error", manifestPath: null, detail: "denied" }] });
+    const alert = await within(panel()).findByRole("alert");
+    expect(alert.textContent).toContain("Microsoft Edge: denied");
+    expect(alert.closest("details")).toBeNull();
   });
 });

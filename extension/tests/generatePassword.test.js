@@ -487,6 +487,12 @@ const { resolveApplyFillTargets } = require(path.join(__dirname, '..', 'content.
 }
 
 {
+  const fresh = fakeInput({ type: 'password', autocomplete: 'new-password' });
+  const targets = resolveApplyFillTargets({ type: 'applyFill' }, null, fakeRoot([fresh]));
+  assert.strictEqual(targets.passwordInput, null, 'a saved Login cannot fill a signup password');
+}
+
+{
   // Three unlabelled password fields — no autocomplete attributes at all, so
   // isNewPasswordCandidate falls back to "any field after the first".
   const first = fakeInput({ type: 'password' });

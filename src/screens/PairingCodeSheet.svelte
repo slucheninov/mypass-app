@@ -8,6 +8,7 @@
   import { t } from "../lib/i18n/index.svelte";
   import { browser } from "../lib/stores/browser.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
   import Modal from "../lib/ui/Modal.svelte";
 
   onMount(() => browser.watchPairing());
@@ -34,9 +35,9 @@
 </script>
 
 {#if challenge}
-  <Modal open={true} title={t("Pairing code")} backdropCloses={false} focusDialog onclose={() => void browser.cancelPairing()}>
+  <Modal open={true} title={t("Pairing code")} subtitle={challenge.browser} width={380} backdropCloses={false} focusDialog onclose={() => void browser.cancelPairing()}>
+    {#snippet icon()}<span class="tile"><Icon name="browser" size={20} /></span>{/snippet}
     <p class="code" data-testid="pairing-code">{grouped}</p>
-    <p class="browser">{challenge.browser}</p>
     <p class="hint">
       {#if remaining === null}
         {t("Enter this code in the MyPass browser extension.")}
@@ -51,23 +52,32 @@
 {/if}
 
 <style>
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--selected-tint);
+    color: var(--accent);
+  }
   .code {
-    margin: 4px 0 8px;
-    font-family: var(--mono, ui-monospace, monospace);
-    font-size: 40px;
+    margin: 0 0 var(--space-6);
+    padding: var(--space-6) 0;
+    border-radius: var(--radius-card);
+    background: var(--hover);
+    font-family: var(--mono);
+    font-size: 38px;
     font-weight: 600;
     letter-spacing: 0.08em;
+    line-height: 1.2;
     text-align: center;
     user-select: text;
-  }
-  .browser {
-    margin: 0 0 8px;
-    text-align: center;
-    font-weight: 600;
+    -webkit-user-select: text;
   }
   .hint {
     margin: 0;
-    text-align: center;
     color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
 </style>

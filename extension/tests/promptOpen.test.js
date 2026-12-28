@@ -70,6 +70,9 @@ global.chrome = {
     },
     onRemoved: { addListener: (fn) => { tabRemovedListeners.push(fn); } }
   },
+  webNavigation: {
+    getFrame: async () => ({ documentId: 'DOC-1', url: 'https://login.example.com/signin' }),
+  },
   windows: {
     get: async () => ({ focused: behavior.windowFocused }),
     create: async (opts) => {
@@ -216,6 +219,88 @@ function dispatch(message, sender) {
   assert.strictEqual(log.popup.length, 0, 'an unfocused window does not get a popup');
   behavior.windowFocused = true;
 
+
+  // Ordinary login comparison leaves a toolbar fallback without opening browser UI. Repeated requests
+  // inside the per-tab throttle do not cause another bridge check or replace the pending update.
+  session = {};
+  resetLogs();
+  behavior.openPopup = 'ok';
+  behavior.nativeReply = (msg) => msg.updateBinding
+    ? { type: 'saveProposalAccepted' } : { type: 'loginSaveNeeded', updateBinding: 'bound-update', vaultBinding: 'bound-vault' };
+  const evaluated = { ...loginRequest, evaluateLogin: true };
+  const loginTestClock = Date.now;
+  const submittedAt = loginTestClock();
+  Date.now = () => submittedAt;
+  const submitted = dispatch(evaluated, contentSender());
+  const repeated = dispatch({ ...evaluated, password: 'another-attempt' }, contentSender());
+  assert.deepStrictEqual(await Promise.all([submitted, repeated]), [{ type: 'ok' }, { type: 'ok' }]);
+  assert.strictEqual(log.native.length, 0, 'capture does not compare before the landing check');
+  Date.now = () => submittedAt + 650;
+  await dispatch({ type: 'loginLandingReady' }, contentSender());
+  await new Promise(setImmediate);
+  Date.now = loginTestClock;
+  assert.strictEqual(log.native.filter((msg) => msg.type === 'checkSubmittedLogin').length, 1);
+  assert.strictEqual(log.popup.length + log.windowsCreated.length, 0, 'comparison does not focus browser UI');
+  assert.ok(log.badge.includes('!'));
+  assert.ok(!JSON.stringify(session).includes(PASSWORD) && !JSON.stringify(session).includes('bound-update'));
+  const update = (await dispatch({ type: 'getPrompt', tabId: 7 }, uiSender)).prompt;
+  assert.strictEqual(update.updatePassword, true);
+  assert.ok(!JSON.stringify(update).includes(PASSWORD) && !JSON.stringify(update).includes('bound-update'));
+  assert.deepStrictEqual(await dispatch({ type: 'consumePrompt', promptId: update.id, action: 'save' }, uiSender),
+    { type: 'saveProposalAccepted' });
+  assert.strictEqual(log.native.at(-1).updateBinding, 'bound-update');
+  assert.strictEqual(log.native.at(-1).password, PASSWORD);
+
+  // Retyping the account after an inline fill forgets the selection, so a password typed for
+  // another account is never compared with the selected Login. Only the page's top frame may say so.
+  for (const [attempt, [editedId, senderOverride, forgotten]] of [
+    [null, {}, false],
+    [2, { frameId: 4 }, false],
+    [2, { documentId: 'earlier-document' }, false],
+    [1, {}, false],
+    [2, {}, true],
+  ].entries()) {
+    resetLogs();
+    behavior.nativeReply = (msg) => msg.type === 'fillCredential'
+      ? { type: 'credential', id: 'alice-entry', username: 'alice', password: '' } : { type: 'loginSaveUnchanged' };
+    const reply = behavior.tabReply;
+    behavior.tabReply = (msg) => msg.type === 'applyFill' ? { type: 'ok', usernameWritten: true } : reply(msg);
+    const at = loginTestClock() + 100_000 * (1 + attempt);
+    Date.now = () => at;
+    await dispatch({ type: 'fillCredential', id: 'alice-entry', url: loginRequest.url, inlineRequestId: 2,
+      rememberLoginStep: true }, contentSender());
+    await new Promise(setImmediate);
+    behavior.tabReply = reply;
+    if (editedId !== null) {
+      await dispatch({ type: 'loginSelectionEdited', inlineRequestId: editedId }, contentSender(senderOverride));
+    }
+    await dispatch({ ...evaluated, username: '' }, contentSender());
+    Date.now = () => at + 650;
+    await dispatch({ type: 'loginLandingReady' }, contentSender());
+    await new Promise(setImmediate);
+    Date.now = loginTestClock;
+    const check = log.native.find((msg) => msg.type === 'checkSubmittedLogin');
+    assert.ok(check);
+    assert.strictEqual(check.context.preference?.id, forgotten ? undefined : 'alice-entry', `edit case ${attempt}`);
+  }
+
+  // Inline unlock takes the active document to the action popup, or asks the desktop on refusal.
+  resetLogs();
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender());
+  assert.deepStrictEqual(log.popup, [{ windowId: 3 }]);
+  assert.ok(!log.native.some((msg) => msg.type === 'requestUnlock'));
+  const resolveTab = { type: 'resolveInlineUnlockTab', tabId: 7 };
+  assert.deepStrictEqual(await dispatch(resolveTab, contentSender()), { type: 'unavailable' });
+  assert.deepStrictEqual(await dispatch(resolveTab, uiSender),
+    { type: 'inlineUnlockTab', url: 'https://login.example.com/signin' });
+  assert.deepStrictEqual(await dispatch(resolveTab, uiSender), { type: 'unavailable' });
+  behavior.openPopup = 'reject';
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender());
+  assert.strictEqual(log.native.at(-1).type, 'requestUnlock');
+  resetLogs();
+  await dispatch({ type: 'requestInlineUnlock' }, contentSender({ documentId: undefined }));
+  assert.strictEqual(log.popup.length + log.native.length, 0);
+  behavior.openPopup = 'ok';
 
   // --- passive 2FA (page-load / mutation sweep, no gesture): badge only, never browser UI ---
   const SEED2 = 'KRSXG5CTMVRXEZLU';

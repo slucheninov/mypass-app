@@ -46,3 +46,8 @@ mypass-kdbx = { path = "../mypass-kdbx", features = ["test-util"] }
 # Verify passkey create responses independently of the encoder (signature and CBOR).
 p256.workspace = true
 ciborium.workspace = true
+
+[[example]]
+name = "browser-lab"
+path = "../../e2e/bridge.rs"
+required-features = ["server"]

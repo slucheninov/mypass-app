@@ -2,6 +2,7 @@
   import type { AppIcon, Theme } from "../../lib/bindings";
   import { t } from "../../lib/i18n/index.svelte";
   import { settings } from "../../lib/stores/settings.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import Segmented from "../../lib/ui/Segmented.svelte";
   import { applyPatch } from "./apply";
   import FormError from "./FormError.svelte";
@@ -24,12 +25,14 @@
   }
 </script>
 
-{#if settings.value}
-  <Row label={t("Theme")}>
-    <Segmented value={settings.value.theme} options={themes} label={t("Theme")} onchange={choose} />
-  </Row>
-  <Row label={t("App icon")}>
-    <Segmented value={settings.value.appIcon} options={themes} label={t("App icon")} onchange={chooseIcon} />
-  </Row>
-{/if}
 <FormError message={error} />
+{#if settings.value}
+  <Card label={t("Appearance")}>
+    <Row label={t("Theme")}>
+      <Segmented value={settings.value.theme} options={themes} label={t("Theme")} onchange={choose} />
+    </Row>
+    <Row label={t("App icon")}>
+      <Segmented value={settings.value.appIcon} options={themes} label={t("App icon")} onchange={chooseIcon} />
+    </Row>
+  </Card>
+{/if}

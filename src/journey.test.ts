@@ -67,8 +67,9 @@ describe("journeys", () => {
     await user.type(await screen.findByLabelText("Master password"), FIXTURE_MASTER_PASSWORD);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await screen.findByRole("listbox");
-    const names = within(screen.getByRole("group", { name: "Categories" })).getAllByRole("treeitem");
-    expect(names).toHaveLength(12);
+    const rows = (group: string) => within(screen.getByRole("group", { name: group })).getAllByRole("treeitem");
+    expect(rows("Categories")).toHaveLength(5);
+    expect(rows("Types")).toHaveLength(7);
     await waitFor(() => expect(options()).toHaveLength(nonBin(fake).length));
     expect(titles()).toContain("GitHub");
     await user.click(option(/GitHub/));
@@ -110,7 +111,7 @@ describe("journeys", () => {
     await menuItem(user, "New Entry", "New Login");
     await user.type(await screen.findByLabelText("Title"), "Bank");
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    const tabs = await screen.findByRole("tablist", { name: "Password Generator…" });
+    const tabs = await screen.findByRole("tablist", { name: "Password Generator" });
     await user.click(within(tabs.parentElement as HTMLElement).getByRole("button", { name: "Generate" }));
     await user.click(await screen.findByRole("button", { name: "Use password" }));
     const generated = (screen.getByLabelText("Password") as HTMLInputElement).value;
@@ -152,20 +153,23 @@ describe("journeys", () => {
     const { user } = await unlocked();
     render(SettingsApp);
     await user.selectOptions(await screen.findByRole("combobox", { name: "Language" }), "ru");
-    const labels = ["All", "Favorites", "Codes", "Passkeys", "Sign-in methods", "Addresses", "People", "Cards", "Notes", "Files", "Security", "Deleted"];
-    const group = screen.getByRole("group", { name: ru["Categories"] });
-    await waitFor(() => {
-      const shown = within(group)
-        .getAllByRole("treeitem")
-        .map((el) => (el.textContent ?? "").trim().replace(/\s+(\d+|—)$/, ""));
-      expect(shown).toEqual(labels.map((l) => (ru as Record<string, string>)[l]));
-    });
+    const ruText = ru as Record<string, string>;
+    const groups = {
+      Categories: ["All items", "Favorites", "Codes", "Passkeys", "Security"],
+      Types: ["Logins", "Cards", "People", "Addresses", "Notes", "Files", "Sign-in methods"],
+    };
+    for (const [name, labels] of Object.entries(groups)) {
+      const group = await screen.findByRole("group", { name: ruText[name] });
+      const shown = within(group).getAllByRole("treeitem").map((el) => el.querySelector(".name")?.textContent?.trim());
+      expect(shown).toEqual(labels.map((l) => ruText[l]));
+    }
+    expect(within(screen.getByTestId("vault-footer")).getByRole("button", { name: new RegExp(`^${ruText["Deleted"]}`) })).toBeTruthy();
   });
 
   it("journey_import_csv_then_visible", async () => {
     const { fake, user } = await unlocked();
     fake.state.csvPreview = { total: 2, sampleTitles: ["Acme, Inc", "Globex"], skipped: [] };
-    await menuItem(user, "Import", "Import CSV…");
+    await menuItem(user, "New Entry", "Import CSV…");
     const dialog = await screen.findByRole("dialog", { name: "Import CSV" });
     expect(await within(dialog).findByText("2 items found")).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Import" }));
@@ -202,9 +206,10 @@ describe("journeys", () => {
   it("journey_delete_restore_from_deleted", async () => {
     const { fake, user } = await unlocked();
     await user.click(option(/GitHub/));
-    await user.click(await within(pane()).findByRole("button", { name: "Delete" }));
+    await user.click(await within(pane()).findByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
     await waitFor(() => expect(titles()).not.toContain("GitHub"));
-    await user.click(category(/^Deleted/));
+    await user.click(screen.getByRole("button", { name: /^Deleted/ }));
     await waitFor(() => expect(titles()).toContain("GitHub"));
     await user.click(option(/GitHub/));
     await user.click(await within(pane()).findByRole("button", { name: "Restore" }));
@@ -228,7 +233,7 @@ describe("journeys", () => {
     );
     const { user } = await unlocked(fake);
     await user.click(option(/Router/));
-    await user.click(await screen.findByRole("button", { name: /^View history/ }));
+    await user.click(await screen.findByRole("button", { name: /^History \(/ }));
     const dialog = await screen.findByRole("dialog", { name: "History" });
     await user.click(await within(dialog).findByRole("option"));
     await user.click(within(dialog).getByRole("button", { name: "Restore this version" }));
@@ -255,8 +260,8 @@ describe("journeys", () => {
     await waitFor(() => expect(options()).toHaveLength(2));
     await user.click(option(/GitHub/));
     await user.click(await within(pane()).findByRole("button", { name: "Edit" }));
-    await user.type(await screen.findByLabelText("Notes"), "typed-in-vault-a");
-    await menuItem(user, "Import", "Open Existing .kdbx\u2026");
+    await user.type(await screen.findByRole("textbox", { name: "Notes" }), "typed-in-vault-a");
+    await menuItem(user, "New Entry", "Open Existing .kdbx\u2026");
     // The editor is dirty: the toolbar asks before it locks.
     await user.click(await screen.findByRole("button", { name: "Discard" }));
     const sheet = await screen.findByRole("dialog", { name: "Open vault" });
@@ -292,7 +297,7 @@ describe("journeys", () => {
     await reveal(user, "Password");
     await waitFor(() => expect(body()).toContain(FIXTURE_LOGIN_PASSWORD));
     await user.click(within(pane()).getByRole("button", { name: "Edit" }));
-    await user.type(await screen.findByLabelText("Notes"), "typed-in-vault-a");
+    await user.type(await screen.findByRole("textbox", { name: "Notes" }), "typed-in-vault-a");
     // The backend's quit flow learns about the unsaved editor, and about its end on the switch.
     const reportedDirty = () => calls(fake, "appSetEditorDirty").map((c) => c.args.dirty);
     await waitFor(() => expect(reportedDirty()).toEqual([true]));

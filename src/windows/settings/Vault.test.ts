@@ -124,7 +124,7 @@ describe("backups", () => {
     const rows = await screen.findAllByRole("listitem");
     await user.click(within(rows[1]!).getByRole("button", { name: "Restore…" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Restore this backup? Your current vault is backed up first.")).toBeTruthy();
+    expect(within(dialog).getByText("Your current vault is backed up first.")).toBeTruthy();
     expect(calls(fake, "backupRestore")).toEqual([]);
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(calls(fake, "backupRestore")).toEqual([]);

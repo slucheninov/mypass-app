@@ -27,8 +27,10 @@ device_unlock_status
 draft_clear
 draft_save
 draft_versions
+entry_clone
 entry_copy
 entry_delete
+entry_duplicate_differences
 entry_duplicates
 entry_edit_model
 entry_empty_bin
@@ -47,6 +49,7 @@ entry_reveal
 entry_save
 entry_set_favorite
 entry_totp
+entry_totps
 generator_copy
 generator_generate
 generator_history_copy

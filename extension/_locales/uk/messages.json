@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Пошук у сховищі"
+  },
+  "scopeWholeVault": {
+    "message": "Усе сховище"
+  },
+  "addLogin": {
+    "message": "Додати обліковий запис"
+  },
+  "fill": {
+    "message": "Заповнити"
+  },
+  "openSite": {
+    "message": "Відкрити сайт"
+  },
+  "openAndFill": {
+    "message": "Відкрити й заповнити"
+  },
+  "copyUsername": {
+    "message": "Скопіювати ім’я користувача"
+  },
+  "showVerificationCode": {
+    "message": "Показати код підтвердження"
+  },
+  "copyVerificationCode": {
+    "message": "Скопіювати код підтвердження"
+  },
+  "copyFailed": {
+    "message": "Не вдалося скопіювати в буфер обміну."
+  },
+  "select": {
+    "message": "Вибрати"
+  },
+  "neverForThisSite": {
+    "message": "Ніколи для цього сайту"
+  },
   "extName": {
     "message": "MyPass"
   },
@@ -169,9 +205,6 @@
   "emptyListTitle": {
     "message": "Немає збережених логінів для цього сайту"
   },
-  "listHeader": {
-    "message": "Виберіть запис для автозаповнення:"
-  },
   "noFavorites": {
     "message": "Немає вибраного"
   },
@@ -180,6 +213,9 @@
   },
   "noMatches": {
     "message": "Нічого не знайдено"
+  },
+  "categoryFilter": {
+    "message": "Фільтр"
   },
   "categoryThisSite": {
     "message": "Цей сайт"
@@ -230,9 +266,6 @@
   },
   "passkeyBadge": {
     "message": "Ключ доступу"
-  },
-  "totpCircleLabel": {
-    "message": "Показати або скопіювати код підтвердження"
   },
   "openedInMyPass": {
     "message": "Відкрито в MyPass"
@@ -464,9 +497,6 @@
   "autofillOfferSignIn": {
     "message": "Увійти"
   },
-  "autofillOfferNever": {
-    "message": "Не пропонувати на цьому сайті"
-  },
   "autofillOfferNeverFailed": {
     "message": "Не вдалося зберегти виняток для цього сайту."
   },
@@ -650,6 +680,12 @@
   },
   "autoSubmitHelper": {
     "message": "Натискати кнопку входу у формі після того, як MyPass заповнить логін і пароль. Згенерований пароль не надсилається."
+  },
+  "fillOneTimeCodesTitle": {
+    "message": "Заповнювати одноразові коди автоматично"
+  },
+  "fillOneTimeCodesHelper": {
+    "message": "Після заповнення пароля MyPass може протягом двох хвилин підставити код з автентифікатора на наступному кроці входу на тому самому сайті. Форму з кодом надсилаєте ви."
   },
   "passkeyOfferTitle": {
     "message": "Пропонувати вхід за допомогою ключа доступу"
@@ -1038,6 +1074,15 @@
   "promptAutofillSettings": {
     "message": "Параметри автозаповнення MyPass"
   },
+  "promptUpdatePassword": {
+    "message": "Оновити пароль?"
+  },
+  "updatePassword": {
+    "message": "Оновити пароль"
+  },
+  "loginSavePassword": {
+    "message": "Зберегти пароль"
+  },
   "promptSavePassword": {
     "message": "Зберегти пароль?"
   },
@@ -1149,9 +1194,6 @@
   },
   "cardSaveNotNow": {
     "message": "Не зараз"
-  },
-  "cardSaveNever": {
-    "message": "Ніколи для цього сайту"
   },
   "cardSaveSaved": {
     "message": "Картку збережено в MyPass"
@@ -1272,20 +1314,17 @@
   "socialSignInNotNow": {
     "message": "Не зараз"
   },
-  "socialSignInNever": {
-    "message": "Ніколи на цьому сайті"
-  },
   "socialSignInActionFailed": {
     "message": "Не вдалося оновити цей запит про вхід."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Очистити винятки для запитів і пропозицій входу та для карток"
+    "message": "Очистити винятки для входу, автозаповнення, збереження паролів і карток"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Винятки для запитів і пропозицій входу та для карток очищено."
+    "message": "Винятки для входу, автозаповнення, збереження паролів і карток очищено."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Не вдалося очистити винятки для запитів і пропозицій входу та для карток."
+    "message": "Не вдалося очистити винятки для входу, автозаповнення, збереження паролів і карток."
   },
   "socialSignInPopupRow": {
     "message": "Минулого разу вхід через $PROVIDER$",
@@ -1295,5 +1334,66 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Заповнити картку у фреймі оплати"
+  },
+  "hostedCardChecking": {
+    "message": "Перевірка фреймів оплати…"
+  },
+  "hostedCardChoose": {
+    "message": "Виберіть картку для надсилання цьому отримувачу."
+  },
+  "hostedCardChooseRecipient": {
+    "message": "Виберіть отримувача платежу."
+  },
+  "hostedCardTop": {
+    "message": "Основна сторінка"
+  },
+  "hostedCardRecipient": {
+    "message": "Отримувач"
+  },
+  "hostedCardVia": {
+    "message": "Усередині фрейму з"
+  },
+  "hostedCardFields": {
+    "message": "Поля: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "Буде заповнено фрейми одного походження (кількість: $COUNT$). Кожен фрейм отримає лише значення свого поля.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Картку заповнено."
+  },
+  "hostedCardUnavailable": {
+    "message": "Картку не заповнено. Перевірте, чи видно форму оплати, і спробуйте ще раз."
+  },
+  "hostedCardNumber": {
+    "message": "Номер картки"
+  },
+  "hostedCardHolder": {
+    "message": "Власник картки"
+  },
+  "hostedCardExpiry": {
+    "message": "Строк дії"
+  },
+  "hostedCardMonth": {
+    "message": "Місяць закінчення дії"
+  },
+  "hostedCardYear": {
+    "message": "Рік закінчення дії"
+  },
+  "hostedCardCvc": {
+    "message": "Код безпеки"
   }
 }

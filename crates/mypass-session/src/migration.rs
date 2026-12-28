@@ -60,6 +60,8 @@ pub enum MigrationError {
     SourceInvalid,
     #[error("vault KDF cost above the sync limit")]
     SyncKdfLimitExceeded,
+    #[error("the merged vault would be too large to open again")]
+    VaultTooLarge,
     #[error("target is the current file")]
     SameFile,
     #[error("target validation failed")]
@@ -143,6 +145,7 @@ impl VaultMigrationService {
                     SyncError::RemotePasswordMismatch => MigrationError::TargetPasswordMismatch,
                     SyncError::RemoteNotAVault => MigrationError::TargetNotAVault,
                     SyncError::SyncKdfLimitExceeded { .. } => MigrationError::SyncKdfLimitExceeded,
+                    SyncError::VaultTooLarge => MigrationError::VaultTooLarge,
                     _ => MigrationError::TargetWriteFailed,
                 })?;
             let (adopt, _) = result.into_parts();
@@ -157,9 +160,10 @@ impl VaultMigrationService {
                 open_target(b, password, limits)?;
             }
             check()?;
-            let bytes = local
-                .save(password)
-                .map_err(|_| MigrationError::SourceInvalid)?;
+            let bytes = local.save(password).map_err(|e| match e {
+                KdbxError::VaultTooLarge => MigrationError::VaultTooLarge,
+                _ => MigrationError::SourceInvalid,
+            })?;
             check()?;
             let verified =
                 Database::open(&bytes, password).map_err(|_| MigrationError::SourceInvalid)?;

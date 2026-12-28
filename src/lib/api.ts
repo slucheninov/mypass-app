@@ -2,7 +2,7 @@
 // `ApiFailure` on a backend error, so a screen never handles a `{status}` result. IPC goes only
 // through bindings.ts (guarded by scaffold.test.ts); this file and the fake backend are the only
 // importers of `commands`.
-import { commands, type ApiError, type ErrorCode } from "./bindings";
+import { commands, type ApiError, type DuplicateEntryVersion, type ErrorCode, type FieldRef, type TotpDto } from "./bindings";
 import { t } from "./i18n/index.svelte";
 
 /** A backend failure: `code` drives the localised message, `detail` is English diagnostics. */
@@ -41,6 +41,8 @@ const MESSAGES: Record<ErrorCode, () => string> = {
   limitExceeded: () => t("Limit reached"),
   syncKdfLimitExceeded: () =>
     t("This vault was saved with very expensive key-derivation settings. Open the file explicitly or re-save it in another app with lower settings."),
+  vaultTooLarge: () =>
+    t("The vault would be too large to open again, so this was not saved. Attachments can take up 1 GB in total, counting every duplicate and earlier version. Permanently delete items with large attachments, then try again."),
   corrupt: () => t("The vault file looks damaged"),
   unsupported: () => t("Not supported on this system"),
   changedOnDisk: () => t("The vault changed on disk"),
@@ -99,6 +101,16 @@ async function shortcutConflictsTake() {
   }
 }
 
+async function entryTotps(ids: string[]): Promise<(TotpDto | null)[]> {
+  // Matches MAX_TOTP_BATCH in AppCore. Keep order if a surface shows more than one batch.
+  const maxBatch = 256;
+  const codes: (TotpDto | null)[] = [];
+  for (let start = 0; start < ids.length; start += maxBatch) {
+    codes.push(...(await call(commands.entryTotps(ids.slice(start, start + maxBatch)))));
+  }
+  return codes;
+}
+
 /** One typed, already unwrapped async function per command. */
 export const api = {
   appHomeDir: wrap(commands.appHomeDir),
@@ -126,12 +138,14 @@ export const api = {
   draftClear: wrap(commands.draftClear),
   draftSave: wrap(commands.draftSave),
   draftVersions: wrap(commands.draftVersions),
+  entryClone: wrap(commands.entryClone),
   entryCopy: wrap(commands.entryCopy),
   entryDelete: wrap(commands.entryDelete),
+  entryDuplicateDifferences: wrap(commands.entryDuplicateDifferences),
   entryDuplicates: wrap(commands.entryDuplicates),
   entryEditModel: wrap(commands.entryEditModel),
   entryEmptyBin: wrap(commands.entryEmptyBin),
-  entryGet: wrap(commands.entryGet),
+  entryGet: (id: string, expected: DuplicateEntryVersion | null = null) => call(commands.entryGet(id, expected)),
   entryHistory: wrap(commands.entryHistory),
   entryHistoryRestore: wrap(commands.entryHistoryRestore),
   entryHistoryReveal: wrap(commands.entryHistoryReveal),
@@ -142,10 +156,12 @@ export const api = {
   entryPasskeyDetails: wrap(commands.entryPasskeyDetails),
   entryPurge: wrap(commands.entryPurge),
   entryRestore: wrap(commands.entryRestore),
-  entryReveal: wrap(commands.entryReveal),
+  entryReveal: (id: string, field: FieldRef, expected: DuplicateEntryVersion | null = null) =>
+    call(commands.entryReveal(id, field, expected)),
   entrySave: wrap(commands.entrySave),
   entrySetFavorite: wrap(commands.entrySetFavorite),
   entryTotp: wrap(commands.entryTotp),
+  entryTotps,
   generatorCopy: wrap(commands.generatorCopy),
   generatorUse: wrap(commands.generatorUse),
   generatorGenerate: wrap(commands.generatorGenerate),

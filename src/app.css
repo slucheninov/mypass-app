@@ -1,99 +1,144 @@
-/* Design tokens, resets and the dark variant ("A, calm native"). Baseline: Safari 16.4. */
+/* Design tokens, resets and the dark variant. Baseline: Safari 16.4. Every text colour keeps 4.5:1
+   and every icon and control boundary 3:1 on the surfaces it is drawn on, hovered and selected rows
+   included (pinned by app.css.test.ts). */
 :root {
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --radius: 6px;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --sep: 1px solid var(--separator);
 
-  --accent: #2f6feb;
+  /* Controls, list rows, grouped cards, sheets. */
+  --radius: 7px;
+  --radius-row: 9px;
+  --radius-card: 12px;
+  --radius-sheet: 14px;
+
+  --accent: #197652;
   --accent-text: #ffffff;
-  --danger: #c8312b;
+  /* The list and inputs. */
+  --bg: #ffffff;
+  /* The detail pane and settings, behind cards. */
+  --canvas: #f6f6f7;
+  --sidebar-bg: #ececef;
+  --card: #ffffff;
+  /* Menus, sheets and toasts. */
+  --popover: #ffffff;
+  --separator: #e4e4e7;
+  --text: #1d1d1f;
+  --text-2: #5e5e63;
+  --hover: rgba(0, 0, 0, 0.05);
+  /* The neutral selection (sidebar); the list selection is tinted with the accent. */
+  --selected: rgba(0, 0, 0, 0.08);
+  --selected-tint: rgba(25, 118, 82, 0.12);
+  --warning: #9a5b00;
+  --warning-bg: #fff4dc;
+  --danger: #c42f29;
+  --danger-text: #ffffff;
   --danger-hover: #e81123;
   --danger-hover-text: #ffffff;
-  /* Keep the filled favorite star at 3:1 on plain, hovered and selected backgrounds. */
-  --favorite: #a66c00;
-  --bg: #ffffff;
-  --sidebar-bg: #f5f5f7;
-  --list-bg: #fbfbfc;
-  --separator: #e3e3e6;
-  --text: #1d1d1f;
-  --text-2: #6e6e73;
-  --hover: rgba(0, 0, 0, 0.05);
-  --selected: rgba(47, 111, 235, 0.14);
+  --favorite: #9a5b00;
+  /* Digits and symbols of a revealed password. */
+  --digit: #1c62c4;
+  --symbol: #b3372f;
   --control-bg: #ffffff;
-  --control-border: #c9c9ce;
+  /* The chosen segment of a segmented control. */
+  --segment: #ffffff;
+  --control-border: #808086;
   --overlay: rgba(0, 0, 0, 0.32);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.08);
   color-scheme: light;
 
-  /* Spacing and type scale: one airy rhythm shared by both systems. */
+  /* The rhythm is 4, 8, 12, 16 and 24; the other steps are for fine optical alignment. */
   --space-1: 2px;
   --space-2: 4px;
   --space-3: 6px;
   --space-4: 8px;
-  --space-5: 10px;
-  --space-6: 14px;
+  --space-5: 12px;
+  --space-6: 16px;
   --space-7: 20px;
   --space-8: 24px;
+  /* Label, secondary, body, field value, pane title, entry title. */
   --font-size-xs: 11px;
   --font-size-sm: 12px;
   --font-size-md: 13px;
+  --font-size-value: 14px;
   --font-size-lg: 15px;
-  --line-height: 1.45;
-  /* A sidebar row; list rows are taller (avatar plus two lines). */
-  --row-height: 32px;
-  /* Text inputs and the password field in forms and sheets. */
-  --field-height: 32px;
-  /* The search field and other controls inside the title bar. */
-  --toolbar-control-height: 30px;
+  --font-size-title: 22px;
+  --line-height: 1.4;
+  --row-height: 28px;
+  --field-height: 30px;
+  /* The top strip of every pane: it doubles as the window's title bar. */
+  --pane-header: 52px;
+  --content-width: 560px;
+
+  --motion-fast: 120ms ease-out;
+  --motion: 180ms ease-out;
 }
 
-/* Windows body text is 14 px (Segoe UI Variable); macOS keeps its 13 px system size. The 32 px
-   Windows caption leaves less room for controls in the title bar. `data-os` is set from app_info. */
+/* Windows body text is 14 px (Segoe UI Variable); macOS keeps its 13 px system size. `data-os` is
+   set from app_info. */
 :root[data-os="windows"] {
   --font-size-md: 14px;
-  --toolbar-control-height: 28px;
+  --font-size-value: 15px;
 }
 
 /* Dark follows the system only while no theme is forced. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
-    --accent: #4c8dff;
-    --accent-text: #0b1220;
-    --danger: #ff6b63;
-    --favorite: #ffc53d;
-    --bg: #1e1e20;
+    --accent: #45c48c;
+    --accent-text: #06170f;
+    --bg: #1c1c1e;
+    --canvas: #161618;
     --sidebar-bg: #252528;
-    --list-bg: #212124;
-    --separator: #38383c;
+    --card: #232326;
+    --popover: #2a2a2d;
+    --separator: #343438;
     --text: #f2f2f4;
-    --text-2: #9a9aa0;
-    --hover: rgba(255, 255, 255, 0.07);
-    --selected: rgba(76, 141, 255, 0.24);
-    --control-bg: #2a2a2d;
-    --control-border: #4a4a50;
+    --text-2: #a9a9b0;
+    --hover: rgba(255, 255, 255, 0.06);
+    --selected: rgba(255, 255, 255, 0.1);
+    --selected-tint: rgba(69, 196, 140, 0.18);
+    --warning: #ffc53d;
+    --warning-bg: #3a2f16;
+    --danger: #ff7b73;
+    --danger-text: #251010;
+    --favorite: #ffc53d;
+    --digit: #7db4ff;
+    --symbol: #ff9a92;
+    --control-bg: #1c1c1e;
+    --segment: #55555b;
+    --control-border: #7c7c84;
     --overlay: rgba(0, 0, 0, 0.55);
-    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1);
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --accent: #4c8dff;
-  --accent-text: #0b1220;
-  --danger: #ff6b63;
-  --favorite: #ffc53d;
-  --bg: #1e1e20;
+  --accent: #45c48c;
+  --accent-text: #06170f;
+  --bg: #1c1c1e;
+  --canvas: #161618;
   --sidebar-bg: #252528;
-  --list-bg: #212124;
-  --separator: #38383c;
+  --card: #232326;
+  --popover: #2a2a2d;
+  --separator: #343438;
   --text: #f2f2f4;
-  --text-2: #9a9aa0;
-  --hover: rgba(255, 255, 255, 0.07);
-  --selected: rgba(76, 141, 255, 0.24);
-  --control-bg: #2a2a2d;
-  --control-border: #4a4a50;
+  --text-2: #a9a9b0;
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.1);
+  --selected-tint: rgba(69, 196, 140, 0.18);
+  --warning: #ffc53d;
+  --warning-bg: #3a2f16;
+  --danger: #ff7b73;
+  --danger-text: #251010;
+  --favorite: #ffc53d;
+  --digit: #7db4ff;
+  --symbol: #ff9a92;
+  --control-bg: #1c1c1e;
+  --segment: #55555b;
+  --control-border: #7c7c84;
   --overlay: rgba(0, 0, 0, 0.55);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1);
   color-scheme: dark;
 }
 
@@ -128,10 +173,31 @@ button {
   color: inherit;
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 input,
 textarea {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* Text for assistive technology only. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* One focus ring for every interactive element; keyboard focus only. */

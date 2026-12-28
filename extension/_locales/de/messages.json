@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Im Tresor suchen"
+  },
+  "scopeWholeVault": {
+    "message": "Gesamter Tresor"
+  },
+  "addLogin": {
+    "message": "Login hinzufügen"
+  },
+  "fill": {
+    "message": "Ausfüllen"
+  },
+  "openSite": {
+    "message": "Website öffnen"
+  },
+  "openAndFill": {
+    "message": "Öffnen und ausfüllen"
+  },
+  "copyUsername": {
+    "message": "Benutzernamen kopieren"
+  },
+  "showVerificationCode": {
+    "message": "Bestätigungscode anzeigen"
+  },
+  "copyVerificationCode": {
+    "message": "Bestätigungscode kopieren"
+  },
+  "copyFailed": {
+    "message": "Kopieren in die Zwischenablage fehlgeschlagen."
+  },
+  "select": {
+    "message": "Auswählen"
+  },
+  "neverForThisSite": {
+    "message": "Nie für diese Website"
+  },
   "extName": {
     "message": "MyPass"
   },
@@ -169,9 +205,6 @@
   "emptyListTitle": {
     "message": "Keine gespeicherten Zugangsdaten für diese Website"
   },
-  "listHeader": {
-    "message": "Wähle einen Eintrag zum Ausfüllen:"
-  },
   "noFavorites": {
     "message": "Keine Favoriten"
   },
@@ -180,6 +213,9 @@
   },
   "noMatches": {
     "message": "Keine Treffer"
+  },
+  "categoryFilter": {
+    "message": "Filter"
   },
   "categoryThisSite": {
     "message": "Diese Website"
@@ -230,9 +266,6 @@
   },
   "passkeyBadge": {
     "message": "Passkey"
-  },
-  "totpCircleLabel": {
-    "message": "Bestätigungscode anzeigen oder kopieren"
   },
   "openedInMyPass": {
     "message": "In MyPass geöffnet"
@@ -464,9 +497,6 @@
   "autofillOfferSignIn": {
     "message": "Anmelden"
   },
-  "autofillOfferNever": {
-    "message": "Auf dieser Website nicht anbieten"
-  },
   "autofillOfferNeverFailed": {
     "message": "Die Ausnahme für diese Website konnte nicht gespeichert werden."
   },
@@ -650,6 +680,12 @@
   },
   "autoSubmitHelper": {
     "message": "Nach dem Ausfüllen von Zugangsdaten durch MyPass die Anmeldeschaltfläche des Formulars anklicken. Ein generiertes Passwort wird nicht abgesendet."
+  },
+  "fillOneTimeCodesTitle": {
+    "message": "Einmalcodes automatisch ausfüllen"
+  },
+  "fillOneTimeCodesHelper": {
+    "message": "Nachdem MyPass ein Passwort ausgefüllt hat, kann es bis zu zwei Minuten lang im nächsten Schritt derselben Website den Code aus der Authenticator-App eintragen. Du sendest das Formular selbst ab."
   },
   "passkeyOfferTitle": {
     "message": "Anmeldung mit Passkey anbieten"
@@ -1038,6 +1074,15 @@
   "promptAutofillSettings": {
     "message": "MyPass-Einstellungen für das Ausfüllen"
   },
+  "promptUpdatePassword": {
+    "message": "Passwort aktualisieren?"
+  },
+  "updatePassword": {
+    "message": "Passwort aktualisieren"
+  },
+  "loginSavePassword": {
+    "message": "Passwort speichern"
+  },
   "promptSavePassword": {
     "message": "Passwort sichern?"
   },
@@ -1149,9 +1194,6 @@
   },
   "cardSaveNotNow": {
     "message": "Nicht jetzt"
-  },
-  "cardSaveNever": {
-    "message": "Nie für diese Website"
   },
   "cardSaveSaved": {
     "message": "Karte in MyPass gespeichert"
@@ -1272,20 +1314,17 @@
   "socialSignInNotNow": {
     "message": "Jetzt nicht"
   },
-  "socialSignInNever": {
-    "message": "Nie auf dieser Website"
-  },
   "socialSignInActionFailed": {
     "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."
   },
   "clearSocialSignInNeverAsk": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten löschen"
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten löschen"
   },
   "socialSignInExceptionsCleared": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten gelöscht."
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten gelöscht."
   },
   "socialSignInExceptionsClearFailed": {
-    "message": "Ausnahmen für Anmeldeabfragen, -angebote und Karten konnten nicht gelöscht werden."
+    "message": "Ausnahmen für Anmeldung, Autofill, Passwortspeicherung und Karten konnten nicht gelöscht werden."
   },
   "socialSignInPopupRow": {
     "message": "Zuletzt mit $PROVIDER$ angemeldet",
@@ -1295,5 +1334,66 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Karte im Zahlungsframe ausfüllen"
+  },
+  "hostedCardChecking": {
+    "message": "Zahlungsframes werden geprüft …"
+  },
+  "hostedCardChoose": {
+    "message": "Wähle eine Karte für diesen Empfänger aus."
+  },
+  "hostedCardChooseRecipient": {
+    "message": "Wähle den Zahlungsempfänger aus."
+  },
+  "hostedCardTop": {
+    "message": "Hauptseite"
+  },
+  "hostedCardRecipient": {
+    "message": "Empfänger"
+  },
+  "hostedCardVia": {
+    "message": "In einem Frame von"
+  },
+  "hostedCardFields": {
+    "message": "Felder: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "Damit füllst du $COUNT$ Frames desselben Ursprungs aus. Jeder Frame erhält nur den Wert für sein eigenes Feld.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Karte ausgefüllt."
+  },
+  "hostedCardUnavailable": {
+    "message": "Es wurde keine Karte ausgefüllt. Prüfe, ob das Zahlungsformular sichtbar ist, und versuche es erneut."
+  },
+  "hostedCardNumber": {
+    "message": "Kartennummer"
+  },
+  "hostedCardHolder": {
+    "message": "Karteninhaber"
+  },
+  "hostedCardExpiry": {
+    "message": "Ablaufdatum"
+  },
+  "hostedCardMonth": {
+    "message": "Ablaufmonat"
+  },
+  "hostedCardYear": {
+    "message": "Ablaufjahr"
+  },
+  "hostedCardCvc": {
+    "message": "Prüfnummer"
   }
 }

@@ -11,7 +11,7 @@ export function windowCommands(root: string): Set<string> {
   const commands = new Set<string>();
   const pending = [resolve(root)];
   const enqueue = (from: string, name: string) => {
-    if (!name.startsWith(".") || /\.(json|css)$/.test(name)) return;
+    if (!name.startsWith(".") || /\.(json|css|png)$/.test(name)) return;
     const base = resolve(dirname(from), name);
     const file = [base, `${base}.ts`, `${base}.svelte`, `${base}/index.ts`].find(p => existsSync(p) && /\.(ts|svelte)$/.test(p));
     if (!file) throw new Error(`Unresolved import ${name} from ${from}`);

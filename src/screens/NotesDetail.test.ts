@@ -41,7 +41,7 @@ describe("NotesDetail", () => {
     await reveal();
     await waitFor(() => expect(container.querySelector("strong")?.textContent).toBe("bold"));
     expect(fake.calls.filter((c) => c.command === "entryReveal")).toEqual([
-      { command: "entryReveal", args: { id: "e-notes", field: { kind: "notesBody" } } },
+      { command: "entryReveal", args: { id: "e-notes", field: { kind: "notesBody" }, expected: null } },
     ]);
     expect(container.innerHTML).not.toContain("<script");
     expect(container.innerHTML).not.toContain("onerror");

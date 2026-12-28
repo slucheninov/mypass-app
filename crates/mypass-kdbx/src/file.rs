@@ -1,5 +1,5 @@
 //! Atomic vault replacement and a conservative concurrent-change guard.
-use crate::{Database, KdbxError, KdfLimits, Result};
+use crate::{Database, KdbxError, KdfLimits, Result, MAX_VAULT_FILE_BYTES};
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use std::{
@@ -48,8 +48,8 @@ pub trait FileIo: Send + Sync {
     /// Follow the permission and durability policy of [`write_atomic`].
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()>;
     /// Commit bytes checked against the caller's last read. Backends with transaction support
-    /// override this to revalidate inside their write transaction. The default retains the
-    /// best-effort guard used by plain local primary storage.
+    /// override this to revalidate inside their write transaction. The default delegates to the
+    /// backend's atomic write, for callers that already checked the expected content.
     fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
         let _ = expected;
         self.write_atomic(path, bytes)?;
@@ -229,6 +229,11 @@ impl FileIo for PlainFileIo {
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         write_atomic(path, bytes)
     }
+    fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
+        let outcome =
+            replace_if_production(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES, true)?;
+        primary_outcome(path, bytes, outcome)
+    }
     fn metadata(&self, path: &Path) -> Result<FileMeta> {
         let meta = fs::metadata(path).map_err(io_error)?;
         Ok(FileMeta {
@@ -286,7 +291,7 @@ impl FileIo for PlainFileIo {
         bytes: &[u8],
         max_len: u64,
     ) -> Result<ReplaceOutcome> {
-        replace_if_production(path, expected, bytes, max_len)
+        replace_if_production(path, expected, bytes, max_len, false)
     }
     fn authenticate_retained(
         &self,
@@ -302,6 +307,32 @@ impl FileIo for PlainFileIo {
         known: &[RetainedIdentity],
     ) -> Result<()> {
         remove_retained_copy(removal, known)
+    }
+}
+pub(crate) fn primary_outcome(
+    path: &Path,
+    bytes: &[u8],
+    outcome: ReplaceOutcome,
+) -> Result<SaveOutcome> {
+    match outcome {
+        ReplaceOutcome::Replaced => Ok(SaveOutcome::Saved),
+        ReplaceOutcome::Conflict => Ok(SaveOutcome::ChangedOnDisk),
+        ReplaceOutcome::Displaced { kept, leftover, .. } => {
+            // The replacement already recorded the retained copy for the Vault settings pane.
+            // A move aside can return Displaced even if a third writer took the primary path.
+            // Acknowledge this generation only if our exact ciphertext is still there.
+            if matches!(read_current(path, MAX_VAULT_FILE_BYTES), Ok(Some(current)) if current == bytes)
+            {
+                return Ok(SaveOutcome::Saved);
+            }
+            Err(retained_error(
+                &io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "a concurrent writer changed the vault",
+                ),
+                leftover.as_deref().unwrap_or(&kept),
+            ))
+        }
     }
 }
 fn unsupported(message: &str) -> KdbxError {
@@ -383,6 +414,7 @@ fn stamp(meta: FileMeta, bytes: &[u8]) -> FileStamp {
 }
 
 /// Holds no password, plaintext or serialized vault bytes.
+#[derive(Clone)]
 pub struct VaultFile {
     path: PathBuf,
     stamp: FileStamp,
@@ -455,6 +487,13 @@ impl VaultFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// Metadata of the last authenticated read or successful write.
+    pub fn known_metadata(&self) -> FileMeta {
+        FileMeta {
+            len: self.stamp.len,
+            modified: self.stamp.modified,
+        }
+    }
     /// The IO seam this file reads and writes through.
     pub fn io(&self) -> &Arc<dyn FileIo> {
         &self.io
@@ -484,7 +523,8 @@ impl VaultFile {
     }
     /// Serialize first, then check for external changes immediately before replacement.
     /// A changed file returns [`SaveOutcome::ChangedOnDisk`] without writing anything.
-    /// Best-effort guard, not a cross-process lock: another writer can race the check.
+    /// The production backend revalidates the expected content at replacement and preserves a
+    /// competing version if it is displaced.
     ///
     /// On Unix the replacement is created 0o600 and narrowed to the target's owner
     /// read/write bits; wider modes lose group/other access, and a 0o400 target is
@@ -506,13 +546,15 @@ impl VaultFile {
     }
     /// Writes already encrypted pending edits using the same transaction guard as `save`.
     pub fn save_checked_bytes(&mut self, bytes: &[u8]) -> Result<SaveOutcome> {
-        let outcome = self
-            .io
-            .write_checked(&self.path, &self.stamp.sha256, bytes)?;
+        let outcome = self.replace_checked_bytes(bytes)?;
         if outcome == SaveOutcome::Saved {
             self.stamp = stamp(self.io.metadata(&self.path)?, bytes);
         }
         Ok(outcome)
+    }
+    /// Guarded replacement when the caller will explicitly reload the installed file.
+    pub fn replace_checked_bytes(&self, bytes: &[u8]) -> Result<SaveOutcome> {
+        self.io.write_checked(&self.path, &self.stamp.sha256, bytes)
     }
     /// Serialize and replace without checking for external changes.
     /// Uses the permission policy of [`write_atomic`]. An error after commit keeps
@@ -638,12 +680,11 @@ fn resolve_target(path: &Path) -> io::Result<PathBuf> {
 /// but cannot safely roll back over a possible concurrent writer. The caller must reload.
 /// Cleanup is best effort if the OS denies deletion too; no bytes are ever included in errors.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_using(
-        path,
-        bytes,
-        |source, target| fs::rename(source, target),
-        std::thread::sleep,
-    )
+    write_atomic_using(path, bytes, rename_over_existing, std::thread::sleep)
+}
+
+fn rename_over_existing(source: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(source, target)
 }
 fn write_atomic_using(
     path: &Path,
@@ -1066,6 +1107,8 @@ struct Seams<'a> {
     after_aside: &'a mut dyn FnMut(),
     /// Try `RENAME_EXCHANGE` / `RENAME_NOREPLACE` first (`false`: a volume without them).
     exchange: bool,
+    /// Only the primary vault may use the compatibility path on volumes with no safe replace.
+    primary_fallback: bool,
     /// A rename that never replaces an existing name: `AlreadyExists` when the name is taken,
     /// `Unsupported` where the platform or volume has no such rename (move aside, and the
     /// swapped-out file after an exchange).
@@ -1124,6 +1167,7 @@ fn replace_if_production(
     expected: Option<&[u8; 32]>,
     bytes: &[u8],
     max_len: u64,
+    primary_fallback: bool,
 ) -> Result<ReplaceOutcome> {
     let (mut before_install, mut after_aside) = (|| {}, || {});
     let mut link = |from: &Path, to: &Path| fs::hard_link(from, to);
@@ -1134,6 +1178,7 @@ fn replace_if_production(
         before_install: &mut before_install,
         after_aside: &mut after_aside,
         exchange: true,
+        primary_fallback,
         noreplace: &mut rename_noreplace,
         link: &mut link,
         unlink: &mut unlink,
@@ -1152,14 +1197,20 @@ pub(crate) fn replace_if_injected(
     max_len: u64,
     strand: bool,
     mut before_aside: Option<crate::test_util::AsideHook>,
+    mut after_aside: Option<crate::test_util::AfterAsideHook>,
 ) -> Result<ReplaceOutcome> {
     let mut first_link = true;
     #[cfg(unix)]
     let force_link_aside = before_aside.is_some();
     let mut seams = Seams {
         before_install: &mut || {},
-        after_aside: &mut || {},
+        after_aside: &mut || {
+            if let Some(hook) = after_aside.take() {
+                hook();
+            }
+        },
         exchange: false,
+        primary_fallback: false,
         noreplace: &mut |from, to| {
             #[cfg(unix)]
             if force_link_aside {
@@ -1293,7 +1344,13 @@ fn link_failure(e: io::Error) -> KdbxError {
     );
     #[cfg(unix)]
     let capability = capability
-        || matches!(e.raw_os_error(), Some(code) if code == rustix::io::Errno::PERM.raw_os_error());
+        || e.raw_os_error().is_some_and(|code| {
+            use rustix::io::Errno;
+            // Darwin can expose ENOTSUP as Uncategorized through std::io (exFAT hard links).
+            [Errno::PERM, Errno::NOTSUP, Errno::OPNOTSUPP]
+                .iter()
+                .any(|errno| errno.raw_os_error() == code)
+        });
     #[cfg(windows)]
     let capability = capability || matches!(e.raw_os_error(), Some(1 | 17 | 50));
     if capability {
@@ -1386,13 +1443,18 @@ fn replace_expected(
             Swap::Unsupported => {}
         }
     }
-    // Move-aside path. Nothing has been renamed yet; without hard links refuse here.
-    probe_links(names, seams)?;
+    // The probe touches only our candidate. This is a safe point to use the primary fallback.
+    if let Err(error) = probe_links(names, seams) {
+        return primary_fallback(target, cleanup, expected, max_len, seams, error);
+    }
     // Capture whatever is at the target when the move lands, including another writer's
     // version. Our active working name stays hidden from scans until installation has settled.
-    let Some((aside, _active_aside)) = move_aside(target, names, seams)? else {
+    let (aside, _active_aside) = match move_aside(target, names, seams) {
+        Ok(Some(aside)) => aside,
         // The file vanished (a writer is mid-replace, or deleted it): nothing was moved.
-        return Ok(ReplaceOutcome::Conflict);
+        Ok(None) => return Ok(ReplaceOutcome::Conflict),
+        // A failure after acquiring a working copy is VaultRetained, never a plain Unsupported.
+        Err(error) => return primary_fallback(target, cleanup, expected, max_len, seams, error),
     };
     let aside = aside.as_path();
     (seams.after_aside)();
@@ -1423,6 +1485,47 @@ fn replace_expected(
                 retained_error(&e, kept)
             })
         }
+    }
+}
+
+/// Compatibility for primary vaults on volumes with no safe exchange or move aside. Call only
+/// before touching the target. Recheck the digest just before each atomic rename attempt.
+/// Another process can still write between the check and rename, as in the older primary path.
+fn primary_fallback(
+    target: &Path,
+    cleanup: TempCleanup,
+    expected: &[u8; 32],
+    max_len: u64,
+    seams: &mut Seams<'_>,
+    error: KdbxError,
+) -> Result<ReplaceOutcome> {
+    if !seams.primary_fallback
+        || !matches!(
+            error,
+            KdbxError::Io {
+                kind: io::ErrorKind::Unsupported,
+                ..
+            }
+        )
+    {
+        return Err(error);
+    }
+    let replaced = retry_rename(
+        || match read_current(target, max_len) {
+            Ok(Some(current)) if hash(&current) == *expected => {
+                rename_over_existing(&cleanup.path, target).map(|()| Ok(true))
+            }
+            Ok(_) => Ok(Ok(false)),
+            Err(error) => Ok(Err(error)),
+        },
+        &mut *seams.sleep,
+    )
+    .map_err(io_error)??;
+    if replaced {
+        cleanup.disarm();
+        Ok(ReplaceOutcome::Replaced)
+    } else {
+        Ok(ReplaceOutcome::Conflict)
     }
 }
 
@@ -1908,6 +2011,19 @@ mod tests {
         assert_eq!(fs::read(f.path()).unwrap(), b"external");
         assert_eq!(io.write_calls(), 0);
     }
+
+    #[test]
+    fn a_checked_primary_write_refuses_a_competing_write_after_the_session_check() {
+        let (_d, f, _) = fixture();
+        assert!(!f.has_changed_on_disk().unwrap());
+        fs::write(f.path(), b"competing writer").unwrap();
+
+        assert_eq!(
+            PlainFileIo.write_checked(f.path(), &f.stamp.sha256, b"ours"),
+            Ok(SaveOutcome::ChangedOnDisk)
+        );
+        assert_eq!(fs::read(f.path()).unwrap(), b"competing writer");
+    }
     #[test]
     fn save_writes_and_second_save_is_unchanged() {
         let (_d, mut f, db) = fixture();
@@ -2284,6 +2400,7 @@ mod tests {
     type Call1<'a> = Box<dyn FnMut(&Path) -> io::Result<()> + 'a>;
     struct Race<'a> {
         exchange: bool,
+        primary_fallback: bool,
         before: Hook<'a>,
         after_aside: Hook<'a>,
         noreplace: Call<'a>,
@@ -2296,6 +2413,7 @@ mod tests {
         fn new(exchange: bool) -> Self {
             Self {
                 exchange,
+                primary_fallback: false,
                 before: Box::new(|| {}),
                 after_aside: Box::new(|| {}),
                 noreplace: Box::new(|a: &Path, b: &Path| rename_noreplace(a, b)),
@@ -2316,6 +2434,7 @@ mod tests {
                 before_install: &mut *self.before,
                 after_aside: &mut *self.after_aside,
                 exchange: self.exchange,
+                primary_fallback: self.primary_fallback,
                 noreplace: &mut *self.noreplace,
                 link: &mut *self.link,
                 unlink: &mut *self.unlink,
@@ -3247,6 +3366,124 @@ mod tests {
         io_kind(race.run(&q, None, b"ours"), ErrorKind::Unsupported);
         assert!(!q.exists());
         only_target(&d);
+    }
+
+    #[test]
+    fn primary_fallback_replaces_only_the_still_expected_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let mut race = Race::new(false);
+        race.primary_fallback = true;
+        race.link = unsupported_link();
+        assert_eq!(
+            race.run(&path, Some(b"old"), b"new"),
+            Ok(ReplaceOutcome::Replaced)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+
+        race.before = Box::new(|| fs::write(&path, b"competitor").unwrap());
+        assert_eq!(
+            race.run(&path, Some(b"new"), b"next"),
+            Ok(ReplaceOutcome::Conflict)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"competitor");
+        only_target(&d);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn primary_fallback_recognizes_darwin_hard_link_enotsup() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let unsupported = rustix::io::Errno::NOTSUP.raw_os_error();
+        let mut race = Race::new(false);
+        race.link = Box::new(move |_, _| Err(io::Error::from_raw_os_error(unsupported)));
+        io_kind(
+            race.run(&path, Some(b"old"), b"new"),
+            ErrorKind::Unsupported,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        race.primary_fallback = true;
+        assert_eq!(
+            race.run(&path, Some(b"old"), b"new"),
+            Ok(ReplaceOutcome::Replaced)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn primary_fallback_never_runs_after_move_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let path = fs::canonicalize(path).unwrap();
+        let mut race = Race::new(false);
+        race.primary_fallback = true;
+        race.link = Box::new(|source, target| {
+            if target == path && source.extension().is_some_and(|ext| ext != "aside") {
+                Err(ErrorKind::Unsupported.into())
+            } else {
+                fs::hard_link(source, target)
+            }
+        });
+        io_kind(
+            race.run(&path, Some(b"old"), b"new"),
+            ErrorKind::Unsupported,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn primary_replacement_matches_previous_macos_file_metadata_policy() {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+
+        for mode in ["previous", "guarded", "fallback"] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("vault");
+            let alias = d.path().join("alias");
+            fs::write(&path, b"old").unwrap();
+            std::os::unix::fs::symlink("vault", &alias).unwrap();
+            assert!(Command::new("/usr/bin/xattr")
+                .args(["-w", "com.mypass.test", "synthetic tag"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            match mode {
+                "previous" => write_atomic(&alias, b"new").unwrap(),
+                "guarded" => assert_eq!(
+                    PlainFileIo.write_checked(&alias, &hash(b"old"), b"new"),
+                    Ok(SaveOutcome::Saved),
+                ),
+                "fallback" => {
+                    let mut race = Race::new(false);
+                    race.primary_fallback = true;
+                    race.link = unsupported_link();
+                    assert_eq!(
+                        race.run(&alias, Some(b"old"), b"new"),
+                        Ok(ReplaceOutcome::Replaced)
+                    );
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(fs::read_link(&alias).unwrap(), Path::new("vault"));
+            assert_eq!(fs::read(&alias).unwrap(), b"new");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o400,
+                "{mode}"
+            );
+            let attributes = Command::new("/usr/bin/xattr").arg(&path).output().unwrap();
+            assert!(attributes.status.success());
+            assert!(
+                !String::from_utf8_lossy(&attributes.stdout).contains("com.mypass.test"),
+                "{mode}"
+            );
+        }
     }
     #[test]
     fn a_writer_during_a_move_aside_retry_is_moved_aside_not_overwritten() {

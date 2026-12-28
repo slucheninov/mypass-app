@@ -13,7 +13,9 @@
   import { navigation } from "../lib/stores/navigation.svelte";
   import { session } from "../lib/stores/session.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Modal from "../lib/ui/Modal.svelte";
   import Select from "../lib/ui/Select.svelte";
 
@@ -105,18 +107,22 @@
   });
 </script>
 
-<Modal open={true} title={t("Import CSV")} onclose={close}>
+<Modal open={true} title={t("Import CSV")} width={440} onclose={close}>
   <div class="body">
     {#if preview}
       <p class="count">{t("%lld items found", preview.total)}</p>
-      <ul class="titles">
-        {#each preview.sampleTitles as title, index (index)}<li>{title}</li>{/each}
-      </ul>
+      {#if preview.sampleTitles.length > 0}
+        <Card>
+          <ul>
+            {#each preview.sampleTitles as title, index (index)}<li class="sample">{title}</li>{/each}
+          </ul>
+        </Card>
+      {/if}
       {#if preview.skipped.length > 0}
-        <ul class="skipped">
+        <Banner><ul class="skipped">
           {#each preview.skipped.slice(0, SKIPPED_SHOWN) as row, index (index)}<li>{reason(row.line, row.reason)}</li>{/each}
           {#if preview.skipped.length > SKIPPED_SHOWN}<li>{t("and %lld more", preview.skipped.length - SKIPPED_SHOWN)}</li>{/if}
-        </ul>
+        </ul></Banner>
       {/if}
       <div class="group">
         <span>{t("Import into")}</span>
@@ -143,38 +149,33 @@
 </Modal>
 
 <style>
-  .body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 320px;
-    max-width: 420px;
-  }
   .count {
-    margin: 0;
+    margin: 0 0 var(--space-4);
     font-weight: 600;
   }
-  ul {
-    margin: 0;
-    padding-left: 18px;
+  .sample {
+    padding: 7px 14px;
+    overflow-wrap: anywhere;
   }
   .skipped {
-    color: var(--text-2);
+    max-height: 120px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
   }
   .group {
     display: flex;
     align-items: center;
-    gap: 8px;
-  }
-  .group > span {
-    color: var(--text-2);
+    justify-content: space-between;
+    gap: var(--space-6);
   }
   .hint {
     margin: 0;
     color: var(--text-2);
   }
   .error {
-    margin: 0;
+    margin: 0 0 var(--space-5);
     color: var(--danger);
   }
 </style>

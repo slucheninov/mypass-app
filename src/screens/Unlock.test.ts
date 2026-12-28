@@ -105,15 +105,15 @@ describe("no vault", () => {
 });
 
 describe("locked", () => {
-  it("locked_screen_shows_file_name_and_connected_status_card", async () => {
+  it("locked_screen_shows_file_name_and_location_with_details_in_the_tooltip", async () => {
     await renderMainApp({ session: "locked" });
     expect(await screen.findByText("test.kdbx")).toBeTruthy();
-    expect(screen.getByText("/vaults")).toBeTruthy();
-    expect(screen.getByText("4 KB")).toBeTruthy();
-    expect(screen.getByText(/^Modified /)).toBeTruthy();
-    const dot = screen.getByTestId("vault-status");
-    expect(dot.getAttribute("data-status")).toBe("connected");
-    expect(within(dot).getByText("Connected")).toBeTruthy();
+    expect(screen.getAllByText("/vaults").length).toBeGreaterThan(0);
+    // Size and date are details: in the tooltip of the location and for screen readers.
+    expect(document.querySelector(".location")?.getAttribute("title")).toMatch(/\n4 KB\nModified /);
+    expect(screen.getByText(/^4 KB, Modified /).classList.contains("sr-only")).toBe(true);
+    // A file that is simply there needs no status line.
+    expect(screen.queryByTestId("vault-status")).toBeNull();
   });
 
   it("missing_file_status_shows_warning_and_disables_unlock", async () => {

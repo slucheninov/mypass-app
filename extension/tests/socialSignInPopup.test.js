@@ -29,7 +29,10 @@ const actions = (popup) => popup.sent.filter((message) => message.type === 'actO
 const row = (popup) => popup.el('site-social-sign-in');
 const text = (popup) => popup.el('site-social-sign-in-text').textContent;
 const picker = (popup) => popup.el('site-social-sign-in-picker');
-const markIn = (element) => element.children.find((child) => child.class === 'social-sign-in-mark');
+const markIn = (element) => element.children.find((child) => child.className === 'credential-text')
+  ?.children.find((child) => child.className === 'credential-heading')
+  ?.children.find((child) => child.className === 'credential-indicators')
+  ?.children.find((child) => child.class === 'social-sign-in-mark');
 
 test('the confirmed row has the existing wording and a provider mark', async () => {
   const popup = sitePopup({ social: confirmed('github') });
@@ -181,7 +184,7 @@ test('stale lookup and action callbacks cannot take over search', async () => {
     await popup.advance(0);
     const assertMarks = () => {
       const [x, invalid, absent] = popup.el('list').children.map(markIn);
-      assert.equal(x.style.backgroundColor, '#000000');
+      assert.equal(x.style.backgroundColor, '', 'the row glyph is neutral');
       assert.equal(x['aria-label'], 'Sign in with X');
       assert.equal(invalid, undefined);
       assert.equal(absent, undefined);
@@ -207,9 +210,12 @@ test('site entryType controls Address and Person rows', async () => {
   await https.advance(0);
   const [loginRow, address, person] = https.el('list').children;
   assert.equal(loginRow.role, undefined);
-  assert.equal(address.role, 'button');
-  assert.equal(person.role, 'button');
-  assert.equal(person.children.some((el) => el.className === 'person-address-picker'), true);
+  const actions = (row) => row.children.find((el) => el.className === 'credential-actions').children;
+  assert.equal(actions(address)[0].type, 'button');
+  assert.match(actions(address)[0]['aria-label'], /Fill address/);
+  assert.equal(actions(person)[0].type, 'button');
+  assert.match(actions(person)[0]['aria-label'], /Fill person/);
+  assert.equal(actions(person).some((el) => el.className === 'person-address-picker'), true);
   const http = sitePopup({ credentials, tabUrl: 'http://example.com/' });
   await http.advance(0);
   assert.equal(http.el('list').children.length, 1);

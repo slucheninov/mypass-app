@@ -41,6 +41,8 @@
 var mypassRegistrationForm = (() => {
   const formDetection = typeof require === 'function' ? require('./form-detection.js') : mypassFormDetection;
   const addressForm = typeof require === 'function' ? require('./address-form.js') : mypassAddressForm;
+  const formSections = typeof require === 'function' ? require('./form-sections.js') : mypassFormSections;
+  const phoneField = typeof require === 'function' ? require('./phone-field.js') : mypassPhoneField;
 
   const MAX_FIELDS = 24;
   const MAX_LABEL = 64;
@@ -62,7 +64,7 @@ var mypassRegistrationForm = (() => {
 
   const AUTOCOMPLETE_KINDS = {
     name: 'name', 'given-name': 'givenName', 'family-name': 'familyName', email: 'email',
-    tel: 'phone', 'tel-national': 'phone', bday: 'birthday', username: 'username', nickname: 'username',
+    tel: 'phone', 'tel-national': 'phone', 'tel-country-code': 'dialCode', bday: 'birthday', username: 'username', nickname: 'username',
     organization: 'organization', 'street-address': 'addressLine1', 'address-line1': 'addressLine1',
     'address-line2': 'addressLine2', 'address-level2': 'city', 'address-level1': 'region',
     'postal-code': 'postalCode', country: 'country', 'country-name': 'country',
@@ -77,7 +79,7 @@ var mypassRegistrationForm = (() => {
   };
   // The kinds an Address entry can fill, as the address-form token that names the value.
   const FILL_TOKENS = {
-    name: 'name', givenName: 'given-name', familyName: 'family-name', email: 'email', phone: 'tel',
+    name: 'name', givenName: 'given-name', familyName: 'family-name', email: 'email', phone: 'tel', dialCode: 'tel-country-code',
     organization: 'organization', addressLine1: 'address-line1', addressLine2: 'address-line2',
     city: 'address-level2', region: 'address-level1', postalCode: 'postal-code', country: 'country-name',
   };
@@ -90,7 +92,7 @@ var mypassRegistrationForm = (() => {
   // The kinds of a person's own values: a form with one of these can take a person.
   const PERSON_FORM_KINDS = new Set(['name', 'givenName', 'familyName', 'middleName', 'email', ...PERSON_KINDS]);
   // Kinds the bridge's ExtraFieldKind does not know: a capture sends them as 'other' with their label.
-  const CAPTURE_AS_OTHER = new Set(['middleName', 'bdayDay', 'bdayMonth', 'bdayYear']);
+  const CAPTURE_AS_OTHER = new Set(['middleName', 'bdayDay', 'bdayMonth', 'bdayYear', 'dialCode']);
   const LOCALES = ['en', 'de', 'uk', 'ru'];
 
   function isFillKind(kind) {
@@ -231,6 +233,13 @@ var mypassRegistrationForm = (() => {
       const card = excluded || cardNodes(root);
       for (const node of passwords) record(node, card.has(node));
     }
+    function wasPasswordControl(node) {
+      const previous = records.get(node);
+      if (!previous) return false;
+      if (fieldIdentity(node) === previous.identity) return true;
+      records.delete(node);
+      return false;
+    }
     function wasPassword(node) {
       const record = records.get(node);
       if (!record) return false;
@@ -246,7 +255,7 @@ var mypassRegistrationForm = (() => {
       if (record.hash === null) return false;
       return valueHash(value) === record.hash || hasRevealToggle(node);
     }
-    return { observe, observeAll, wasPassword };
+    return { observe, observeAll, wasPassword, wasPasswordControl };
   }
 
   function cleanText(text) {
@@ -276,6 +285,9 @@ var mypassRegistrationForm = (() => {
     if (token === SENSITIVE || token === 'new-password' || token === 'current-password') return null;
     const explicit = Object.hasOwn(AUTOCOMPLETE_KINDS, token) ? AUTOCOMPLETE_KINDS[token] : null;
     if (explicit) return explicit;
+    // A part of a phone number, never the whole number.
+    if (/^tel-(?:area-code|local|extension)/.test(token)) return readableLabel(node) ? 'other' : null;
+    if (phoneField.isDialControl(node)) return 'dialCode';
     const type = typeOf(node);
     if (type === 'email') return 'email';
     if (type === 'tel') return 'phone';
@@ -378,7 +390,8 @@ var mypassRegistrationForm = (() => {
   }
 
   // Every registration form of `doc`, each `{ owner, fields, newPassword, passwords, actions }`
-  // where `fields` is `[{ node, kind, label }]` in document order, `newPassword` the field the new
+  // where `fields` is `[{ node, kind, label, section }]` in document order (`section` is the
+  // form-sections.js key of a field a fill can write), `newPassword` the field the new
   // password is typed into (null for a form without one) and `passwords` every password field
   // (the new one, its confirm field). `owner` is the <form> element, or an
   // opaque key of a proximity group (only stable within one call).
@@ -422,9 +435,11 @@ var mypassRegistrationForm = (() => {
     const forms = [];
     for (const group of groups.values()) {
       const newPassword = newPasswordOf(group, registrationEvidence(group, submitter, isVisible));
-      const kinds = new Set(group.fields.map((field) => field.kind).filter((kind) => kind !== 'other'));
+      const kinds = new Set(group.fields.map((field) => field.kind).filter((kind) => kind !== 'other' && kind !== 'dialCode'));
       const passwordless = group.passwords.length === 0 && kinds.size >= 2 && group.fields.length >= 3;
       if (newPassword || passwordless) {
+        const sections = formSections.assign(group.fields.filter((field) => isFillKind(field.kind)));
+        for (const field of group.fields) field.section = sections.get(field.node) || '';
         forms.push({ owner: group.owner, fields: group.fields, newPassword, passwords: group.passwords, actions: group.actions });
       }
     }
@@ -518,30 +533,35 @@ var mypassRegistrationForm = (() => {
     return field.kind === 'country' && autocompleteToken(field.node) === 'country' ? 'country' : FILL_TOKENS[field.kind];
   }
 
-  // What the user chose to fill, taken when they click an Address entry in the panel of `input`:
-  // the exact controls of the registration form `input` belongs to, with their kinds. Null when
-  // `input` is in no registration form. Node references only, never values.
-  function selectionFor(doc, input, options) {
-    const form = formFor(doc, input, options);
-    if (!form || !form.fields.some((field) => field.node === input)) return null;
+  function selectionOf(anchor, section, fields) {
     return {
-      anchor: input,
-      formElement: input.form || null,
-      controls: fillableFields(form).map((field) => ({ node: field.node, kind: field.kind })),
+      anchor,
+      formElement: anchor.form || null,
+      section,
+      controls: fields.filter((field) => field.section === section).map(({ node, kind }) => ({ node, kind })),
     };
   }
 
-  // The registration forms of `doc` a person can fill (one of the person's own kinds), each as a
-  // selection like `selectionFor` anchored at its first fillable field. Node references only.
+  // What the user chose to fill, taken when they click an Address entry in the panel of `input`:
+  // the exact controls of the section of the registration form `input` belongs to (shipping or
+  // billing, form-sections.js), with their kinds. Null when `input` is in no registration form.
+  // Node references only, never values.
+  function selectionFor(doc, input, options) {
+    const form = formFor(doc, input, options);
+    const own = form && form.fields.find((field) => field.node === input);
+    return own ? selectionOf(input, own.section, fillableFields(form)) : null;
+  }
+
+  // The sections of the registration forms of `doc` a person can fill (with one of the person's own
+  // kinds), each a selection like `selectionFor` anchored at its first fillable field.
   function personSelections(doc, options) {
     return find(doc, options)
-      .map((form) => fillableFields(form))
-      .filter((fields) => fields.some((field) => PERSON_FORM_KINDS.has(field.kind)))
-      .map((fields) => ({
-        anchor: fields[0].node,
-        formElement: fields[0].node.form || null,
-        controls: fields.map((field) => ({ node: field.node, kind: field.kind })),
-      }));
+      .flatMap((form) => {
+        const fields = fillableFields(form);
+        return Array.from(new Set(fields.map((field) => field.section)), (section) => selectionOf(
+          fields.find((field) => field.section === section).node, section, fields));
+      })
+      .filter((selection) => selection.controls.some((control) => PERSON_FORM_KINDS.has(control.kind)));
   }
 
   function text(value) {
@@ -691,16 +711,22 @@ var mypassRegistrationForm = (() => {
   // `setValue`, which dispatches input and change events. Every control is checked again right
   // before its write, because a page's handlers may move, replace, hide or retype controls while
   // the fill runs: it must still be connected, in the same form (or the same proximity group as
-  // the clicked field), visible and enabled, of the same kind, and empty. A control that is not is
-  // skipped; `options.stillCurrent()` false stops the fill. A country goes first, so a region
-  // select it repopulates is matched afterwards. Returns how many controls were written.
+  // the clicked field), in the same section, visible and enabled, of the same kind, and empty. A
+  // control that is not is skipped; `options.stillCurrent()` false stops the fill. A country goes
+  // first, so a region select it repopulates is matched afterwards, and a dialling code before the
+  // number beside it, which then gets only its national part. Returns how many controls were written.
   function fillSelection(doc, selection, address, setValue, options) {
     if (!selection || !address || typeof address !== 'object') return 0;
     const stillCurrent = options && options.stillCurrent;
     const findOptions = options && options.isVisible ? { isVisible: options.isVisible } : undefined;
     const profile = addressForm.withNameParts(address);
-    const region = (control) => control.kind === 'region' && tagOf(control.node) === 'SELECT';
-    const order = [...selection.controls.filter((c) => !region(c)), ...selection.controls.filter(region)];
+    const dial = (control) => control.kind === 'dialCode';
+    const dependent = (control) => dial(control) || control.kind === 'phone'
+      || (control.kind === 'region' && tagOf(control.node) === 'SELECT');
+    const order = selection.controls.some((control) => control.kind === 'country')
+      ? [...selection.controls.filter((control) => !dependent(control)), ...selection.controls.filter(dial),
+        ...selection.controls.filter((control) => dependent(control) && !dial(control))]
+      : [...selection.controls.filter(dial), ...selection.controls.filter((control) => !dial(control))];
     let filled = 0;
     for (const control of order) {
       if (stillCurrent && !stillCurrent()) break;
@@ -709,12 +735,17 @@ var mypassRegistrationForm = (() => {
       if (selection.anchor.isConnected === false) break;
       const current = formFor(doc, selection.anchor, findOptions);
       const field = current && current.fields.find((candidate) => candidate.node === node);
-      if (!field || field.kind !== control.kind || !isFillKind(field.kind)) continue;
+      if (!field || field.kind !== control.kind || field.section !== selection.section
+        || !isFillKind(field.kind)) continue;
       if (!addressForm.fillable(node) || formDetection.isLiveCardField(node, doc)) continue;
       let value = PERSON_KINDS.has(field.kind)
         ? personValueFor(node, field.kind, profile)
         : addressForm.valueFor({ node, token: tokenFor(field) }, profile);
-      if (value !== null && field.kind === 'phone') value = withoutShownDialCode(node, value);
+      if (value !== null && field.kind === 'phone') {
+        const code = phoneField.dialFor(node, current.fields.filter((other) => other.section === selection.section)
+          .map((other) => ({ node: other.node, dial: other.kind === 'dialCode', phone: other.kind === 'phone' })));
+        value = code ? phoneField.numberValue(code, value, profile) : withoutShownDialCode(node, value);
+      }
       if (value === null || value === node.value) continue;
       setValue(node, value);
       filled += 1;

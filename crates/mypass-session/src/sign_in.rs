@@ -259,6 +259,14 @@ pub fn set_sign_in_provider(entry: &mut Entry, provider: Option<SignInProvider>,
     }
 }
 
+/// Makes the record of a copied entry its own: the copy was never signed in with, so the last use,
+/// the page host and the editor revision go, and only the method stays as a hint.
+pub(crate) fn forget_sign_in_use(entry: &mut Entry) {
+    for key in [SIGN_IN_LAST_USED, SIGN_IN_HOST, SIGN_IN_EDITED] {
+        entry.remove_field(key);
+    }
+}
+
 /// The "most recently used" rank of a login entry: the latest of its last sign-in, its last
 /// access and its last modification.
 #[must_use]

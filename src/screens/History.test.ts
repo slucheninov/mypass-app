@@ -44,7 +44,7 @@ async function select(fake: FakeBackend, id: string) {
   navigation.select(id);
 }
 
-async function openHistory(fake: FakeBackend, id = "e-router", link_name: string | RegExp = /^View history/) {
+async function openHistory(fake: FakeBackend, id = "e-router", link_name: string | RegExp = /^History \(/) {
   await select(fake, id);
   const link = await screen.findByRole("button", { name: link_name });
   await userEvent.setup().click(link);
@@ -77,7 +77,7 @@ describe("history list", () => {
   it("history_dates_and_labels_follow_the_ui_language", async () => {
     const fake = backend();
     fake.state.settings.language = "ru";
-    const dialog = await openHistory(fake, "e-router", new RegExp(`^${ru["View history (%lld)"].split(" (")[0]}`));
+    const dialog = await openHistory(fake, "e-router", new RegExp(`^${ru["History (%lld)"].split(" (")[0]}`));
     const dialogName = ru["History"];
     expect(dialog.getAttribute("aria-labelledby")).toBeTruthy();
     expect(screen.getByRole("dialog", { name: dialogName })).toBe(dialog);
@@ -105,7 +105,7 @@ describe("history list", () => {
     const fake = backend();
     fake.handlers.entryHistory = () => [];
     await select(fake, "e-router");
-    await userEvent.setup().click(await screen.findByRole("button", { name: /^View history/ }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^History \(/ }));
     const dialog = await screen.findByRole("dialog", { name: "History" });
     expect(await within(dialog).findByText("No earlier versions")).toBeTruthy();
     expect(within(dialog).queryByRole("listbox")).toBeNull();
@@ -118,7 +118,7 @@ describe("history list", () => {
       throw apiError("notFound");
     };
     await select(fake, "e-router");
-    await userEvent.setup().click(await screen.findByRole("button", { name: /^View history/ }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^History \(/ }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "History" })).toBeNull());
     expect(await screen.findByText("Item not found", { selector: "[role=status] *, [role=alert] *, [role=status], [role=alert]" })).toBeTruthy();
   });
@@ -360,7 +360,7 @@ describe("restore a version", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(calls(fake, "entryGet").length).toBeGreaterThan(before));
     // The restore is itself a version: the link now counts four.
-    expect(await screen.findByRole("button", { name: "View history (4)" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "History (4)" })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Details" })).getByText("root")).toBeTruthy();
   });
 
@@ -500,7 +500,8 @@ describe("recycle bin restore", () => {
     await select(fake, "e-old");
     const pane = await screen.findByRole("region", { name: "Details" });
     await within(pane).findByRole("heading", { name: "Old forum" });
-    await userEvent.setup().click(within(pane).getByRole("button", { name: "Restore to…" }));
+    await userEvent.setup().click(within(pane).getByRole("button", { name: "More actions" }));
+    await userEvent.setup().click(await screen.findByRole("menuitem", { name: "Restore to…" }));
     const picker = await screen.findByRole("dialog", { name: "Choose a group" });
     expect(within(picker).queryByRole("treeitem", { name: /Bin/ })).toBeNull();
     await userEvent.setup().click(within(picker).getByRole("treeitem", { name: /Work/ }));
@@ -514,7 +515,8 @@ describe("recycle bin restore", () => {
     await select(fake, "e-old");
     const pane = await screen.findByRole("region", { name: "Details" });
     await within(pane).findByRole("heading", { name: "Old forum" });
-    await userEvent.setup().click(within(pane).getByRole("button", { name: "Restore to…" }));
+    await userEvent.setup().click(within(pane).getByRole("button", { name: "More actions" }));
+    await userEvent.setup().click(await screen.findByRole("menuitem", { name: "Restore to…" }));
     await expectNoAxeViolations(await screen.findByRole("dialog", { name: "Choose a group" }));
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

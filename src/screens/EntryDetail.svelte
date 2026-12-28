@@ -7,20 +7,27 @@
   import { api, ApiFailure } from "../lib/api";
   import { events, type EntryDetailDto_Serialize, type FieldRef } from "../lib/bindings";
   import { formatDate } from "../lib/i18n/format";
-  import { t } from "../lib/i18n/index.svelte";
+  import { i18n, t } from "../lib/i18n/index.svelte";
   import { lockGuard } from "../lib/lock-guard";
   import { createRevealGroup } from "../lib/secret.svelte";
   import { entries } from "../lib/stores/entries.svelte";
   import { navigation } from "../lib/stores/navigation.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
+  import { entryTypeIcon, entryTypeLabel } from "../lib/categories";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
-  import FieldRow from "../lib/ui/FieldRow.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import IconButton from "../lib/ui/IconButton.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
+  import Menu from "../lib/ui/Menu.svelte";
+  import type { MenuItem } from "../lib/ui/menu";
   import Modal from "../lib/ui/Modal.svelte";
+  import PaneHeader from "../lib/ui/PaneHeader.svelte";
   import AddressDetail from "./AddressDetail.svelte";
   import PersonDetail from "./PersonDetail.svelte";
   import CardDetail from "./CardDetail.svelte";
+  import CardVisual from "./CardVisual.svelte";
   import CustomField from "./CustomField.svelte";
   import WebsitesSheet from "./editors/WebsitesSheet.svelte";
   import FilesDetail from "./FilesDetail.svelte";
@@ -34,7 +41,7 @@
     onopenhistory,
   }: {
     id: string;
-    /** Opens the history modal (Task 10). Without it the "View history" link is not shown. */
+    /** Opens the history modal (Task 10). Without it there is no History action. */
     onopenhistory?: (id: string) => void;
   } = $props();
 
@@ -46,6 +53,7 @@
   let largeType = $state<FieldRef | null>(null);
   let confirmingPurge = $state(false);
   let restoringTo = $state(false);
+  let moving = $state(false);
   let generation = 0;
 
   const guard = (work: () => Promise<unknown>) => toasts.guard(work);
@@ -156,6 +164,73 @@
     else void remove(false);
   }
 
+  const moveTo = (groupId: string) => {
+    moving = false;
+    return guard(() => api.entryMove(id, groupId));
+  };
+
+  /** The copy lands next to the original and becomes the selection. */
+  const duplicate = () =>
+    guard(async () => {
+      const unchanged = lockGuard();
+      const copy = await api.entryClone(id);
+      if (unchanged()) navigation.select(copy);
+    });
+
+  const menuItems = $derived.by((): MenuItem[] => {
+    if (!detail) return [];
+    const history: MenuItem[] =
+      onopenhistory && detail.historyCount > 0
+        ? [{ id: "history", label: t("History (%lld)", detail.historyCount), icon: "clock" }]
+        : [];
+    return [
+      // A deleted entry is brought back with Restore, not moved or copied.
+      ...(detail.inRecycleBin
+        ? [{ id: "restore-to", label: t("Restore to…"), icon: "folder" as const }]
+        : [
+            { id: "duplicate", label: t("Duplicate"), icon: "duplicate" as const },
+            { id: "move", label: t("Move to…"), icon: "folder" as const },
+          ]),
+      ...history,
+      { id: "sep", label: "", separator: true },
+      {
+        id: "delete",
+        label: detail.inRecycleBin || !binEnabled ? t("Delete permanently") : t("Delete"),
+        icon: "trash",
+        danger: true,
+      },
+    ];
+  });
+
+  function onmenu(action: string) {
+    if (action === "duplicate") void duplicate();
+    else if (action === "move") moving = true;
+    else if (action === "restore-to") restoringTo = true;
+    else if (action === "history") onopenhistory?.(id);
+    else if (action === "delete") requestDelete();
+  }
+
+  // ---- the security banner ----
+
+  /** `A`, `A and B`, or two names and how many more. */
+  function reusedText(titles: string[]): string {
+    const named = titles.length > 3 ? [...titles.slice(0, 2), t("%lld more", titles.length - 2)] : titles;
+    const list = new Intl.ListFormat(i18n.lang, { type: "conjunction" }).format(named);
+    return t("This password is also used in %@.", [list]);
+  }
+
+  const banner = $derived.by((): { text: string; websiteOnly: boolean; noPassword: boolean } | null => {
+    if (!detail || detail.flags.length === 0) return null;
+    const { flags, reusedWith } = detail;
+    const parts: string[] = [];
+    if (flags.includes("reused") && reusedWith.length > 0) parts.push(reusedText(reusedWith));
+    if (flags.includes("weak")) parts.push(t("This password is weak."));
+    if (flags.includes("emptyPassword")) parts.push(t("This login has no password."));
+    const websiteOnly = parts.length === 0;
+    if (flags.includes("insecureUrl")) parts.push(t("The website address is not encrypted (http)."));
+    return parts.length === 0 ? null : { text: parts.join(" "), websiteOnly, noPassword: flags.includes("emptyPassword") };
+  });
+
   // ---- change the websites in place ----
 
   const changeWebsite = () =>
@@ -186,17 +261,11 @@
 
 {#if detail}
   <article class="detail" aria-labelledby="entry-title-{id}">
-    <header>
-      <Avatar text={detail.title} size={44} />
-      <div class="titles">
-        <h2 id="entry-title-{id}">{detail.title}</h2>
-        <button type="button" class="link" onclick={showGroup}>{detail.groupName}</button>
-      </div>
-      <div class="actions">
+    <div class="bar">
+      <PaneHeader>
+        <span class="spacer" data-tauri-drag-region></span>
         {#if detail.inRecycleBin}
           <Button onclick={restore}>{t("Restore")}</Button>
-          <Button onclick={() => (restoringTo = true)}>{t("Restore to…")}</Button>
-          <Button variant="danger" onclick={requestDelete}>{t("Delete permanently")}</Button>
         {:else}
           <!-- A toggle keeps one name; the tooltip says what a click does. -->
           <IconButton
@@ -208,36 +277,83 @@
             onclick={toggleFavorite}
           />
           <Button onclick={edit}>{t("Edit")}</Button>
-          <Button variant="danger" onclick={requestDelete}>{binEnabled ? t("Delete") : t("Delete permanently")}</Button>
         {/if}
-      </div>
-    </header>
+        <Menu items={menuItems} onselect={onmenu} label={t("More actions")} align="end" compact>
+          {#snippet trigger()}<Icon name="more" />{/snippet}
+        </Menu>
+      </PaneHeader>
+    </div>
 
-    <div class="rows">
+    <div class="content">
+      {#snippet place(detail: EntryDetailDto_Serialize)}
+        <p class="place">
+          {entryTypeLabel(detail.entryType)}<span class="dot" aria-hidden="true">·</span><button type="button" class="link" onclick={showGroup}
+            >{detail.groupName}</button
+          >
+        </p>
+      {/snippet}
+      {#if detail.entryType === "card" && detail.card}
+        <header class="drawn">
+          <CardVisual card={detail.card} title={detail.title} titleId="entry-title-{id}" />
+          {@render place(detail)}
+        </header>
+      {:else}
+        <header>
+          <Avatar text={detail.title} size={60} icon={entryTypeIcon(detail.entryType)} />
+          <div class="titles">
+            <h2 id="entry-title-{id}">{detail.title}</h2>
+            {@render place(detail)}
+          </div>
+        </header>
+      {/if}
+
+      {#if banner}
+        <Banner>
+          {banner.text}
+          {#snippet actions()}
+            <Button variant="plain" size="small" onclick={banner.websiteOnly ? changeWebsite : edit}>
+              {banner.websiteOnly ? t("Change…") : banner.noPassword ? t("Add password") : t("Change password")}
+            </Button>
+          {/snippet}
+        </Banner>
+      {/if}
+
       {#if detail.entryType === "login"}
         <LoginDetail {detail} {group} onlargetype={showLargeType} onchangewebsite={changeWebsite} />
       {:else if detail.entryType === "address" && detail.address}
-        <AddressDetail entryId={id} address={detail.address} onlargetype={showLargeType} />
+        <AddressDetail entryId={id} address={detail.address} lines={detail.block} onlargetype={showLargeType} />
       {:else if detail.entryType === "person" && detail.person}
-        <PersonDetail entryId={id} person={detail.person} addresses={detail.personAddresses} onlargetype={showLargeType} />
+        <PersonDetail
+          entryId={id}
+          person={detail.person}
+          lines={detail.block}
+          addresses={detail.personAddresses}
+          onlargetype={showLargeType}
+        />
       {:else if detail.entryType === "card" && detail.card}
         <CardDetail entryId={id} card={detail.card} {group} onlargetype={showLargeType} />
       {/if}
-      {#each detail.customFields as field (field.key)}
-        <CustomField entryId={id} {field} {group} onlargetype={showLargeType} />
-      {/each}
-      <FieldRow label={t("Modified")}>{detail.modified === null ? "" : formatDate(detail.modified, "datetime")}</FieldRow>
-    </div>
+      {#if detail.customFields.length > 0}
+        <Card label={t("Custom fields")}>
+          {#each detail.customFields as field (field.key)}
+            <CustomField entryId={id} {field} {group} onlargetype={showLargeType} />
+          {/each}
+        </Card>
+      {/if}
+      {#if detail.hasNotes}<NotesDetail entryId={id} {group} />{/if}
+      {#if detail.attachments.length > 0}<FilesDetail entryId={id} attachments={detail.attachments} />{/if}
 
-    {#if detail.hasNotes}<NotesDetail entryId={id} {group} />{/if}
-    {#if detail.attachments.length > 0}<FilesDetail entryId={id} attachments={detail.attachments} />{/if}
-    {#if onopenhistory && detail.historyCount > 0}
-      <button type="button" class="link history" onclick={() => onopenhistory(id)}>
-        {t("View history (%lld)", detail.historyCount)}
-      </button>
-    {/if}
+      <footer>
+        {#if detail.modified !== null}<span>{t("Modified %@", [formatDate(detail.modified, "datetime")])}</span>{/if}
+        {#if onopenhistory && detail.historyCount > 0}
+          {#if detail.modified !== null}<span aria-hidden="true">·</span>{/if}
+          <button type="button" class="link" onclick={() => onopenhistory(id)}>{t("History (%lld)", detail.historyCount)}</button>
+        {/if}
+      </footer>
+    </div>
   </article>
 {:else if missing}
+  <PaneHeader />
   <div class="missing" role="status">{t("Item not found")}</div>
 {/if}
 
@@ -257,6 +373,13 @@
   onclose={() => (restoringTo = false)}
 />
 
+<GroupPicker
+  open={moving}
+  onpick={(groupId) => void moveTo(groupId)}
+  onclose={() => (moving = false)}
+  current={detail?.groupId ?? null}
+/>
+
 {#if confirmingPurge}
   <Modal open={true} title={t("Delete permanently")} onclose={() => (confirmingPurge = false)}>
     <p>{t("This entry will be permanently deleted. This cannot be undone.")}</p>
@@ -274,14 +397,30 @@
 {/if}
 
 <style>
-  .detail {
-    padding: var(--space-8) 28px;
+  .bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--canvas);
+  }
+  .spacer {
+    flex: 1;
+    align-self: stretch;
+  }
+  .content {
+    box-sizing: border-box;
+    max-width: calc(var(--content-width) + 52px);
+    margin: 0 auto;
+    padding: 4px 26px 28px;
   }
   header {
     display: flex;
     align-items: center;
-    gap: var(--space-6);
-    margin-bottom: var(--space-6);
+    gap: var(--space-7);
+    margin-bottom: 18px;
+  }
+  .drawn {
+    display: block;
   }
   .titles {
     flex: 1;
@@ -289,31 +428,45 @@
   }
   h2 {
     margin: 0;
-    font-size: 18px;
-    font-weight: 600;
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    letter-spacing: -0.2px;
+    line-height: 1.25;
     overflow-wrap: anywhere;
   }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+  .place {
+    margin: 2px 0 0;
+    color: var(--text-2);
+  }
+  .dot {
+    margin: 0 0.4em;
   }
   .link {
     padding: 0;
     border: 0;
+    border-radius: 4px;
     background: none;
-    color: var(--accent);
+    color: inherit;
     font: inherit;
-    font-size: 12px;
+    text-align: left;
+    overflow-wrap: anywhere;
     cursor: pointer;
   }
-  .history {
-    display: block;
-    margin-top: 16px;
+  .link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 2px 14px 0;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
   .missing {
     padding: 40px 24px;
-    text-align: center;
     color: var(--text-2);
+    text-align: center;
   }
 </style>

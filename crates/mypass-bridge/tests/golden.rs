@@ -48,6 +48,7 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 token: t(),
                 url: s("https://example.com"),
                 for_popup: false,
+                inline_preference: None,
                 pairing: None,
             },
             r#"{"type":"getCredentials","token":"tok-1","url":"https://example.com"}"#,
@@ -144,6 +145,15 @@ fn request_cases() -> Vec<(Request, &'static str)> {
             r#"{"type":"getTotp","token":"tok-1","id":"c1","url":"https://x.example"}"#,
         ),
         (
+            Request::GetAutomaticTotp {
+                token: t(),
+                id: s("totp-v1:n:1:c1"),
+                url: s("https://x.example"),
+                pairing: None,
+            },
+            r#"{"type":"getAutomaticTotp","token":"tok-1","id":"totp-v1:n:1:c1","url":"https://x.example"}"#,
+        ),
+        (
             Request::ProposeSaveLogin {
                 token: t(),
                 url: s("https://x.example"),
@@ -154,6 +164,18 @@ fn request_cases() -> Vec<(Request, &'static str)> {
                 pairing: None,
             },
             r#"{"type":"proposeSaveLogin","token":"tok-1","url":"https://x.example","username":"u","password":"p"}"#,
+        ),
+        (
+            Request::CheckSubmittedLogin {
+                token: t(),
+                url: s("https://x.example"),
+                username: s("u"),
+                password: WirePassword::new(s("p")),
+                context: None,
+                update_binding: so("binding"),
+                pairing: so("pair"),
+            },
+            r#"{"type":"checkSubmittedLogin","token":"tok-1","url":"https://x.example","username":"u","password":"p","updateBinding":"binding","pairing":"pair"}"#,
         ),
         (
             Request::AddEntryIdentifier {
@@ -548,7 +570,7 @@ fn autofill_offer_wire_round_trip_uses_summary_only() {
 #[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 40);
+    assert_eq!(set.len(), 42);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
@@ -782,6 +804,7 @@ fn optional_fields_are_omitted_not_null() {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             })
             .unwrap(),
             "totp",
@@ -792,6 +815,7 @@ fn optional_fields_are_omitted_not_null() {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             })
             .unwrap(),
             "urls",
@@ -1043,6 +1067,7 @@ fn response_cases() -> Vec<(Response, Value)> {
                 password: s("p"),
                 totp: None,
                 urls: vec![],
+                totp_handle: None,
             },
             json!({"type":"credential","username":"u","password":"p"}),
         ),
@@ -1052,8 +1077,9 @@ fn response_cases() -> Vec<(Response, Value)> {
                 password: s("p"),
                 totp: so("123456"),
                 urls: vec![s("https://a.example")],
+                totp_handle: so("totp-v1:n:1:c1"),
             },
-            json!({"type":"credential","username":"u","password":"p","totp":"123456","urls":["https://a.example"]}),
+            json!({"type":"credential","username":"u","password":"p","totp":"123456","urls":["https://a.example"],"totpHandle":"totp-v1:n:1:c1"}),
         ),
         (
             Response::Totp { code: s("123456") },
@@ -1062,6 +1088,20 @@ fn response_cases() -> Vec<(Response, Value)> {
         (
             Response::SaveProposalAccepted,
             json!({"type":"saveProposalAccepted"}),
+        ),
+        (
+            Response::LoginSaveNeeded {
+                vault_binding: None,
+                update_binding: None,
+            },
+            json!({"type":"loginSaveNeeded"}),
+        ),
+        (
+            Response::LoginSaveNeeded {
+                vault_binding: None,
+                update_binding: so("binding"),
+            },
+            json!({"type":"loginSaveNeeded","updateBinding":"binding"}),
         ),
         (Response::UnlockPresented, json!({"type":"unlockPresented"})),
         (Response::UnlockNotNeeded, json!({"type":"unlockNotNeeded"})),
@@ -1559,6 +1599,7 @@ fn debug_output_prints_the_tag_only() {
             password: s("hunter2"),
             totp: so("112233"),
             urls: vec![],
+            totp_handle: None,
         },
         Response::PasswordHistory {
             entries: vec![ExtensionPasswordHistoryItem {

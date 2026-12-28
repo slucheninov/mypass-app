@@ -1,10 +1,14 @@
 <script lang="ts">
   import type { AddressDto, FieldRef } from "../lib/bindings";
   import { t } from "../lib/i18n/index.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import DetailField from "./DetailField.svelte";
+  import TextBlock from "./TextBlock.svelte";
 
-  let { address, entryId, onlargetype }: {
+  let { address, lines, entryId, onlargetype }: {
     address: AddressDto;
+    /** The formatted address. */
+    lines: string[];
     entryId: string;
     onlargetype: (field: FieldRef) => void;
   } = $props();
@@ -29,6 +33,11 @@
   );
 </script>
 
-{#each rows as row (row.key)}
-  <DetailField label={row.label} {entryId} field={{ kind: "address", name: row.key }} text={row.value} {onlargetype} />
-{/each}
+<TextBlock {entryId} label={t("Address")} {lines} {onlargetype} />
+{#if rows.length > 0}
+  <Card label={t("Details")}>
+    {#each rows as row (row.key)}
+      <DetailField label={row.label} {entryId} field={{ kind: "address", name: row.key }} text={row.value} {onlargetype} />
+    {/each}
+  </Card>
+{/if}

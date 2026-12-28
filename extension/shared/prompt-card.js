@@ -89,6 +89,7 @@ var mypassPromptCard = (function () {
     errorEl.setAttribute('role', 'alert');
     var saveBtn = null;
     var notNowBtn = null;
+    var neverBtn = null;
     var chosenEntry = null;
     var accounts = Array.isArray(view.accounts) ? view.accounts : [];
 
@@ -101,6 +102,7 @@ var mypassPromptCard = (function () {
       controller._busy = value;
       if (saveBtn) saveBtn.disabled = value || (view.kind === 'saveTotp' && view.state === 'ready' && accounts.length > 1 && chosenEntry === null);
       if (notNowBtn) notNowBtn.disabled = value;
+      if (neverBtn) neverBtn.disabled = value;
     }
 
     function answer(action) {
@@ -123,6 +125,7 @@ var mypassPromptCard = (function () {
         if (!retryable && response && (response.code === 'prompt_gone' || response.code === 'prompt_page_changed')) {
           // Nothing left to retry: offer only a way out.
           if (saveBtn) saveBtn.hidden = true;
+          if (neverBtn) neverBtn.hidden = true;
           if (notNowBtn) notNowBtn.textContent = i18n.t('close');
         }
       });
@@ -145,7 +148,9 @@ var mypassPromptCard = (function () {
     }
 
     var isLogin = view.kind === 'saveLogin';
-    card.appendChild(el(doc, 'h1', 'panel-title', i18n.t(isLogin ? 'promptSavePassword' : 'promptAdd2fa')));
+    var isUpdate = isLogin && view.updatePassword === true;
+    var heading = isUpdate ? 'promptUpdatePassword' : isLogin ? 'promptSavePassword' : 'promptAdd2fa';
+    card.appendChild(el(doc, 'h1', 'panel-title', i18n.t(heading)));
     var details = el(doc, 'dl', 'passkey-fields pc-fields');
     field(doc, details, i18n.t('promptSite'), view.origin);
     if (isLogin) {
@@ -203,25 +208,29 @@ var mypassPromptCard = (function () {
     var row = el(doc, 'div', 'btn-row');
     var canSave = isLogin || state === 'ready';
     if (canSave) {
-      saveBtn = el(doc, 'button', 'btn-primary', i18n.t(isLogin ? 'save' : 'add'));
+      saveBtn = el(doc, 'button', 'btn-primary', i18n.t(isUpdate ? 'updatePassword' : isLogin ? 'save' : 'add'));
       saveBtn.type = 'button';
-      saveBtn.addEventListener('click', function () { answer('save'); });
-      row.appendChild(saveBtn);
+      saveBtn.addEventListener('click', function (event) { if (!isUpdate || event.isTrusted) answer('save'); });
     } else {
       var retry = el(doc, 'button', 'btn-primary', i18n.t('tryAgain'));
       retry.type = 'button';
       retry.addEventListener('click', function () { api.reload(); });
-      row.appendChild(retry);
     }
     notNowBtn = el(doc, 'button', 'btn-secondary', i18n.t('notNow'));
     notNowBtn.type = 'button';
     notNowBtn.addEventListener('click', function () { answer('dismiss'); });
+    if (isLogin) {
+      neverBtn = el(doc, 'button', 'btn-secondary', i18n.t('neverForThisSite'));
+      neverBtn.type = 'button';
+      neverBtn.addEventListener('click', function (event) { if (event.isTrusted) answer('never'); });
+      row.appendChild(neverBtn);
+    }
     row.appendChild(notNowBtn);
-    card.appendChild(row);
-    setBusy(false);
-
+    row.appendChild(saveBtn || retry);
     card.appendChild(settingToggle(doc, api, isLogin ? 'offerSaveLogin' : 'offerSaveTotp',
       i18n.t(isLogin ? 'promptOfferSaveLogin' : 'promptOfferSaveTotp')));
+    card.appendChild(row);
+    setBusy(false);
 
     // Expiry mid-display: the background drops the record at expiresAt, so the card must stop
     // offering a button that can only fail.
@@ -230,6 +239,7 @@ var mypassPromptCard = (function () {
       controller._timer = api.setTimer(function () {
         if (controller._busy) return;
         if (saveBtn) saveBtn.hidden = true;
+        if (neverBtn) neverBtn.hidden = true;
         if (notNowBtn) notNowBtn.textContent = i18n.t('close');
         showError(messageFor({ code: 'prompt_gone' }));
       }, remaining);

@@ -177,7 +177,7 @@ pub enum SecondaryError {
     Corrupt,
     /// The file is a different vault (another root group).
     DifferentVault,
-    /// The file is larger than any vault this app opens.
+    /// The file, or its merge with this vault, is larger than any vault this app opens.
     TooLarge,
     /// The path is not a regular file (a folder, a device, a pipe).
     NotRegularFile,
@@ -1230,8 +1230,13 @@ impl SecondarySync {
                         *live = next;
                         Ok((true, true))
                     });
-            if !matches!(adopted, Ok(Some(true))) {
-                return Outcome::Stale;
+            match adopted {
+                Ok(Some(true)) => {}
+                // Edits made meanwhile do not fit together with the merge.
+                Err(crate::session::SessionError::VaultTooLarge) => {
+                    return Outcome::Failed(SyncError::VaultTooLarge)
+                }
+                _ => return Outcome::Stale,
             }
         }
         let Some(pending) = pending else {
@@ -1541,6 +1546,7 @@ fn failure_status(e: &SyncError) -> SecondaryStatus {
                 recovery_file: recovery_file.as_deref().and_then(recovery_name),
             };
         }
+        SyncError::VaultTooLarge => SecondaryError::TooLarge,
         SyncError::RemoteCorrupt(_) => SecondaryError::Corrupt,
         SyncError::RemoteIsDifferentVault => SecondaryError::DifferentVault,
         SyncError::RemoteChangedDuringSync | SyncError::ConcurrentCopyKept => {
