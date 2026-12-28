@@ -202,7 +202,7 @@ impl AutoLock {
     }
 
     fn retry_later(&self, reason: LockReason, expected: Option<u64>, activity: Activity) {
-        let Some(incarnation) = expected.filter(|&value| self.0.session.is_incarnation(value))
+        let Some(incarnation) = expected.filter(|_| self.0.session.open_incarnation() == expected)
         else {
             return;
         };
@@ -221,7 +221,7 @@ impl AutoLock {
 
     /// Locks when a refused lock is due again or the idle time has run out, otherwise re-arms.
     fn on_tick(&self, waking: bool) {
-        let Ok(incarnation) = self.0.session.unlocked_incarnation() else {
+        let Some(incarnation) = self.0.session.open_incarnation() else {
             return;
         };
         let (activity, refused) = {
@@ -287,7 +287,7 @@ impl AutoLock {
         // The machine is asleep or its screen is locked: neither a browser request nor a restore
         // that finishes during the save may keep the vault open.
         if self.0.session.try_lock(reason).is_err() {
-            let expected = self.0.session.unlocked_incarnation().ok();
+            let expected = self.0.session.open_incarnation();
             self.retry_later(reason, expected, activity);
         }
     }
@@ -568,6 +568,26 @@ mod tests {
             f.auto.on_system_event(event);
             assert_eq!(f.locked_for(), Some(reason));
         }
+    }
+
+    /// The quit flow asks about a failed final save with the session still open, and nobody may
+    /// be there to answer.
+    #[test]
+    fn a_quit_waiting_for_an_answer_does_not_stop_the_automatic_locks() {
+        let f = fx();
+        f.session.begin_quit();
+        f.advance(30 * MIN);
+        assert_eq!(f.locked_for(), Some(LockReason::Idle));
+
+        let f = fx();
+        refused_sleep(&f);
+        f.session.begin_quit();
+        f.advance(30);
+        assert!(f.session.is_unlocked(), "still not encodable");
+        f.session.cancel_quit();
+        set_encodable(&f, true);
+        f.advance(30);
+        assert_eq!(f.locked_for(), Some(LockReason::Sleep));
     }
 
     #[test]

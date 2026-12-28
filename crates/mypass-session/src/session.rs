@@ -1623,6 +1623,13 @@ impl VaultSession {
         Ok(inner.incarnation)
     }
 
+    /// The incarnation of the open vault, also while a quit is being decided: that waits for the
+    /// user when the final save failed, and the automatic locks must keep working meanwhile.
+    pub(crate) fn open_incarnation(&self) -> Option<u64> {
+        let inner = lock(&self.0.inner);
+        inner.db.as_ref().map(|_| inner.incarnation)
+    }
+
     /// Whether the session still holds the vault of a snapshot taken at `incarnation` (not
     /// locked, switched or relocated since) and is not quitting.
     pub fn is_incarnation(&self, incarnation: u64) -> bool {
