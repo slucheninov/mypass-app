@@ -57,7 +57,7 @@
 <div class="region" aria-live="polite">
   {#if layout}
     <span class="badge" data-testid="keyboard-layout">
-      <Icon name="keyboard" size={14} />
+      <Icon name="keyboard" size={12} />
       <span aria-hidden="true">{layout}</span>
       <span class="sr-only">{t("Keyboard layout: %@", [layout])}</span>
     </span>
@@ -66,21 +66,18 @@
 
 <style>
   .region {
-    min-height: 20px;
+    display: flex;
+    flex: none;
   }
   .badge {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2);
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--hover);
     color: var(--text-2);
-    font-size: 12px;
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
   }
 </style>

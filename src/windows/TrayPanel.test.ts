@@ -53,7 +53,7 @@ describe("tray panel, locked", () => {
     await screen.findByLabelText("Master password");
     const vault = fake.state.session.vaultPath ?? "";
     expect(screen.getByRole("heading", { name: vault.split("/").pop() })).toBeTruthy();
-    expect(screen.getByTestId("vault-status").dataset.status).toBe("connected");
+    expect(screen.queryByTestId("vault-status")).toBeNull();
     expect(screen.getByRole("button", { name: "Show password" })).toBeTruthy();
     expect(screen.getAllByRole("menuitem").map((item) => item.getAttribute("aria-label"))).toEqual(["Settings…", "Quit"]);
     expect(screen.queryByRole("menuitem", { name: "Lock" })).toBeNull();
@@ -165,11 +165,11 @@ describe("tray panel, application actions", () => {
     expect(root.dataset.theme).toBeUndefined();
   });
 
-  it("the panel uses an opaque solid fallback, system font and system accent", () => {
-    expect(panelSource).toMatch(/html\[data-material="solid"\][^{]+\{[^}]*background: Canvas;/);
-    expect(panelSource).toContain("font: 13px system-ui");
-    expect(panelSource).toContain("AccentColor");
-    expect(panelSource).toContain("#0a64d6");
+  it("the panel uses an opaque solid fallback and the tokens of the main window", () => {
+    expect(panelSource).toMatch(/html\[data-material="solid"\][^{]+\{[^}]*background: var\(--popover\);/);
+    expect(panelSource).toContain("color: var(--text)");
+    // No colour of its own: everything comes from src/app.css.
+    expect(panelSource).not.toMatch(/#[0-9a-f]{3,8}\b|\bCanvas|AccentColor|Highlight/);
   });
 
   it("the_menu_shows_the_configured_global_shortcuts_beside_open_and_lock", async () => {

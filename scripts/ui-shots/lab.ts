@@ -1,7 +1,7 @@
 // The dev-only entry of the screenshot lab: the real roots, stores and stylesheet of src/main.ts on
 // the fake backend of the unit tests, filled with seed.ts. The scenario comes from the query string:
 //   ?window=main|settings|tray-panel  &session=locked|unlocked|noVault  &theme=light|dark
-//   &vault=empty  &device=touchId|pending  &update=1  &lang=en|uk|ru|de  &os=macos|windows
+//   &vault=empty  &recents=none  &device=touchId|failed  &update=1  &lang=en|uk|ru|de  &os=macos|windows
 // The page is driven from outside through `window.lab` (capture.mjs).
 import { mockWindows } from "@tauri-apps/api/mocks";
 import type { EntryEditModel_Serialize, Language, SessionState } from "../../src/lib/bindings";
@@ -86,10 +86,12 @@ s.browser = {
 s.sync = { state: "idle", lastSync: NOW - 5 * 60_000 };
 if (query.get("update")) s.update = { status: { state: "available", version: "0.8.0", url: "https://example.test" }, banner: { version: "0.8.0", url: "https://example.test" } };
 
+if (query.get("recents") === "none") s.recents = [];
 const device = query.get("device");
 s.device = { ...s.device, enrolled: true, touchIdEnabled: true, canOfferNow: device !== null, reason: device === null ? "disabled" : null };
 // The card prompts by itself when shown: keep that prompt open so the offer can be photographed.
-fake.handlers.vaultUnlockDevice = () => new Promise<never>(() => {});
+fake.handlers.vaultUnlockDevice = () => (device === "failed" ? Promise.reject({ code: "deviceUnlockUnavailable", detail: null }) : new Promise<never>(() => {}));
+fake.handlers.appHomeDir = () => HOME;
 // Native vibrancy cannot be rendered in a browser; the solid material is the documented fallback.
 fake.handlers.trayPanelFit = () => "solid";
 // `detailOf` knows only two group names.

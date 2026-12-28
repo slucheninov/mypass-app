@@ -5,6 +5,7 @@
   // them. The same card serves the detail pane, the editors and the settings panes.
   let {
     heading,
+    level = 3,
     label,
     actions,
     note,
@@ -12,6 +13,8 @@
   }: {
     /** A small caption above the card, already translated; it also names the group. */
     heading?: string;
+    /** The heading level the page structure needs; the look is the same. */
+    level?: 2 | 3;
     /** Accessible name of a card without a visible heading. */
     label?: string;
     /** Buttons at the right end of the caption line. */
@@ -32,7 +35,7 @@
 >
   {#if heading || actions}
     <div class="caption">
-      {#if heading}<h3 id="card-{uid}">{heading}</h3>{/if}
+      {#if heading}<svelte:element this={`h${level}`} class="heading" id="card-{uid}">{heading}</svelte:element>{/if}
       {@render actions?.()}
     </div>
   {/if}
@@ -52,7 +55,7 @@
     min-height: 26px;
     padding: 0 14px var(--space-1);
   }
-  h3 {
+  .heading {
     margin: 0;
     color: var(--text-2);
     font-size: var(--font-size-xs);

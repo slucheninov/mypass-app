@@ -44,6 +44,7 @@ export const ICON_PATHS = {
   window: "M2.5 3h11a1 1 0 011 1v8a1 1 0 01-1 1h-11a1 1 0 01-1-1V4a1 1 0 011-1z M1.5 5.8h13",
   sidebar: "M2 3h12a.5.5 0 01.5.5v9a.5.5 0 01-.5.5H2a.5.5 0 01-.5-.5v-9A.5.5 0 012 3z M6 3v10 M3.3 5.5h1 M3.3 7.5h1",
   // The markdown toolbar, the up and down chevrons of a popup button, and small actions.
+  close: "M4.2 4.2l7.6 7.6 M11.8 4.2l-7.6 7.6",
   bold: "M5 3h3.8a2.4 2.4 0 010 4.8H5z M5 7.8h4.4a2.6 2.6 0 010 5.2H5z",
   italic: "M7 3h4.5 M4.5 13H9 M9.4 3L6.6 13",
   heading: "M4 3v10 M12 3v10 M4 8h8",

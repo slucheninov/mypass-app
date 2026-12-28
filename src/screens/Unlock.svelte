@@ -11,6 +11,9 @@
   import { openVaultAtPath, openVaultFromDialog } from "../lib/open-flow";
   import { session } from "../lib/stores/session.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import AppIcon from "../lib/ui/AppIcon.svelte";
+  import Card from "../lib/ui/Card.svelte";
+  import IconButton from "../lib/ui/IconButton.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import CreateVault from "./CreateVault.svelte";
   import FindVaults from "./FindVaults.svelte";
@@ -75,28 +78,33 @@
   }
 </script>
 
+{#snippet vaultNames(name: string, path: string, exists: boolean)}
+  <span class="tile" class:missing={!exists}><Icon name="vault" size={18} /></span>
+  <span class="names">
+    <span class="name">{name}</span>
+    <span class="folder">{#if exists}<VaultLocation {path} />{:else}{t("File not found")}{/if}</span>
+  </span>
+{/snippet}
+
 {#snippet recentList()}
   {#if others.length > 0}
     <section class="recents">
-      <h2>{t("Recent vaults")}</h2>
-      <ul aria-label={t("Recent vaults")}>
-        {#each others as recent (recent.path)}
-          <li>
-            {#if recent.exists}
-              <button type="button" class="recent" onclick={() => void openVaultAtPath(recent.path)}>
-                <span class="name">{recent.fileName}</span>
-                <span class="folder"><VaultLocation path={recent.path} /></span>
-              </button>
-            {:else}
-              <span class="recent missing">
-                <span class="name">{recent.fileName}</span>
-                <span class="folder">{t("File not found")}</span>
-              </span>
-            {/if}
-            <Button variant="plain" onclick={() => void forget(recent)}>{t("Remove from list")}</Button>
-          </li>
-        {/each}
-      </ul>
+      <Card heading={t("Recent vaults")} level={2}>
+        <ul aria-label={t("Recent vaults")}>
+          {#each others as recent (recent.path)}
+            <li class:gone={!recent.exists}>
+              {#if recent.exists}
+                <button type="button" class="recent" onclick={() => void openVaultAtPath(recent.path)}>
+                  {@render vaultNames(recent.fileName, recent.path, true)}
+                </button>
+              {:else}
+                <span class="recent">{@render vaultNames(recent.fileName, recent.path, false)}</span>
+              {/if}
+              <span class="forget"><IconButton icon="close" iconSize={13} label={t("Remove from list")} onclick={() => void forget(recent)} /></span>
+            </li>
+          {/each}
+        </ul>
+      </Card>
     </section>
   {/if}
 {/snippet}
@@ -104,21 +112,20 @@
 <div class="screen" data-testid="unlock-screen">
   {#if status.state === "noVault"}
     <section class="hero">
-      <Icon name="lock" size={40} />
+      <AppIcon size={72} />
       <h1>{t("MyPass")}</h1>
+      {#if recents.length === 0}
+        <p class="intro">{t("Your passwords, passkeys and cards in one encrypted file that stays yours.")}</p>
+      {/if}
       {#if featured}
         {@const recent = featured}
         <button type="button" class="featured" onclick={() => void openVaultAtPath(recent.path)}>
-          <span class="file-icon"><Icon name="note" size={22} /></span>
-          <span class="names">
-            <span class="name">{recent.fileName}</span>
-            <span class="folder"><VaultLocation path={recent.path} /></span>
-          </span>
+          {@render vaultNames(recent.fileName, recent.path, true)}
           <span class="open">{t("Open")}</span>
         </button>
       {/if}
       {@render recentList()}
-      <div class="actions">
+      <div class="actions" class:first={recents.length === 0}>
         <Button variant={recents.length > 0 ? "secondary" : "primary"} onclick={() => (showCreate = true)}>{t("Create vault")}</Button>
         <Button onclick={() => void openVaultFromDialog()}>{t("Open existing vault")}</Button>
         <Button onclick={() => (showFind = true)}>{t("Find vault files")}</Button>
@@ -126,8 +133,10 @@
     </section>
   {:else}
     <UnlockCard />
-    {@render recentList()}
-    <Button variant="plain" onclick={() => void openVaultFromDialog()}>{t("Open another vault…")}</Button>
+    <div class="below">
+      {@render recentList()}
+      <Button variant="plain" onclick={() => void openVaultFromDialog()}>{t("Open another vault…")}</Button>
+    </div>
   {/if}
 </div>
 
@@ -140,21 +149,30 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 20px;
-    min-height: 100%;
-    padding: 32px 16px;
+    gap: var(--space-8);
     box-sizing: border-box;
+    min-height: 100%;
+    padding: 48px 24px 32px;
+    background: var(--canvas);
   }
   .hero {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 16px;
-    width: min(420px, 100%);
+    gap: var(--space-6);
+    width: min(400px, 100%);
   }
   .hero h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    letter-spacing: -0.2px;
+  }
+  .intro {
+    max-width: 300px;
+    margin: -4px 0 var(--space-4);
+    color: var(--text-2);
+    text-align: center;
   }
   .actions {
     display: flex;
@@ -162,98 +180,115 @@
     justify-content: center;
     gap: var(--space-4);
   }
-  .featured {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    padding: 12px;
-    border: 1px solid var(--control-border);
-    border-radius: 10px;
-    background: var(--control-bg);
-    text-align: left;
-    cursor: pointer;
+  /* The first run: one thing to do, the other ways in under it. */
+  .first {
+    flex-direction: column;
+    width: min(260px, 100%);
   }
-  .featured:hover {
-    background: var(--hover);
+  .first :global(.btn) {
+    min-height: 34px;
   }
-  .file-icon {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--radius);
-    background: var(--hover);
-    color: var(--accent);
-  }
-  .featured .names {
-    flex: 1;
+  .below {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-  }
-  .open {
-    padding: var(--space-2) 12px;
-    border-radius: var(--radius);
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
+    align-items: center;
+    width: min(360px, 100%);
   }
   .recents {
     width: 100%;
-    max-width: 360px;
   }
-  .hero .recents {
-    max-width: none;
-  }
-  h2 {
-    margin: 0 0 6px;
-    font-size: 12px;
-    color: var(--text-2);
-    font-weight: 600;
-  }
-  ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
+  .featured {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: center;
+    gap: var(--space-5);
+    width: 100%;
+    margin-top: var(--space-4);
+    padding: 11px 14px;
+    border: 0;
+    border-radius: var(--radius-card);
+    background: var(--card);
+    box-shadow: 0 0 0 1px var(--separator);
+    color: var(--text);
+    text-align: left;
+    transition: background-image var(--motion-fast);
+  }
+  .featured:hover {
+    background-image: linear-gradient(var(--hover), var(--hover));
+  }
+  .open {
+    flex: none;
+    padding: 5px 13px;
+    border-radius: var(--radius);
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .tile {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--selected-tint);
+    color: var(--accent);
+  }
+  .tile.missing {
+    background: var(--hover);
+    color: var(--text-2);
   }
   li {
     display: flex;
     align-items: center;
-    gap: 8px;
+    padding-right: 8px;
   }
   .recent {
-    flex: 1;
-    min-width: 0;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 4px 8px;
+    flex: 1;
+    align-items: center;
+    gap: var(--space-5);
+    min-width: 0;
+    min-height: 50px;
+    padding: 7px 8px 7px 14px;
     border: 0;
-    border-radius: var(--radius);
+    border-radius: 10px;
     background: transparent;
+    color: var(--text);
     text-align: left;
   }
-  button.recent:hover {
-    background: var(--hover);
+  li:has(button.recent:hover) {
+    background-color: var(--hover);
   }
-  .recent.missing {
-    color: var(--text-2);
+  .forget {
+    opacity: 0;
+    transition: opacity var(--motion-fast);
   }
-  .name {
-    font-weight: 600;
-    overflow-wrap: anywhere;
+  li:hover .forget,
+  li:focus-within .forget,
+  .gone .forget {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .forget {
+      opacity: 1;
+    }
   }
   .names {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
     min-width: 0;
+  }
+  .name {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .gone .name {
+    color: var(--text-2);
   }
   .folder {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
   }
 </style>

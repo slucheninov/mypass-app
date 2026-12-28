@@ -7,6 +7,9 @@
   import { pickSavePath } from "../lib/open-flow";
   import { session } from "../lib/stores/session.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
+  import StrengthMeter from "../lib/ui/StrengthMeter.svelte";
+  import type { Strength } from "../lib/strength";
   import Modal from "../lib/ui/Modal.svelte";
   import PasswordField from "../lib/ui/PasswordField.svelte";
   import { fileNameOf } from "./vault-status";
@@ -20,6 +23,7 @@
   let password: PasswordField | undefined = $state();
   let confirm: PasswordField | undefined = $state();
   let passwordLength = $state(0);
+  let strength = $state<Strength>(0);
   let error = $state<string | null>(null);
   let busy = $state(false);
 
@@ -62,23 +66,27 @@
   }
 </script>
 
-<Modal open={true} title={t("Create vault")} {onclose}>
+<Modal open={true} title={t("Create vault")} width={420} {onclose}>
   <form id={formId} onsubmit={submit}>
     <div class="field">
       <label for={nameId}>{t("Vault name")}</label>
       <input id={nameId} bind:value={name} autocomplete="off" spellcheck="false" />
     </div>
-    <PasswordField
-      bind:this={password}
-      label={t("Master password")}
-      autocomplete="new-password"
-      toggle
-      oninput={(length) => {
-        passwordLength = length;
-        error = null;
-      }}
-    />
-    {#if weak}<p class="hint" role="status">{t("That password is short. Longer is safer.")}</p>{/if}
+    <div class="group">
+      <PasswordField
+        bind:this={password}
+        label={t("Master password")}
+        autocomplete="new-password"
+        toggle
+        onstrength={(score) => (strength = score)}
+        oninput={(length) => {
+          passwordLength = length;
+          error = null;
+        }}
+      />
+      <StrengthMeter {strength} />
+      {#if weak}<p class="hint" role="status">{t("That password is short. Longer is safer.")}</p>{/if}
+    </div>
     <PasswordField
       bind:this={confirm}
       label={t("Confirm password")}
@@ -86,6 +94,7 @@
       oninput={() => (error = null)}
     />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    <p class="note"><Icon name="info" size={14} /><span>{t("MyPass cannot recover a forgotten master password. Keep a copy of it in a safe place.")}</span></p>
   </form>
   {#snippet footer()}
     <Button onclick={onclose}>{t("Cancel")}</Button>
@@ -97,27 +106,44 @@
   form {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+  }
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-2);
   }
   label {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   input {
-    padding: 5px 8px;
+    min-height: var(--field-height);
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--control-border);
     border-radius: var(--radius);
-    background: var(--bg);
+    background: var(--control-bg);
   }
   .hint {
     margin: 0;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
+  }
+  .note {
+    display: flex;
+    gap: var(--space-4);
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .note :global(svg) {
+    flex: none;
+    margin-top: 2px;
   }
   .error {
     margin: 0;

@@ -35,20 +35,20 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: var(--space-4);
     width: 100%;
-    height: 24px;
+    height: var(--row-height);
     padding: 0 9px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius);
     background: transparent;
     font: inherit;
     text-align: left;
     cursor: default;
   }
   .row[data-active] {
-    background: var(--menu-accent);
-    color: #fff;
+    background: var(--accent);
+    color: var(--accent-text);
     outline: none;
   }
   .label {
@@ -59,7 +59,8 @@
     white-space: nowrap;
   }
   .shortcut {
-    color: GrayText;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
   .shortcut,
   .icon {
@@ -67,7 +68,9 @@
   }
   .icon {
     display: inline-flex;
+    color: var(--accent);
   }
+  .row[data-active] .icon,
   .row[data-active] .shortcut {
     color: inherit;
   }
