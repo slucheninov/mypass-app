@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mypass_bridge::unlock::{DeviceOffer, UnlockFailure, VaultUnlocker};
 use mypass_session::app_core::ErrorCode;
-use mypass_session::session::SessionState;
+use mypass_session::session::{AttemptStart, SessionState};
 use mypass_session::AppCore;
 use secrecy::SecretString;
 
@@ -19,10 +19,14 @@ impl AppUnlocker {
 }
 
 impl VaultUnlocker for AppUnlocker {
-    fn unlock_with_password(&self, password: SecretString) -> Result<(), UnlockFailure> {
+    fn unlock_with_password(
+        &self,
+        password: SecretString,
+        start: AttemptStart,
+    ) -> Result<(), UnlockFailure> {
         let result = match self.core.session.status().state {
             SessionState::Unlocked => return Ok(()),
-            SessionState::Locked => self.core.vault_unlock(password),
+            SessionState::Locked => self.core.vault_unlock_since(password, start),
             SessionState::NoVault => {
                 let path = featured_vault(&self.core).ok_or(UnlockFailure::InApp)?;
                 let warnings = self
@@ -32,7 +36,7 @@ impl VaultUnlocker for AppUnlocker {
                 if !warnings.is_empty() {
                     return Err(UnlockFailure::InApp);
                 }
-                self.core.vault_open(&path, password)
+                self.core.vault_open_since(&path, password, start)
             }
         };
         result
@@ -72,6 +76,7 @@ fn featured_vault(core: &AppCore) -> Option<String> {
 fn map_password_error(code: ErrorCode) -> UnlockFailure {
     match code {
         ErrorCode::WrongPassword => UnlockFailure::WrongPassword,
+        ErrorCode::Locked => UnlockFailure::Cancelled,
         ErrorCode::NoVault => UnlockFailure::InApp,
         _ => UnlockFailure::Failed,
     }
@@ -100,12 +105,16 @@ mod tests {
     use mypass_session::vault_files::ProcessLookup;
     use std::path::PathBuf;
 
+    fn submit(unlocker: &AppUnlocker, password: &str) -> Result<(), UnlockFailure> {
+        unlocker.unlock_with_password(pw(password), unlocker.core.session.attempt_start())
+    }
+
     #[test]
     fn locked_vault_unlocks_with_the_right_password() {
         let w = shared_world(true);
         w.core.vault_lock().unwrap();
         let unlocker = AppUnlocker::new(w.core.clone());
-        assert_eq!(unlocker.unlock_with_password(pw("pw")), Ok(()));
+        assert_eq!(submit(&unlocker, "pw"), Ok(()));
         assert_eq!(w.core.session.status().state, SessionState::Unlocked);
     }
 
@@ -114,10 +123,7 @@ mod tests {
         let w = shared_world(true);
         w.core.vault_lock().unwrap();
         let unlocker = AppUnlocker::new(w.core.clone());
-        assert_eq!(
-            unlocker.unlock_with_password(pw("bad")),
-            Err(UnlockFailure::WrongPassword)
-        );
+        assert_eq!(submit(&unlocker, "bad"), Err(UnlockFailure::WrongPassword));
         assert_eq!(w.core.session.status().state, SessionState::Locked);
     }
 
@@ -132,7 +138,7 @@ mod tests {
             .settings
             .remember_vault(w.dir.path().join("missing.kdbx").to_str().unwrap());
         let unlocker = AppUnlocker::new(w.core.clone());
-        assert_eq!(unlocker.unlock_with_password(pw("pw")), Ok(()));
+        assert_eq!(submit(&unlocker, "pw"), Ok(()));
         assert_eq!(w.core.session.status().state, SessionState::Unlocked);
         assert_eq!(w.core.session.vault_path(), source.path.canonicalize().ok());
     }
@@ -141,10 +147,7 @@ mod tests {
     fn no_vault_without_recent_is_in_app() {
         let w = shared_world(false);
         let unlocker = AppUnlocker::new(w.core.clone());
-        assert_eq!(
-            unlocker.unlock_with_password(pw("pw")),
-            Err(UnlockFailure::InApp)
-        );
+        assert_eq!(submit(&unlocker, "pw"), Err(UnlockFailure::InApp));
         assert_eq!(w.core.session.status().state, SessionState::NoVault);
     }
 
@@ -167,11 +170,40 @@ mod tests {
             .set_process_lookup(Arc::new(OldApp(w.dir.path().join("Old MyPass"))));
         let core = Arc::new(w.core);
         let unlocker = AppUnlocker::new(core.clone());
-        assert_eq!(
-            unlocker.unlock_with_password(pw("pw")),
-            Err(UnlockFailure::InApp)
-        );
+        assert_eq!(submit(&unlocker, "pw"), Err(UnlockFailure::InApp));
         assert_eq!(core.session.status().state, SessionState::NoVault);
+    }
+
+    #[test]
+    fn a_screen_lock_during_the_open_warnings_cancels_the_popup_open() {
+        use mypass_platform::SystemEvent;
+        use std::sync::Mutex;
+
+        struct LockingLookup(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+        impl ProcessLookup for LockingLookup {
+            fn other_app_executables(&self, _bundle_id: &str) -> Vec<PathBuf> {
+                if let Some(hook) = self.0.lock().unwrap().take() {
+                    hook();
+                }
+                Vec::new()
+            }
+        }
+
+        let source = open_world();
+        let mut w = world();
+        w.core
+            .settings
+            .remember_vault(source.path.to_str().unwrap());
+        let sink = w.core.autolock.event_sink();
+        let hook = Box::new(move || sink(SystemEvent::ScreenLocked));
+        w.core
+            .set_process_lookup(Arc::new(LockingLookup(Mutex::new(Some(hook)))));
+        let core = Arc::new(w.core);
+        let unlocker = AppUnlocker::new(core.clone());
+        assert_eq!(submit(&unlocker, "pw"), Err(UnlockFailure::Cancelled));
+        assert_eq!(core.session.status().state, SessionState::NoVault);
+        assert_eq!(submit(&unlocker, "pw"), Ok(()));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use mypass_session::scheduler::Scheduler;
+use mypass_session::session::AttemptStart;
 use secrecy::SecretString;
 
 pub const UNLOCK_FREE_ATTEMPTS: u32 = 5;
@@ -36,7 +37,13 @@ pub struct DeviceOffer {
 }
 
 pub trait VaultUnlocker: Send + Sync {
-    fn unlock_with_password(&self, password: SecretString) -> Result<(), UnlockFailure>;
+    /// `start` is when the request arrived: a sleep or screen lock since then cancels the attempt,
+    /// also while it waited behind another one.
+    fn unlock_with_password(
+        &self,
+        password: SecretString,
+        start: AttemptStart,
+    ) -> Result<(), UnlockFailure>;
     /// One device prompt. `automatic` when the popup starts it by itself on opening: the app then
     /// refuses it as `Cancelled`, without a prompt, while another prompt is in flight or within
     /// the app's debounce after the last one ended.
@@ -50,6 +57,7 @@ pub enum PasswordAttempt {
     NotNeeded,
     WrongPassword,
     Throttled { retry_after_secs: u64 },
+    Cancelled,
     InApp,
     Failed,
 }
@@ -136,9 +144,9 @@ impl UnlockThrottle {
                 }
             }
             Err(UnlockFailure::InApp) => PasswordAttempt::InApp,
+            Err(UnlockFailure::Cancelled) => PasswordAttempt::Cancelled,
             Err(
-                UnlockFailure::Cancelled
-                | UnlockFailure::DeviceUnavailable
+                UnlockFailure::DeviceUnavailable
                 | UnlockFailure::Failed
                 | UnlockFailure::NotRecognized,
             ) => PasswordAttempt::Failed,
@@ -179,7 +187,11 @@ impl UnlockThrottle {
 pub struct NoUnlocker;
 
 impl VaultUnlocker for NoUnlocker {
-    fn unlock_with_password(&self, _password: SecretString) -> Result<(), UnlockFailure> {
+    fn unlock_with_password(
+        &self,
+        _password: SecretString,
+        _start: AttemptStart,
+    ) -> Result<(), UnlockFailure> {
         Err(UnlockFailure::Failed)
     }
 

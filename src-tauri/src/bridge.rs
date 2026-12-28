@@ -1010,6 +1010,43 @@ mod tests {
     }
 
     #[test]
+    fn popup_password_cancelled_by_screen_lock_keeps_the_backoff_count() {
+        use mypass_platform::SystemEvent;
+        use mypass_session::testing::VaultReadHook;
+
+        let f = fixture(true);
+        let handle = f.handle();
+        let secret = pair(&f);
+        let core = &f.w.core;
+        core.vault_lock().unwrap();
+        let submit = |password| {
+            ask(
+                &handle,
+                &serde_json::json!({
+                    "type": "unlockWithPassword", "password": password, "pairing": secret
+                }),
+            )
+        };
+        for _ in 0..4 {
+            assert_eq!(submit("wrong")["type"], "wrongPassword");
+        }
+        for (before_kdf, password) in [(false, "pw"), (true, "wrong")] {
+            let sink = core.autolock.event_sink();
+            core.session
+                .set_file_io(Arc::new(VaultReadHook::new(before_kdf, move || {
+                    sink(SystemEvent::ScreenLocked);
+                })));
+            assert_eq!(submit(password)["type"], "unlockCancelled");
+            assert!(!core.session.is_unlocked());
+            assert_eq!(core.session.device_unlock_attempts().failures, 0);
+            f.w.clock.advance(Duration::ZERO);
+        }
+        let fifth = submit("wrong");
+        assert_eq!(fifth["type"], "unlockThrottled");
+        assert_eq!(fifth["retryAfterSecs"], 30);
+    }
+
+    #[test]
     fn paired_browser_lock_revokes_pending_touch_id() {
         use mypass_bridge::protocol::Response;
 

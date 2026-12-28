@@ -1,6 +1,6 @@
 [package]
 name = "mypass-app"
-version = "0.7.1-alpha.12"
+version = "0.7.1-alpha.13"
 description = "The MyPass desktop app shell (Tauri 2)."
 edition.workspace = true
 rust-version.workspace = true
@@ -52,6 +52,7 @@ tauri = { workspace = true, features = ["test"] }
 tempfile.workspace = true
 mypass-platform = { path = "../crates/mypass-platform", features = ["test-util"] }
 mypass-kdbx = { path = "../crates/mypass-kdbx", features = ["test-util"] }
+mypass-session = { path = "../crates/mypass-session", features = ["test-util"] }
 
 [lints]
 workspace = true

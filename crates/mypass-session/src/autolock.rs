@@ -30,13 +30,13 @@
 //!   ends the retry, including while its save is in flight.
 //!
 //! Threading: platform event sinks run on the main thread and must never block, but
-//! `VaultSession::lock` waits for an in-flight save. [`AutoLock::event_sink`] (and
-//! [`AutoLock::subscribe`]) therefore only hand the event to the scheduler (a zero-delay job);
-//! [`AutoLock::on_system_event`] is the synchronous form for that job and for tests. The
-//! auto-lock's own mutex is never held while calling the session.
+//! `VaultSession::lock` waits for an in-flight save. [`AutoLock::event_sink`] marks an enabled
+//! sleep or screen lock immediately so in-flight authentication cannot install the database.
+//! The actual lock still runs on the scheduler. The auto-lock's own mutex is never held while
+//! calling the session.
 
 use crate::scheduler::{lock, Scheduler, TaskHandle};
-use crate::session::{LockReason, SessionEvent, SessionState, VaultSession};
+use crate::session::{LockReason, SessionEvent, SessionState, SystemLock, VaultSession};
 use crate::settings::SettingsStore;
 use mypass_platform::{PlatformResult, Subscription, SystemEvent, SystemEvents};
 use std::sync::{Arc, Mutex, Weak};
@@ -275,35 +275,58 @@ impl AutoLock {
     /// Applies a system event synchronously. May block for an in-flight save (through
     /// `VaultSession::lock`): never call it from a platform sink, use [`AutoLock::event_sink`].
     pub fn on_system_event(&self, ev: SystemEvent) {
-        let settings = self.0.settings.get();
-        let reason = match ev {
-            SystemEvent::Sleep if settings.lock_on_device_sleep => LockReason::Sleep,
-            SystemEvent::ScreenLocked if settings.lock_on_screen_lock => LockReason::ScreenLock,
+        if ev == SystemEvent::Wake {
             // The monotonic timer paused during the sleep: lock now or re-arm for the time left.
-            SystemEvent::Wake => return self.on_tick(true),
-            SystemEvent::Sleep | SystemEvent::ScreenLocked | SystemEvent::ScreenUnlocked => return,
-        };
-        let activity = lock(&self.0.timing).activity;
-        // The machine is asleep or its screen is locked: neither a browser request nor a restore
-        // that finishes during the save may keep the vault open.
-        if self.0.session.try_lock(reason).is_err() {
-            let expected = self.0.session.open_incarnation();
-            self.retry_later(reason, expected, activity);
+            self.on_tick(true);
+        } else if let Some(event) = self.note_system_event(ev) {
+            self.lock_for_system_event(event);
         }
     }
 
-    /// A sink for `SystemEvents::subscribe`: it never blocks and never panics, it only schedules
-    /// [`AutoLock::on_system_event`] as a zero-delay job.
+    fn note_system_event(&self, ev: SystemEvent) -> Option<SystemLock> {
+        let (sleep, screen_lock) = self.0.settings.system_lock_settings();
+        let reason = match ev {
+            SystemEvent::Sleep if sleep => LockReason::Sleep,
+            SystemEvent::ScreenLocked if screen_lock => LockReason::ScreenLock,
+            _ => return None,
+        };
+        Some(self.0.session.note_system_lock(reason))
+    }
+
+    fn lock_for_system_event(&self, event: SystemLock) {
+        let activity = lock(&self.0.timing).activity;
+        // The machine is asleep or its screen is locked: neither a browser request nor a restore
+        // that finishes during the save may keep the vault open.
+        if self.0.session.try_system_lock(event).is_err() {
+            let expected = self.0.session.open_incarnation();
+            self.retry_later(event.reason(), expected, activity);
+        }
+    }
+
+    /// A sink for `SystemEvents::subscribe`: marks authorization revocation without taking the
+    /// session lock, then schedules the lock as a zero-delay job.
     pub fn event_sink(&self) -> Arc<dyn Fn(SystemEvent) + Send + Sync> {
         let weak = self.weak();
         let scheduler = self.0.scheduler.clone();
         Arc::new(move |ev: SystemEvent| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let event = AutoLock(inner).note_system_event(ev);
+            if event.is_none() && ev != SystemEvent::Wake {
+                return;
+            }
             let weak = weak.clone();
             scheduler.schedule(
                 Duration::ZERO,
                 Box::new(move || {
                     if let Some(inner) = weak.upgrade() {
-                        AutoLock(inner).on_system_event(ev);
+                        let auto = AutoLock(inner);
+                        if let Some(event) = event {
+                            auto.lock_for_system_event(event);
+                        } else {
+                            auto.on_tick(true);
+                        }
                     }
                 }),
             );
@@ -320,10 +343,10 @@ impl AutoLock {
 mod tests {
     use super::*;
     use crate::scheduler::ManualScheduler;
-    use crate::session::SessionDeps;
+    use crate::session::{SessionDeps, SessionError};
     use crate::settings::{IdleTimeout, SettingsPatch};
-    use crate::testing::fast_database;
-    use mypass_kdbx::PlainFileIo;
+    use crate::testing::{fast_database, VaultReadHook};
+    use mypass_kdbx::{PlainFileIo, VaultFile};
     use mypass_platform::testing::FakeSystemEvents;
     use secrecy::SecretString;
     use std::time::UNIX_EPOCH;
@@ -386,6 +409,189 @@ mod tests {
                 ..SettingsPatch::default()
             });
         }
+
+        fn queue_event_during_password_attempt(&self, event: SystemEvent) {
+            let sink = self.auto.event_sink();
+            self.session
+                .set_file_io(Arc::new(VaultReadHook::new(false, move || sink(event))));
+        }
+    }
+
+    #[test]
+    fn password_unlock_is_cancelled_at_install_by_sleep_or_screen_lock() {
+        for event in [SystemEvent::Sleep, SystemEvent::ScreenLocked] {
+            let f = fx();
+            f.session.lock(LockReason::Manual);
+            f.queue_event_during_password_attempt(event);
+            assert_eq!(f.session.unlock(pw()), Err(SessionError::Locked));
+            assert_eq!(f.session.status().state, SessionState::Locked);
+            assert_eq!(f.session.device_unlock_attempts().failures, 0);
+            f.advance(0);
+            assert_eq!(f.session.unlock(pw()), Ok(()));
+        }
+    }
+
+    #[test]
+    fn password_open_is_cancelled_by_sleep_before_install() {
+        let f = fx();
+        f.session.lock(LockReason::Manual);
+        let current = f.session.vault_path().unwrap();
+        let other = f._dir.path().join("other.kdbx");
+        std::fs::copy(&current, &other).unwrap();
+        f.queue_event_during_password_attempt(SystemEvent::Sleep);
+        assert_eq!(
+            f.session.open_vault(&other, pw()),
+            Err(SessionError::Locked)
+        );
+        assert_eq!(f.session.vault_path(), Some(current));
+        assert_eq!(f.session.status().state, SessionState::Locked);
+    }
+
+    #[test]
+    fn password_create_cancelled_by_screen_lock_selects_the_written_vault_locked() {
+        let f = fx();
+        f.session.lock(LockReason::Manual);
+        let new = f._dir.path().join("new.kdbx");
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let states = observed.clone();
+        f.session.add_observer(Arc::new(move |event| {
+            if let SessionEvent::StateChanged(status) = event {
+                lock(&states).push(status.state);
+            }
+        }));
+        f.queue_event_during_password_attempt(SystemEvent::ScreenLocked);
+        assert_eq!(
+            f.session
+                .create_vault_with(&new, pw(), fast_database("New")),
+            Err(SessionError::Locked)
+        );
+        assert_eq!(f.session.vault_path(), Some(new.canonicalize().unwrap()));
+        assert_eq!(f.locked_for(), Some(LockReason::ScreenLock));
+        assert_eq!(*lock(&observed), [SessionState::Locked]);
+        assert!(VaultFile::open(&new, &pw()).is_ok());
+        f.advance(0);
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+    }
+
+    #[test]
+    fn password_switch_cancelled_by_sleep_locks_the_original_vault() {
+        let f = fx();
+        let current = f.session.vault_path().unwrap();
+        let other = f._dir.path().join("other.kdbx");
+        std::fs::copy(&current, &other).unwrap();
+        f.queue_event_during_password_attempt(SystemEvent::Sleep);
+        assert_eq!(
+            f.session.open_vault(&other, pw()),
+            Err(SessionError::Locked)
+        );
+        f.advance(0);
+        assert_eq!(f.session.vault_path(), Some(current));
+        assert_eq!(f.locked_for(), Some(LockReason::Sleep));
+    }
+
+    fn add_entry(session: &VaultSession, title: &str) {
+        session
+            .mutate(|db, now| {
+                let mut entry = mypass_kdbx::Entry::new(now);
+                entry.set_field("Title", title, false);
+                let root = db.root_id();
+                db.add_entry(root, entry, now)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn entry_count(session: &VaultSession) -> usize {
+        session.with_db(|db| db.root.entries.len()).unwrap()
+    }
+
+    #[test]
+    fn cancelled_unlock_keeps_the_unsaved_edits_of_the_last_lock() {
+        let f = fx();
+        add_entry(&f.session, "kept");
+        let failing = Arc::new(mypass_kdbx::test_util::FailingFileIo::new(Arc::new(
+            PlainFileIo,
+        )));
+        failing.fail_write_atomic(std::io::ErrorKind::PermissionDenied);
+        f.session.set_file_io(failing);
+        f.session.lock(LockReason::Manual);
+        f.queue_event_during_password_attempt(SystemEvent::Sleep);
+        assert_eq!(f.session.unlock(pw()), Err(SessionError::Locked));
+        f.advance(0);
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+        assert_eq!(entry_count(&f.session), 1);
+    }
+
+    #[test]
+    fn cancelled_create_keeps_a_vault_edited_meanwhile_and_the_written_file() {
+        let f = fx();
+        let current = f.session.vault_path().unwrap();
+        let new = f._dir.path().join("new.kdbx");
+        let (session, sink) = (f.session.clone(), f.auto.event_sink());
+        f.session
+            .set_file_io(Arc::new(VaultReadHook::new(true, move || {
+                add_entry(&session, "late");
+                sink(SystemEvent::Sleep);
+            })));
+        assert_eq!(
+            f.session
+                .create_vault_with(&new, pw(), fast_database("New")),
+            Err(SessionError::Locked)
+        );
+        f.advance(0);
+        assert_eq!(f.session.vault_path(), Some(current));
+        assert_eq!(f.locked_for(), Some(LockReason::Sleep));
+        assert!(VaultFile::open(&new, &pw()).is_ok());
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+        assert_eq!(entry_count(&f.session), 1);
+    }
+
+    #[test]
+    fn event_sink_never_waits_for_the_session_or_the_settings() {
+        let f = fx();
+        let sink = f.auto.event_sink();
+        let (done, delivered) = std::sync::mpsc::channel();
+        f.session
+            .with_db(|_| {
+                let _settings = f.settings.current();
+                std::thread::spawn(move || {
+                    sink(SystemEvent::Sleep);
+                    sink(SystemEvent::ScreenLocked);
+                    let _ = done.send(());
+                });
+                assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(()));
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn password_unlock_ignores_events_when_the_matching_setting_is_off() {
+        for (event, sleep, screen) in [
+            (SystemEvent::Sleep, false, true),
+            (SystemEvent::ScreenLocked, true, false),
+        ] {
+            let f = fx();
+            f.session.lock(LockReason::Manual);
+            f.set(SettingsPatch {
+                lock_on_device_sleep: Some(sleep),
+                lock_on_screen_lock: Some(screen),
+                ..SettingsPatch::default()
+            });
+            f.queue_event_during_password_attempt(event);
+            assert_eq!(f.session.unlock(pw()), Ok(()));
+            f.advance(0);
+            assert!(f.session.is_unlocked());
+        }
+    }
+
+    #[test]
+    fn password_unlock_started_after_an_event_survives_its_queued_lock() {
+        let f = fx();
+        f.session.lock(LockReason::Manual);
+        f.auto.event_sink()(SystemEvent::Sleep);
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+        f.advance(0);
+        assert!(f.session.is_unlocked());
     }
 
     #[test]
