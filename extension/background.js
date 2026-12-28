@@ -4653,6 +4653,15 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     result.then(sendResponse, () => sendResponse(LOGIN_SAVE_SHEET_UNAVAILABLE));
     return true;
   }
+  if (message?.type === "loginSelectionEdited") {
+    // The page no longer holds the account the user picked. A report only ever forgets it.
+    if (isContentScriptSender(sender) && sender.frameId === 0) {
+      inlineLoginSteps.delete(sender.tab.id);
+      recentlyFilledLogins.delete(sender.tab.id);
+    }
+    sendResponse({ type: "ok" });
+    return false;
+  }
   if (message?.type === "loginLandingReady") {
     reportLoginLanding(sender);
     sendResponse({ type: "ok" });

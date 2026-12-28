@@ -3235,7 +3235,10 @@
     function trackLoginPasswordEdit(event) {
       const input = event.composedPath?.()[0] || event.target;
       if (!isTrustedActivation(event) || input?.getRootNode?.() !== event.currentTarget) return;
-      inlineWritten.delete(input);
+      if (inlineWritten.delete(input) && input.type !== 'password' && IS_TOP_FRAME) {
+        // Another account may follow, so the next password step must not assume the picked one.
+        sendRuntimeMessage({ type: 'loginSelectionEdited' }, () => void chrome.runtime.lastError);
+      }
       if (runsHere('saveBanner') && shared.formDetection.isLoginPasswordControl(input, loginPasswordMemory)
         && !shared.formDetection.isLiveCardField(input) && !shared.formDetection.isOtpControl(input)) {
         editedLoginPasswords.set(input, passwordFingerprint(state, input.value));

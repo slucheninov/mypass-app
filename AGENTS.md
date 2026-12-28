@@ -636,7 +636,8 @@ change is done.
   never go into new or confirmation password, checkout, or OTP controls through a Login choice.
   Selecting a code from its own icon keeps the separate code-only action. Inline Login selection
   leaves submission to the user. The worker remembers a username-only selection id and source URL
-  for 90 seconds, up to 128 tabs in memory. An observed lock or pairing change clears it. The bridge
+  for 90 seconds, up to 128 tabs in memory. An observed lock or pairing change clears it, and so does
+  a trusted edit of the username it filled. The bridge
   promotes the selected account for a password step only when both HTTPS URLs share the same
   PSL-based matching site and the account is still a valid matching Login with a password.
   The visible tab can discover open shadow roots once per second and on debounced mutations. One

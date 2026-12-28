@@ -192,6 +192,20 @@ export function scenarios(browser, bridge, artifact) {
     await shadowClick(browser, menu, /Lab bob/);
     return values(page, { pass: 'bob-lab-password' });
   });
+  test('login-continuation-edited', 'Editing the filled username forgets the selected account', async () => {
+    await go('/steps-user', 'shop.multi.test');
+    await inline('user', /Lab bob/);
+    await values(page, { user: 'bob' });
+    await page.locator('#user').fill('someone-else');
+    await go('/steps-password', 'auth.multi.test');
+    await openInline('pass');
+    const rows = await until('two candidate rows', async () => {
+      const buttons = (await closedButtons(browser.pageCdp, menu)).filter(button => button.text.includes('Lab '));
+      return buttons.length === 2 ? buttons : false;
+    });
+    assert.match(rows[0].text, /Lab alice/);
+    return values(page, { pass: '' });
+  });
   test('login-continuation-wrong-host', 'Another matching site keeps its normal account order', async () => {
     await go('/steps-user', 'multi.test');
     await inline('user', /Lab bob/);

@@ -251,6 +251,31 @@ function dispatch(message, sender) {
   assert.strictEqual(log.native.at(-1).updateBinding, 'bound-update');
   assert.strictEqual(log.native.at(-1).password, PASSWORD);
 
+  // Retyping the account after an inline fill forgets the selection, so a password typed for
+  // another account is never compared with the selected Login. Only the page's top frame may say so.
+  for (const [attempt, [report, frameId, forgotten]] of [[false, 0, false], [true, 4, false], [true, 0, true]].entries()) {
+    resetLogs();
+    behavior.nativeReply = (msg) => msg.type === 'fillCredential'
+      ? { type: 'credential', id: 'alice-entry', username: 'alice', password: '' } : { type: 'loginSaveUnchanged' };
+    const reply = behavior.tabReply;
+    behavior.tabReply = (msg) => msg.type === 'applyFill' ? { type: 'ok', usernameWritten: true } : reply(msg);
+    const at = loginTestClock() + 100_000 * (1 + attempt);
+    Date.now = () => at;
+    await dispatch({ type: 'fillCredential', id: 'alice-entry', url: loginRequest.url, inlineRequestId: 1,
+      rememberLoginStep: true }, contentSender());
+    await new Promise(setImmediate);
+    behavior.tabReply = reply;
+    if (report) await dispatch({ type: 'loginSelectionEdited' }, contentSender({ frameId }));
+    await dispatch({ ...evaluated, username: '' }, contentSender());
+    Date.now = () => at + 650;
+    await dispatch({ type: 'loginLandingReady' }, contentSender());
+    await new Promise(setImmediate);
+    Date.now = loginTestClock;
+    const check = log.native.find((msg) => msg.type === 'checkSubmittedLogin');
+    assert.ok(check);
+    assert.strictEqual(check.context.preference?.id, forgotten ? undefined : 'alice-entry', `${report} ${frameId}`);
+  }
+
   // Inline unlock takes the active document to the action popup, or asks the desktop on refusal.
   resetLogs();
   await dispatch({ type: 'requestInlineUnlock' }, contentSender());
