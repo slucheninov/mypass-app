@@ -680,12 +680,11 @@ fn resolve_target(path: &Path) -> io::Result<PathBuf> {
 /// but cannot safely roll back over a possible concurrent writer. The caller must reload.
 /// Cleanup is best effort if the OS denies deletion too; no bytes are ever included in errors.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_using(
-        path,
-        bytes,
-        |source, target| fs::rename(source, target),
-        std::thread::sleep,
-    )
+    write_atomic_using(path, bytes, rename_over_existing, std::thread::sleep)
+}
+
+fn rename_over_existing(source: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(source, target)
 }
 fn write_atomic_using(
     path: &Path,
@@ -1514,7 +1513,7 @@ fn primary_fallback(
     let replaced = retry_rename(
         || match read_current(target, max_len) {
             Ok(Some(current)) if hash(&current) == *expected => {
-                fs::rename(&cleanup.path, target).map(|()| Ok(true))
+                rename_over_existing(&cleanup.path, target).map(|()| Ok(true))
             }
             Ok(_) => Ok(Ok(false)),
             Err(error) => Ok(Err(error)),
