@@ -582,6 +582,9 @@ fn apply(
         && passkey_fingerprint(entry) == model.passkey_ref
     {
         PasskeyRecord::clear(entry);
+        if sign_in_of(entry).is_some_and(|method| method.provider == SignInProvider::Passkey) {
+            set_sign_in_provider(entry, None, sign_in_now);
+        }
     }
 
     // Removals first, so "remove X then add X" in one model is the supported replace.
@@ -2234,6 +2237,40 @@ mod tests {
         assert_eq!(e.otp_source(), Some(TOTP_SECRET));
         assert_eq!(e.field("Recovery code"), Some("abc"));
         assert!(passkey_fields(&e).is_empty());
+    }
+
+    #[test]
+    fn removing_the_stored_passkey_clears_its_sign_in_method() {
+        for (replacement, expected) in [
+            (SignInEdit::Unchanged, None),
+            (
+                SignInEdit::Set {
+                    provider: SignInProvider::Passkey,
+                },
+                None,
+            ),
+            (
+                SignInEdit::Set {
+                    provider: SignInProvider::Password,
+                },
+                Some(SignInProvider::Password),
+            ),
+        ] {
+            let (f, id) = passkey_login();
+            f.edit(id, |m| {
+                m.sign_in_edit = SignInEdit::Set {
+                    provider: SignInProvider::Passkey,
+                };
+            });
+            f.edit(id, |m| {
+                m.remove_passkey = true;
+                m.sign_in_edit = replacement;
+            });
+            let entry = f.entry(id);
+            assert!(!entry.has_passkey());
+            assert_eq!(sign_in_of(&entry).map(|method| method.provider), expected);
+            assert!(entry.field(SIGN_IN_EDITED).is_some());
+        }
     }
 
     /// What a browser replace does to the entry (popup consent): a fresh key and credential id.
