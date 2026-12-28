@@ -1091,7 +1091,7 @@ if (typeof document !== 'undefined') {
       return button;
     });
     buttons.forEach(button => hostedCardOptions.appendChild(button));
-    buttons[0]?.focus?.();
+    buttons[0]?.focus?.({ preventScroll: true });
   }
 
   function hostedCardFailure(result) {
@@ -2028,10 +2028,12 @@ if (typeof document !== 'undefined') {
 
   function querySearch(query) {
     popupContext = { kind: 'search', query, category: selectedCategory };
+    categoryBtn.textContent = i18n.t('categoryFilter') + ' ▾';
+    buildCategoryMenu(null);
     sendBrowse({ type: 'searchEntries', query }, null);
   }
 
-  function buildCategoryMenu() {
+  function buildCategoryMenu(chosen = selectedCategory) {
     categoryMenu.innerHTML = '';
     BROWSER_CATEGORIES.forEach((category) => {
       if (category.id === 'thisSite' && !isSiteUrl(currentTabUrl)) return;
@@ -2039,7 +2041,7 @@ if (typeof document !== 'undefined') {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'category-option';
-      button.textContent = (category.id === selectedCategory ? '✓ ' : '') + category.title;
+      button.textContent = (category.id === chosen ? '✓ ' : '') + category.title;
       button.addEventListener('click', () => {
         selectCategory(category.id);
         categoryBtn.focus?.();

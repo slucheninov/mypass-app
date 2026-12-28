@@ -214,6 +214,9 @@
   "noMatches": {
     "message": "Keine Treffer"
   },
+  "categoryFilter": {
+    "message": "Filter"
+  },
   "categoryThisSite": {
     "message": "Diese Website"
   },

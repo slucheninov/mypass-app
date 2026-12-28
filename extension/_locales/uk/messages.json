@@ -214,6 +214,9 @@
   "noMatches": {
     "message": "Нічого не знайдено"
   },
+  "categoryFilter": {
+    "message": "Фільтр"
+  },
   "categoryThisSite": {
     "message": "Цей сайт"
   },

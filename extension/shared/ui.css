@@ -28,6 +28,7 @@ body {
 
 button, input, select, textarea { font: inherit; color: inherit; }
 input, select, textarea { accent-color: var(--accent); }
+::placeholder { color: var(--text-2); opacity: 1; }
 button { overflow-wrap: anywhere; }
 button:disabled { cursor: default; }
 :where(button, input, select, textarea, a, [tabindex]):focus-visible {

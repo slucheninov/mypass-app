@@ -218,6 +218,9 @@
   "noMatches": {
     "message": "No matches"
   },
+  "categoryFilter": {
+    "message": "Filter"
+  },
   "categoryThisSite": {
     "message": "This site"
   },

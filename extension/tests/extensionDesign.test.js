@@ -89,6 +89,7 @@ test('search starts focused and reports whole-vault scope even from a site with 
   popup.el('vault-search').value = 'studio';
   popup.fire('vault-search', 'input');
   assert.equal(popup.el('browse-scope').textContent, 'Whole vault');
+  assert.equal(popup.el('category-btn').textContent, 'Filter ▾');
   assert.equal(popup.el('empty-add-login').hidden, true);
 
   popup.el('vault-search').value = '';

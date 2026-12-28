@@ -1798,6 +1798,7 @@
     .social-sign-in-mark {
       display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px;
       border-radius: 5px; font-size: var(--font-size-xs); font-weight: 700; color: white;
+      box-shadow: 0 0 0 1px var(--control-border);
     }
     .ring { flex: none; width: 18px; height: 18px; }
     .ring svg { display: block; width: 100%; height: 100%; }
