@@ -121,7 +121,7 @@
 </header>
 
 <!-- Mounted only while open: closing (or a lock, which unmounts the shell) drops the generated value. -->
-<Modal open={generatorOpen} title={t("Password Generator…")} onclose={() => (generatorOpen = false)}>
+<Modal open={generatorOpen} title={t("Password Generator")} onclose={() => (generatorOpen = false)}>
   {#if generatorOpen}<Generator />{/if}
   {#snippet footer()}
     <Button onclick={() => (generatorOpen = false)}>{t("Close")}</Button>

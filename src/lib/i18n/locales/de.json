@@ -348,6 +348,7 @@
   "Passkey will be removed when you save": "Der Passkey wird beim Speichern entfernt",
   "Passkeys": "Passkeys",
   "Password": "Passwort",
+  "Password Generator": "Passwortgenerator",
   "Password Generator…": "Passwortgenerator …",
   "Passwords do not match": "Die Passwörter stimmen nicht überein",
   "Paste an otpauth link or a secret key": "Füge einen otpauth-Link oder einen geheimen Schlüssel ein",

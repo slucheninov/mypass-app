@@ -111,7 +111,7 @@ describe("journeys", () => {
     await menuItem(user, "New Entry", "New Login");
     await user.type(await screen.findByLabelText("Title"), "Bank");
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    const tabs = await screen.findByRole("tablist", { name: "Password Generator…" });
+    const tabs = await screen.findByRole("tablist", { name: "Password Generator" });
     await user.click(within(tabs.parentElement as HTMLElement).getByRole("button", { name: "Generate" }));
     await user.click(await screen.findByRole("button", { name: "Use password" }));
     const generated = (screen.getByLabelText("Password") as HTMLInputElement).value;

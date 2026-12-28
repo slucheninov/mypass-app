@@ -79,6 +79,7 @@
   /** Our own settings writes still in flight. */
   let writes = 0;
   let genSeq = 0;
+  let clearSeq = 0;
   let useSeq = 0;
   let historySeq = 0;
   const group = createRevealGroup();
@@ -127,22 +128,28 @@
   $effect(() => {
     const text = site;
     const mine = ++ruleSeq;
+    const secrets = clearSeq;
     if (text === "") {
-      rules = null;
+      untrack(() => applyRules(null, text, secrets));
       return;
     }
     api
       .generatorRulesSummary(text)
       .then((found) => {
         if (mine !== ruleSeq) return;
-        rules = found;
-        // Only a website with rules of its own changes what a good password is.
-        if (found && madeFor !== text) refresh();
+        applyRules(found, text, secrets);
       })
       .catch(() => {
-        if (mine === ruleSeq) rules = null;
+        if (mine === ruleSeq) applyRules(null, text, secrets);
       });
   });
+
+  function applyRules(next: RulesSummary_Serialize | null, text: string, secrets: number) {
+    const constrained = rules !== null || next !== null;
+    rules = next;
+    // Both adding and removing site rules changes which passwords the controls describe.
+    if (secrets === clearSeq && constrained && madeFor !== text) refresh();
+  }
 
   // The remembered defaults may load or change (another window) after mount.
   // Only the settings value is tracked. Nothing is adopted while the user is mid-edit (a half-typed
@@ -167,6 +174,7 @@
   });
 
   function clearSecrets() {
+    clearSeq++;
     genSeq++;
     busy = false;
     useSeq++;
@@ -250,6 +258,7 @@
   }
 
   async function generate() {
+    if (session.status.state !== "unlocked" || document.visibilityState === "hidden") return;
     const mine = ++genSeq;
     const unchanged = lockGuard();
     error = null;
@@ -279,7 +288,7 @@
   const recordTarget = $derived(site === "" ? null : site === host && recordUrl !== null ? recordUrl : site);
 
   async function copy() {
-    if (value === null) return;
+    if (value === null || busy) return;
     const current = value;
     await toasts.guard(async () => {
       await api.generatorCopy(current, recordTarget);
@@ -374,7 +383,7 @@
 </script>
 
 <div class="generator" class:dialog={!onuse}>
-  <div class="tabs" role="tablist" aria-label={t("Password Generator…")}>
+  <div class="tabs" role="tablist" aria-label={t("Password Generator")}>
     {#each TABS as name, i (name)}
       <button
         type="button"
@@ -417,10 +426,10 @@
 
       <div class="buttons">
         {#if onuse}
-          <Button disabled={value === null} onclick={() => void copy()}>{t("Copy")}</Button>
+          <Button disabled={value === null || busy} onclick={() => void copy()}>{t("Copy")}</Button>
           <Button variant="primary" disabled={value === null || using || busy} onclick={() => void use()}>{t("Use password")}</Button>
         {:else}
-          <Button variant="primary" disabled={value === null} onclick={() => void copy()}>{t("Copy")}</Button>
+          <Button variant="primary" disabled={value === null || busy} onclick={() => void copy()}>{t("Copy")}</Button>
         {/if}
       </div>
 
@@ -606,12 +615,16 @@
     display: flex;
     align-items: center;
     gap: var(--space-5);
+    min-width: 0;
   }
   .length input[type="range"] {
+    flex: 1;
     width: min(200px, 28vw);
+    min-width: 0;
     accent-color: var(--accent);
   }
   .number {
+    flex: none;
     width: 52px;
     min-height: 26px;
     padding: 2px 6px;

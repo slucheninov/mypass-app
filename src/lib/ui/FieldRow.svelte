@@ -95,6 +95,8 @@
     font-size: var(--font-size-sm);
   }
   .control {
+    display: flex;
+    align-items: center;
     flex: none;
     max-width: 60%;
   }

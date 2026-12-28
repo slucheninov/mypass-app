@@ -59,7 +59,7 @@ describe("axe on the real windows", () => {
     );
     await user.click(screen.getByRole("button", { name: "New Entry" }));
     await user.click(await screen.findByRole("menuitem", { name: "Password Generator…" }));
-    const generator = await screen.findByRole("dialog", { name: "Password Generator…" });
+    const generator = await screen.findByRole("dialog", { name: "Password Generator" });
     await user.click(within(generator).getByRole("button", { name: "Generate" }));
     await expectNoAxeViolations(generator);
     await user.keyboard("{Escape}");
@@ -179,9 +179,9 @@ const SCENARIOS: Record<string, Scenario> = {
     await click(user, opener);
     return { dialog: "Confirm Master Password", opener };
   },
-  "src/screens/ListHeader.svelte#Password Generator…": async (user) => {
+  "src/screens/ListHeader.svelte#Password Generator": async (user) => {
     await unlocked();
-    return { dialog: "Password Generator…", opener: await chooseFromMenu(user, "New Entry", "Password Generator…") };
+    return { dialog: "Password Generator", opener: await chooseFromMenu(user, "New Entry", "Password Generator…") };
   },
   "src/screens/GroupEditor.svelte#Edit group…|New Group": async (user) => {
     await unlocked();

@@ -348,6 +348,7 @@
   "Passkey will be removed when you save": "Ключ доступа будет удалён при сохранении",
   "Passkeys": "Ключи доступа",
   "Password": "Пароль",
+  "Password Generator": "Генератор паролей",
   "Password Generator…": "Генератор паролей…",
   "Passwords do not match": "Пароли не совпадают",
   "Paste an otpauth link or a secret key": "Вставьте ссылку otpauth или секретный ключ",

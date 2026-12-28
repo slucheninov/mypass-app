@@ -40,7 +40,8 @@
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
   function focusables(): HTMLElement[] {
-    return dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)) : [];
+    // Roving tab lists and trees have controls that are focusable only with their arrow keys.
+    return dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => item.tabIndex >= 0) : [];
   }
 
   // Capture the opener when the dialog opens, move focus inside, restore it on close or destroy.
