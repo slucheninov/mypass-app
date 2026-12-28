@@ -31,6 +31,8 @@ use crate::unlock::{PasswordAttempt, UnlockFailure};
 use crate::views::{error, pairing_error_response, parse_wire_id};
 
 pub(crate) fn unlock_with_password(ctx: &Ctx<'_>, password: WirePassword) -> Response {
+    // Before waiting for a preceding attempt: an event during that wait cancels this one too.
+    let start = ctx.deps.session.attempt_start();
     if ctx.deps.session.is_unlocked() {
         return Response::UnlockNotNeeded;
     }
@@ -42,7 +44,7 @@ pub(crate) fn unlock_with_password(ctx: &Ctx<'_>, password: WirePassword) -> Res
         || {
             ctx.deps
                 .unlocker
-                .unlock_with_password(password.into_secret())
+                .unlock_with_password(password.into_secret(), start)
         },
     ) {
         PasswordAttempt::Unlocked => Response::Unlocked,

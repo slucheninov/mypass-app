@@ -91,6 +91,11 @@ impl SystemLock {
     }
 }
 
+/// When a password attempt began (see [`VaultSession::attempt_start`]). A caller that queues or does
+/// other work first takes it on receipt, so an event delivered meanwhile still cancels the attempt.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptStart(SystemLock);
+
 /// Authorization for a device prompt, including events that have yet to run on the scheduler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LockedBinding {
@@ -1020,7 +1025,8 @@ impl VaultSession {
         self.0.deps.scheduler.wall_now()
     }
 
-    /// Installs a freshly opened or created vault, then records it in settings and notifies.
+    /// Records an enabled sleep or screen lock, which revokes every authentication begun before
+    /// it. Never blocks: a platform sink calls it.
     pub(crate) fn note_system_lock(&self, reason: LockReason) -> SystemLock {
         let next = |previous: u64| {
             (previous & !1).wrapping_add(2) | u64::from(reason == LockReason::ScreenLock)
@@ -1043,6 +1049,13 @@ impl VaultSession {
         Ok(())
     }
 
+    /// The start of a password attempt for [`VaultSession::unlock_since`] and
+    /// [`VaultSession::open_vault_since`]. Never blocks.
+    pub fn attempt_start(&self) -> AttemptStart {
+        AttemptStart(self.system_lock())
+    }
+
+    /// Installs a freshly opened or created vault, then records it in settings and notifies.
     fn finish_open_reserved(
         &self,
         (file, db): (VaultFile, Database),
@@ -1186,7 +1199,17 @@ impl VaultSession {
     /// Opens an existing vault file and makes it the unlocked session; also records it as the
     /// current and most recent vault in the settings.
     pub fn open_vault(&self, path: &Path, password: SecretString) -> Result<(), SessionError> {
-        let started_at = self.system_lock();
+        self.open_vault_since(path, password, self.attempt_start())
+    }
+
+    /// [`VaultSession::open_vault`] for an attempt that began at `start`: `Locked` when an enabled
+    /// sleep or screen lock was delivered since.
+    pub fn open_vault_since(
+        &self,
+        path: &Path,
+        password: SecretString,
+        AttemptStart(started_at): AttemptStart,
+    ) -> Result<(), SessionError> {
         self.check_not_quitting()?;
         {
             let inner = self.wait_idle(lock(&self.0.inner));
@@ -1236,7 +1259,17 @@ impl VaultSession {
     /// password that opens the disk but not the kept edits (or the reverse) is `WrongPassword`
     /// and keeps them; see the module docs for the recovery path.
     pub fn unlock(&self, password: SecretString) -> Result<(), SessionError> {
-        self.unlock_password(password, self.system_lock())
+        self.unlock_since(password, self.attempt_start())
+    }
+
+    /// [`VaultSession::unlock`] for an attempt that began at `start`: `Locked` when an enabled
+    /// sleep or screen lock was delivered since.
+    pub fn unlock_since(
+        &self,
+        password: SecretString,
+        AttemptStart(started_at): AttemptStart,
+    ) -> Result<(), SessionError> {
+        self.unlock_password(password, started_at)
     }
 
     fn unlock_password(

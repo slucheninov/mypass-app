@@ -18,7 +18,7 @@ use mypass_kdbx::{Entry, PlainFileIo, Timestamp};
 use mypass_platform::testing::InMemorySecretStore;
 use mypass_session::autolock::AutoLock;
 use mypass_session::scheduler::ManualScheduler;
-use mypass_session::session::{SessionDeps, VaultSession};
+use mypass_session::session::{AttemptStart, SessionDeps, VaultSession};
 use mypass_session::settings::{IdleTimeout, SettingsPatch, SettingsStore};
 use mypass_session::testing::fast_database;
 use secrecy::SecretString;
@@ -108,6 +108,7 @@ pub(crate) struct FakeUnlocker {
     passwords: Mutex<VecDeque<Result<(), UnlockFailure>>>,
     devices: Mutex<VecDeque<Result<(), UnlockFailure>>>,
     offer: Mutex<DeviceOffer>,
+    password_start: Mutex<Option<AttemptStart>>,
     password_calls: AtomicUsize,
     device_calls: AtomicUsize,
     automatic_device_calls: AtomicUsize,
@@ -116,6 +117,10 @@ pub(crate) struct FakeUnlocker {
 impl FakeUnlocker {
     pub(crate) fn password_calls(&self) -> usize {
         self.password_calls.load(Ordering::SeqCst)
+    }
+    /// The start handed over with the last password attempt.
+    pub(crate) fn password_start(&self) -> Option<AttemptStart> {
+        *self.password_start.lock().unwrap()
     }
     pub(crate) fn device_calls(&self) -> usize {
         self.device_calls.load(Ordering::SeqCst)
@@ -135,7 +140,12 @@ impl FakeUnlocker {
 }
 
 impl VaultUnlocker for FakeUnlocker {
-    fn unlock_with_password(&self, _password: SecretString) -> Result<(), UnlockFailure> {
+    fn unlock_with_password(
+        &self,
+        _password: SecretString,
+        start: AttemptStart,
+    ) -> Result<(), UnlockFailure> {
+        *self.password_start.lock().unwrap() = Some(start);
         self.password_calls.fetch_add(1, Ordering::SeqCst);
         self.passwords
             .lock()

@@ -37,7 +37,8 @@ use crate::queries;
 use crate::scheduler::{lock, Scheduler, ThreadScheduler};
 use crate::secondary::{SecondaryStatus, SecondarySync};
 use crate::session::{
-    GeneratorRulesError, LockReason, SessionDeps, SessionError, SessionStatus, VaultSession,
+    AttemptStart, GeneratorRulesError, LockReason, SessionDeps, SessionError, SessionStatus,
+    VaultSession,
 };
 use crate::settings::{Settings, SettingsError, SettingsPatch, SettingsStore};
 use crate::unlock_request::UnlockRequestState;
@@ -522,13 +523,33 @@ impl AppCore {
         path: &str,
         password: SecretString,
     ) -> Result<SessionStatus, ApiError> {
-        self.session.open_vault(Path::new(path), password)?;
+        self.vault_open_since(path, password, self.session.attempt_start())
+    }
+
+    /// [`AppCore::vault_open`] for an attempt that began at `start`.
+    pub fn vault_open_since(
+        &self,
+        path: &str,
+        password: SecretString,
+        start: AttemptStart,
+    ) -> Result<SessionStatus, ApiError> {
+        self.session
+            .open_vault_since(Path::new(path), password, start)?;
         self.purge_expired_drafts();
         Ok(self.session.status())
     }
 
     pub fn vault_unlock(&self, password: SecretString) -> Result<SessionStatus, ApiError> {
-        self.session.unlock(password)?;
+        self.vault_unlock_since(password, self.session.attempt_start())
+    }
+
+    /// [`AppCore::vault_unlock`] for an attempt that began at `start`.
+    pub fn vault_unlock_since(
+        &self,
+        password: SecretString,
+        start: AttemptStart,
+    ) -> Result<SessionStatus, ApiError> {
+        self.session.unlock_since(password, start)?;
         self.purge_expired_drafts();
         Ok(self.session.status())
     }

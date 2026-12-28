@@ -276,8 +276,9 @@ change is done.
   timer, on sleep and screen lock (per settings) and, after `Wake`, when the idle time ran out
   (idle time is the larger of the wall-clock and the monotonic measure, so neither a sleep nor a
   clock set back defeats it). An enabled sleep or screen-lock event immediately revokes in-flight
-  vault authentication, including password unlock, open, and create. The session checks the event
-  sequence under its lock before installing the database. A file already created stays on disk
+  vault authentication, including password unlock, open, and create. A popup password counts from
+  the bridge's receipt of the request, so its wait behind another attempt is covered. The session
+  checks the event sequence under its lock before installing the database. A file already created stays on disk
   and is selected locked once the previous vault's edits are safe. Authentication begun after
   delivery survives the queued event. The event sink records delivery without taking the
   session or settings mutex and schedules the actual lock, which may wait for an in-flight save.

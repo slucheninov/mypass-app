@@ -610,6 +610,50 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_lock_while_a_password_waits_for_its_turn_cancels_it() {
+        use crate::unlock::UnlockThrottle;
+        use mypass_platform::SystemEvent;
+        use mypass_session::scheduler::{Job, Scheduler, TaskHandle};
+
+        /// Delivers the event at the clock read that follows the wait for a preceding attempt.
+        struct EventClock(Arc<dyn Scheduler>, Arc<dyn Fn(SystemEvent) + Send + Sync>);
+
+        impl Scheduler for EventClock {
+            fn schedule(&self, after: Duration, job: Job) -> TaskHandle {
+                self.0.schedule(after, job)
+            }
+            fn wall_now(&self) -> SystemTime {
+                self.0.wall_now()
+            }
+            fn monotonic_now(&self) -> Duration {
+                (self.1)(SystemEvent::ScreenLocked);
+                self.0.monotonic_now()
+            }
+        }
+
+        let f = fx();
+        f.session.lock(LockReason::Manual);
+        f.unlocker
+            .script_password(Err(crate::unlock::UnlockFailure::Cancelled));
+        let mut ctx = f.svc.ctx_for_test();
+        let sink = ctx.deps.autolock.event_sink();
+        let throttle = UnlockThrottle::new(Arc::new(EventClock(f.sched.clone(), sink)));
+        ctx.throttle = &throttle;
+        let password = crate::protocol::WirePassword::new("pw".into());
+        assert_eq!(
+            session_ops::unlock_with_password(&ctx, password),
+            Response::UnlockCancelled
+        );
+        let start = f.unlocker.password_start().unwrap();
+        let pw = || secrecy::SecretString::from("pw".to_owned());
+        assert_eq!(
+            f.session.unlock_since(pw(), start),
+            Err(SessionError::Locked)
+        );
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+    }
+
+    #[test]
     fn unpaired_unlock_with_password_is_pairing_required_and_never_reaches_the_unlocker() {
         let f = fx();
         f.session.lock(LockReason::Manual);

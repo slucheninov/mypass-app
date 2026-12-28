@@ -20,6 +20,7 @@ use mypass_platform::testing::fake_platform;
 use mypass_platform::{shared_store, AppPaths, SharedStoreKind};
 use mypass_session::app_core::ErrorCode;
 use mypass_session::scheduler::ManualScheduler;
+use mypass_session::session::AttemptStart;
 use mypass_session::settings::SettingsStore;
 use mypass_session::testing::fast_database;
 use mypass_session::AppCore;
@@ -59,14 +60,21 @@ impl BridgeUi for LabUi {
 struct LabUnlocker(Arc<AppCore>);
 
 impl VaultUnlocker for LabUnlocker {
-    fn unlock_with_password(&self, password: SecretString) -> Result<(), UnlockFailure> {
-        self.0.vault_unlock(password).map(|_| ()).map_err(|error| {
-            if error.code == ErrorCode::WrongPassword {
-                UnlockFailure::WrongPassword
-            } else {
-                UnlockFailure::Failed
-            }
-        })
+    fn unlock_with_password(
+        &self,
+        password: SecretString,
+        start: AttemptStart,
+    ) -> Result<(), UnlockFailure> {
+        self.0
+            .vault_unlock_since(password, start)
+            .map(|_| ())
+            .map_err(|error| {
+                if error.code == ErrorCode::WrongPassword {
+                    UnlockFailure::WrongPassword
+                } else {
+                    UnlockFailure::Failed
+                }
+            })
     }
 
     fn unlock_with_device(&self, _: bool) -> Result<(), UnlockFailure> {
