@@ -162,6 +162,7 @@ function readPairingSecret() {
 
 function sendNativeMessage(message, offerCurrent) {
   const offerRevision = autofillOfferRevision;
+  const codeRevision = automaticCodes.revision();
   const requestId = ++socialSignInNativeRequestId;
   const lockRevision = socialSignInLockRevision;
   return new Promise((resolve) => {
@@ -175,7 +176,7 @@ function sendNativeMessage(message, offerCurrent) {
           ? "native_host_not_found" : "connection_unavailable";
         response = { type: "error", code, message: code };
       }
-      automaticCodes.adopt(response);
+      automaticCodes.adopt(response, codeRevision);
       if (response.type === "locked" || response.type === "pairingRequired" || nativeConnectionUnavailable(response)
         || (message.type === "lockVault" && response.type === "ok")
         || (response.type === "passkeyProxyStatus" && message.type === "getPasskeyProxyStatus"
@@ -358,8 +359,11 @@ function buildApplyFillMessage(credentialResponse, requestUrl) {
 // pending fill target, and falls through to findLoginForm()/findOtpField(), writing the
 // password into a field the user never chose. frameId: 0 keeps the credential in the one
 // document the popup was actually acting on.
-function sendApplyFill(tabId, credentialResponse, requestUrl) {
-  void automaticCodes.arm(tabId, credentialResponse, requestUrl);
+function sendApplyFill(tabId, credentialResponse, requestUrl, source) {
+  if (source) {
+    sendApplyFillToSender(tabId, source, credentialResponse, requestUrl);
+    return;
+  }
   chrome.tabs.sendMessage(
     tabId,
     buildApplyFillMessage(credentialResponse, requestUrl),
@@ -386,24 +390,35 @@ function sendApplyFill(tabId, credentialResponse, requestUrl) {
 // so no version guard is needed. Only used on the sender (content-script) branch — the
 // popup branch has no sender.frameId/documentId and scopes to frameId 0 instead, see
 // sendApplyFill above.
-function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, correlation) {
-  void isTopOrSameOriginFrame(tabId, sender.frameId, requestUrl).then((own) => {
-    if (own) void automaticCodes.arm(tabId, credentialResponse, requestUrl);
-  });
+function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, correlation, step) {
+  const credential = credentialResponse.type === "credential";
+  const completeFill = credential ? automaticCodes.beginFill(tabId, sender.frameId) : null;
+  const target = { frameId: sender.frameId, documentId: sender.documentId };
+  const codeRevision = automaticCodes.revision();
   const message = { ...buildApplyFillMessage(credentialResponse, requestUrl), ...correlation };
   chrome.tabs.sendMessage(
     tabId,
     message,
-    { frameId: sender.frameId, documentId: sender.documentId },
-    () => {
-      if (chrome.runtime.lastError && !correlation?.autofillOfferId) {
+    target,
+    async (result) => {
+      const deliveryError = chrome.runtime.lastError;
+      if (deliveryError && !correlation?.autofillOfferId) {
         // Expected whenever the tab navigated away between request and delivery: the
         // targeted document no longer exists, so Chrome correctly drops the message
         // instead of letting it land in whatever document replaced it.
         console.warn(
           "MyPass: applyFill delivery to sender document skipped (tab likely navigated away) — " +
-          chrome.runtime.lastError.message
+          deliveryError.message
         );
+      }
+      if (!completeFill) return;
+      if (deliveryError || !result) { completeFill(); return; }
+      if (step && result.usernameWritten === true && inlineLoginSteps.get(tabId) === step) step.filled = true;
+      if (result.passwordWritten !== true || codeRevision !== automaticCodes.revision()) { completeFill(); return; }
+      const live = await currentCodeDocument({ ...sender, tab: { id: tabId }, url: sender.url || requestUrl });
+      if (!completeFill() || !live || codeRevision !== automaticCodes.revision()) return;
+      if (await automaticCodes.arm(tabId, credentialResponse, requestUrl, sender.frameId)) {
+        chrome.tabs.sendMessage(tabId, { type: "automaticCodeReady" }, target, () => { void chrome.runtime.lastError; });
       }
     }
   );
@@ -485,7 +500,7 @@ function noteFilledCredential(response, requestUrl) {
   });
 }
 
-function deliverGeneratedOrFilled(message, sender, sendResponse, response, preview) {
+function deliverGeneratedOrFilled(message, sender, sendResponse, response, preview, step, popupTarget) {
   const recorded = response && response.type === "generatedPassword"
     ? rememberGeneratedPassword(response.password, (message && message.url) || "")
     : message && message.type === "fillCredential" && response && response.type === "credential"
@@ -494,7 +509,7 @@ function deliverGeneratedOrFilled(message, sender, sendResponse, response, previ
   recorded.then(() => {
     if (message.type === "fillCredential" && response && response.type === "credential") {
       if (message.codeOnly === true) automaticCodes.forget(response);
-      relayFillToActiveTab(response, message.url, sender, message.inlineRequestId);
+      relayFillToActiveTab(response, message.url, sender, message.inlineRequestId, step, popupTarget);
       sendResponse(stripCredentialSecrets(response));
       return;
     }
@@ -578,7 +593,7 @@ async function migrateLocalPasswordHistoryOnce() {
   await clearLocalPasswordHistory();
 }
 
-function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequestId) {
+function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequestId, step, popupTarget) {
   const senderTarget = resolveSenderFillTarget(sender, requestUrl);
 
   if (senderTarget) {
@@ -598,11 +613,17 @@ function relayFillToActiveTab(credentialResponse, requestUrl, sender, inlineRequ
       console.warn("MyPass: applyFill aborted — no documentId on the sender; refusing an unscoped tab-wide delivery");
       return;
     }
-    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId === undefined ? undefined : { inlineRequestId });
+    sendApplyFillToSender(senderTarget.tabId, sender, credentialResponse, requestUrl, inlineRequestId === undefined ? undefined : { inlineRequestId }, step);
     return;
   }
 
   if (inlineRequestId !== undefined) return;
+  if (popupTarget) {
+    void currentCodeDocument(popupTarget).then((current) => {
+      if (current) sendApplyFill(popupTarget.tab.id, credentialResponse, requestUrl, popupTarget);
+    });
+    return;
+  }
 
   // No sender.tab — the request came from the popup, which has no content-script
   // sender info at all. Fall back to the original active-tab lookup; this only works
@@ -1724,19 +1745,45 @@ async function isTopOrSameOriginFrame(tabId, frameId, url) {
   return !!top && sameOrigin(top.url, url);
 }
 
+async function currentCodeDocument(sender) {
+  try {
+    const { frameId, documentId, url } = sender;
+    const tabId = sender.tab.id;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
+    return !!frame && frame.documentId === documentId && frame.url === url
+      && (!frame.documentLifecycle || frame.documentLifecycle === "active")
+      && await isTopOrSameOriginFrame(tabId, frameId, url);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function popupCodeTarget(url) {
+  const [tab] = await new Promise((resolve) => chrome.tabs.query({ active: true, currentWindow: true }, resolve));
+  if (!tab || !Number.isInteger(tab.id)) return null;
+  const frame = await chrome.webNavigation?.getFrame?.({ tabId: tab.id, frameId: 0 }).catch(() => null);
+  if (!frame?.documentId || !urlMatch.fillTargetMatches(url, frame.url)) return null;
+  return { tab, frameId: 0, documentId: frame.documentId, url: frame.url };
+}
+
 async function claimAutomaticCode(sender) {
   if (!isContentScriptSender(sender) || !Number.isInteger(sender.tab.id) || !Number.isInteger(sender.frameId)
     || !sender.documentId || (sender.documentLifecycle && sender.documentLifecycle !== "active")
     || !socialSignIn.isHttpsUrl(sender.url) || !sameOrigin(sender.origin, sender.url)
-    || !(await isTopOrSameOriginFrame(sender.tab.id, sender.frameId, sender.url))) return AUTOMATIC_CODE_NONE;
-  const revision = automaticCodes.revision();
-  const handle = await automaticCodes.claim(sender.tab.id, sender.url);
-  if (!handle || !(await autofillSettingOn("fillOneTimeCodes"))) return AUTOMATIC_CODE_NONE;
-  const response = await sendNativeMessageWithPairing({ type: "getAutomaticTotp", id: handle, url: sender.url },
-    () => (revision === automaticCodes.revision() ? undefined : AUTOMATIC_CODE_NONE));
-  if (revision !== automaticCodes.revision() || response?.type !== "totp" || typeof response.code !== "string"
-    || !/^[0-9A-Za-z]{4,10}$/.test(response.code)) return AUTOMATIC_CODE_NONE;
-  return { type: "automaticCode", code: response.code };
+    || !(await currentCodeDocument(sender)) || !(await isPromptTabVisible({ tabId: sender.tab.id }))) return AUTOMATIC_CODE_NONE;
+  const claim = await automaticCodes.reserve(sender.tab.id, sender.url, sender.frameId);
+  if (!claim) return AUTOMATIC_CODE_NONE;
+  try {
+    if (!(await autofillSettingOn("fillOneTimeCodes")) || !claim.current()) return AUTOMATIC_CODE_NONE;
+    const response = await sendNativeMessageWithPairing({ type: "getAutomaticTotp", id: claim.handle, url: sender.url },
+      () => (claim.current() ? undefined : AUTOMATIC_CODE_NONE));
+    if (response?.type !== "totp" || typeof response.code !== "string" || !/^[0-9A-Za-z]{4,10}$/.test(response.code)
+      || !(await currentCodeDocument(sender)) || !(await isPromptTabVisible({ tabId: sender.tab.id }))
+      || !claim.current()) return AUTOMATIC_CODE_NONE;
+    return { type: "automaticCode", code: response.code };
+  } finally {
+    claim.finish();
+  }
 }
 
 // --- Pending prompts: save a login, save a 2FA seed, open settings ---------------------------
@@ -4131,8 +4178,12 @@ function wirePageOfferCleanup() {
     revokeAutofillOfferInTab(tabId);
   }
   function retire({ tabId, frameId, url, documentId }) {
+    automaticCodes.navigated(tabId, url, frameId);
     if (frameId !== 0) return;
-    automaticCodes.navigated(tabId, url);
+    const step = inlineLoginSteps.get(tabId);
+    if (step && (!socialSignIn.isHttpsUrl(url) || !paymentCard.mayShareSite(new URL(step.url).hostname, new URL(url).hostname))) {
+      inlineLoginSteps.delete(tabId);
+    }
     retireTab(tabId);
     const sheet = paymentCardSheets.get(tabId);
     if (sheet && (sheet.documentId !== documentId || paymentCard.pathKey(url) !== paymentCard.pathKey(sheet.pageUrl))) {
@@ -4141,6 +4192,7 @@ function wirePageOfferCleanup() {
   }
   function removeTab(tabId) {
     paymentCardWaiters.delete(tabId);
+    inlineLoginSteps.delete(tabId);
     automaticCodes.revokeTab(tabId);
     retireTab(tabId);
     retireCardSaveSheet(paymentCardSheets.get(tabId));
@@ -4582,10 +4634,16 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     return true;
   }
 
-  sendNativeMessageWithPairing(nativeMessage).then((response) => {
-    if (step && response?.type === "credential" && response.username) step.filled = true;
-    deliverGeneratedOrFilled(message, sender, sendResponse, response, false);
-  });
+  (async () => {
+    const popupFill = message.type === "fillCredential" && !sender?.tab && isToolbarPopup(sender);
+    const popupTarget = popupFill ? await popupCodeTarget(message.url) : null;
+    if (popupFill && !popupTarget) {
+      sendResponse({ type: "error", message: "invalid_request" });
+      return;
+    }
+    const response = await sendNativeMessageWithPairing(nativeMessage);
+    deliverGeneratedOrFilled(message, sender, sendResponse, response, false, step, popupTarget);
+  })().catch(() => sendResponse({ type: "error", message: "invalid_request" }));
 
   return true; // keep the message channel open for the async sendNativeMessage response
 }

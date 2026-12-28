@@ -252,18 +252,21 @@
         || !detection.isControlOnPage(input) || detection.isLiveCardField(input, root)) return null;
       if (snapshot.kind === 'password' && detection.loginGroup(input).current !== input) return null;
       if (snapshot.kind === 'username' && !detection.isInlineLoginUsername(input)) return null;
-      if (snapshot.kind === 'otp' && findOtpField(input.getRootNode()) !== input) return null;
+      if (snapshot.kind === 'otp') {
+        const scope = input.getRootNode();
+        if (!shared.otpBoxes.groupOf(scope, input) && findOtpField(scope) !== input) return null;
+      }
       return input;
     };
     const clicked = live(target, target.kind === 'password');
     const valueFor = (kind) => kind === 'otp' ? message.totp : message[kind];
     const value = valueFor(target.kind);
     if (!clicked || !value || (target.group && detection.loginGroup(clicked).scope !== target.group)) return;
-    write(clicked, value);
+    const wrote = write(clicked, value);
 
     // Writing the clicked field can synchronously replace a form, change target roles or edit
     // the companion. Recheck the original companion and its relationship before touching it.
-    if (!target.companion || !live({ ...target, input: clicked }, false)) return;
+    if (!target.companion || !live({ ...target, input: clicked }, false)) return wrote;
     const companion = live(target.companion, false);
     const group = detection.loginGroup(clicked);
     const otherKind = target.companion.kind;
@@ -271,8 +274,8 @@
     if (!companion || group.ambiguous || group.scope !== target.group || !otherValue
       || group[target.kind === 'password' ? 'current' : 'username'] !== clicked
       || group[otherKind === 'password' ? 'current' : 'username'] !== companion
-      || companion.value === otherValue) return;
-    write(companion, otherValue, true);
+      || companion.value === otherValue) return wrote;
+    return write(companion, otherValue, true) || wrote;
   }
 
   function sameInlinePage(firstUrl, secondUrl) {
@@ -804,9 +807,11 @@
 
   // Writes a one-time code into the field, or one character per box when `input` is the first box of
   // a split code. A lone single-character box takes nothing. Resolves to whether the code is there.
-  function writeOneTimeCode(input, code, stillCurrent) {
-    if (shared.otpBoxes.groupOf(input.ownerDocument, input)) {
-      return shared.otpBoxes.fill(input.ownerDocument, input, code, { stillCurrent });
+  function writeOneTimeCode(input, code, stillCurrent, { automatic = false } = {}) {
+    const scope = input.getRootNode?.() || input.ownerDocument;
+    if (!stillCurrent()) return Promise.resolve(false);
+    if (shared.otpBoxes.groupOf(scope, input)) {
+      return shared.otpBoxes.fill(scope, input, code, { stillCurrent, automatic });
     }
     if (shared.otpBoxes.isSingle(input)) return Promise.resolve(false);
     setNativeValue(input, code);
@@ -1029,11 +1034,13 @@
           setNativeValue(node, value);
           written.set(node, value);
         }
+        const result = { passwordWritten: written.has(passwordInput) && passwordInput.value === message.password && !written.has(otpInput) };
         if (!attempt.target.ambiguousOtp && (!otpInput || written.has(otpInput)) && stillEligible(attempt, written)) {
           maybeSubmitFilledLogin(passwordInput, null, written.has(passwordInput), null, {
             ...attempt.target, pageUrl: attempt.pageUrl
           });
         }
+        return result;
       } finally {
         if (active === attempt) retire(false);
       }
@@ -1046,8 +1053,7 @@
         return;
       }
       if (message.type === 'applyFill') {
-        applyFill(message);
-        return;
+        return applyFill(message);
       }
       const { sheetId, deadlineMs } = message;
       const attempt = active;
@@ -2467,7 +2473,10 @@
     function fieldRoots() { return [document, ...openRoots]; }
     const rootObserver = new MutationObserver(() => {
       clearTimeout(shadowSweep);
-      shadowSweep = setTimeout(attachIcons, 400);
+      shadowSweep = setTimeout(() => {
+        attachIcons();
+        automaticCodePage.sweep();
+      }, 400);
     });
     let shadowSweep;
     function discoverOpenRoots() {
@@ -2495,21 +2504,26 @@
         if (!found.includes(root)) {
           bindLoginEvents(root, false);
           root.removeEventListener('scroll', scheduleSync, true);
+          root.removeEventListener('input', automaticCodePage.noteEdit, true);
         }
       }
       for (const root of found) {
         if (!openRoots.includes(root)) {
           bindLoginEvents(root, true);
           root.addEventListener('scroll', scheduleSync, true);
+          root.addEventListener('input', automaticCodePage.noteEdit, true);
         }
         rootObserver.observe(root, { subtree: true, childList: true, attributes: true,
-          attributeFilter: ['type', 'name', 'autocomplete', 'disabled', 'readonly', 'hidden', 'form'] });
+          attributeFilter: ['type', 'name', 'autocomplete', 'disabled', 'readonly', 'hidden', 'form', 'class', 'style', 'aria-hidden'] });
       }
       openRoots = found;
       return true;
     }
     const shadowDiscoveryTimer = window.setInterval?.(() => {
-      if (!document.hidden && discoverOpenRoots()) attachIcons();
+      if (!document.hidden && discoverOpenRoots()) {
+        attachIcons();
+        automaticCodePage.sweep();
+      }
     }, 1000);
 
     const inlineFill = createInlineFillIntent();
@@ -2824,7 +2838,14 @@
       clearTimeout(shadowSweep);
       window.clearInterval?.(shadowDiscoveryTimer);
       for (const root of fieldRoots()) bindLoginEvents(root, false);
-      for (const root of openRoots) root.removeEventListener('scroll', scheduleSync, true);
+      for (const root of openRoots) {
+        root.removeEventListener('scroll', scheduleSync, true);
+        root.removeEventListener('input', automaticCodePage.noteEdit, true);
+      }
+      document.removeEventListener('input', automaticCodePage.noteEdit, true);
+      document.removeEventListener('focusin', automaticCodePage.sweepSoon, true);
+      document.removeEventListener('visibilitychange', automaticCodePage.sweepSoon, true);
+      automaticCodePage.dispose();
       openRoots = [];
       closePanel();
       Array.from(attachedIcons.entries()).forEach(([input, record]) => releaseIcon(input, record));
@@ -3117,7 +3138,9 @@
     function writeInlineValue(input, value, companion) {
       if (companion && input.value && inlineWritten.get(input) !== passwordFingerprint(state, input.value)) return;
       setNativeValue(input, value);
-      if (input.value === value) inlineWritten.set(input, passwordFingerprint(state, value));
+      if (input.value !== value) return false;
+      inlineWritten.set(input, passwordFingerprint(state, value));
+      return true;
     }
     let loginGesture = null;
     let lastSubmittedLogin = null;
@@ -3387,6 +3410,14 @@
         sendResponse(found || { value: '', kind: '' });
         return;
       }
+      if (message.type === 'automaticCodeReady') {
+        if (_sender?.id === chrome.runtime.id && !_sender.tab
+          && _sender.url === chrome.runtime.getURL('background-loader.js')) {
+          automaticCodePage.noteLoginFill();
+          automaticCodePage.sweepSoon();
+        }
+        return;
+      }
       if (message.type === 'applyFill') {
         if (_sender?.id !== chrome.runtime.id) return;
         offerPage?.retire();
@@ -3397,21 +3428,36 @@
           return;
         }
         if (message.inlineRequestId !== undefined) {
-          applyInlineCredential(message, target, document, () => location.href, writeInlineValue);
+          const initialUrl = location.href;
+          let passwordWritten = false;
+          let usernameWritten = false;
+          applyInlineCredential(message, target, document, () => location.href, (input, value, companion) => {
+            if (target.kind === 'otp') {
+              void writeOneTimeCode(input, value, () => location.href === initialUrl);
+            } else if (writeInlineValue(input, value, companion)) {
+              if (value === message.password && input.type === 'password') passwordWritten = true;
+              else if (value === message.username) usernameWritten = true;
+            }
+          });
+          sendResponse({ passwordWritten, usernameWritten });
           return;
         }
         // See resolveApplyFillTargets for the priority order and for why a
         // `fillTarget: 'newPassword'` message must never fall back to the first password
         // field on the page.
         const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, document);
+        const initialUrl = location.href;
         // Each write dispatches synchronous events that can change the next target's role.
         const writable = (input) => input && input.isConnected && !shared.formDetection.isLiveCardField(input, document);
 
-        if (message.username && writable(usernameInput)) {
+        let wroteUsername = false;
+        if (message.username && writable(usernameInput) && !shared.formDetection.isOtpControl(usernameInput)) {
           setNativeValue(usernameInput, message.username);
+          wroteUsername = usernameInput.value === message.username;
         }
         let wrotePassword = false;
-        if (message.password && writable(passwordInput)) {
+        if (message.password && writable(passwordInput) && location.href === initialUrl
+          && !shared.formDetection.isOtpControl(passwordInput)) {
           // A generated password also goes into the form's confirm field.
           if (message.fillTarget === 'newPassword') {
             const written = fillGeneratedPassword(document, passwordInput, message.password, setNativeValue);
@@ -3419,16 +3465,14 @@
             if (wrotePassword) showSaveHint(passwordInput);
           } else {
             setNativeValue(passwordInput, message.password);
-            wrotePassword = true;
+            wrotePassword = passwordInput.value === message.password;
           }
         }
-        if (message.totp && writable(otpInput)) {
+        if (!wrotePassword && !wroteUsername && message.totp && writable(otpInput)) {
           const filledPage = location.href;
           void writeOneTimeCode(otpInput, message.totp, () => location.href === filledPage);
         }
-        if (message.password && message.fillTarget !== 'newPassword') {
-          automaticCodePage.noteLoginFill(message.totp ? otpInput : null);
-        }
+        sendResponse({ passwordWritten: wrotePassword && message.fillTarget !== 'newPassword' });
         // Opt-in only. click() is not a trusted user click; some sites ignore it.
         // A generated password (fillTarget newPassword) and a code-only fill do not submit.
         if (wrotePassword) {
@@ -3459,7 +3503,14 @@
       document, location, send: sendRuntimeMessage, write: writeOneTimeCode,
       enabled: () => autofillSettingsReady && pageAutofillSettings.fillOneTimeCodes === true
         && runsHere('automaticCode') && location.protocol === 'https:' && sharesTopOrigin(),
-      find: () => shared.automaticCode.findTarget(document, shared),
+      find: () => {
+        const roots = fieldRoots();
+        const target = shared.automaticCode.findTarget(roots, shared);
+        if (!target || roots.some((root) => Array.from(root.querySelectorAll('input[type="password"]'))
+          .some((node) => node.value && !target.nodes.includes(node) && isFieldVisible(node)
+            && shared.formDetection.loginGroup(node).current === node))) return null;
+        return target;
+      },
     });
     document.addEventListener('input', automaticCodePage.noteEdit, true);
     document.addEventListener('focusin', automaticCodePage.sweepSoon, true);

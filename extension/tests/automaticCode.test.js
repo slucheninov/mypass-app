@@ -6,13 +6,13 @@ const assert = require('node:assert/strict');
 const PAGE = 'https://login.example.test/sign-in';
 const NEXT = 'https://login.example.test/code';
 const HANDLE = 'totp-v1:nonce:1:uuid';
-let settings, native, requests, delivered, topUrl;
+let settings, native, requests, delivered, topUrl, frameUrl, frameDocument, fillResult, afterNative;
 const listeners = {};
 const event = (name) => ({ addListener: (listener) => { (listeners[name] ??= []).push(listener); } });
 global.chrome = {
   runtime: {
     id: 'mypass', lastError: null, getURL: (path) => 'chrome-extension://mypass/' + path, onMessage: event('message'),
-    sendNativeMessage: (_host, message, callback) => { requests.push(message); callback(native(message)); },
+    sendNativeMessage: (_host, message, callback) => { requests.push(message); callback(native(message)); afterNative?.(message); },
   },
   storage: {
     local: {
@@ -26,11 +26,11 @@ global.chrome = {
   },
   tabs: {
     query: (_query, callback) => callback([]),
-    sendMessage: (tabId, message, options, callback) => { delivered.push({ tabId, message, options }); callback?.(); },
+    sendMessage: (tabId, message, options, callback) => { delivered.push({ tabId, message, options }); callback?.(message.type === 'applyFill' ? fillResult : undefined); },
     onRemoved: event('removed'), onReplaced: event('replaced'),
   },
   webNavigation: {
-    getFrame: async () => ({ url: topUrl, documentId: 'top' }),
+    getFrame: async ({ frameId }) => ({ url: frameId === 0 ? topUrl : frameUrl, documentId: frameDocument }),
     onCommitted: event('committed'), onHistoryStateUpdated: event('history'), onReferenceFragmentUpdated: event('fragment'),
   },
 };
@@ -44,10 +44,16 @@ const fire = (name, ...args) => listeners[name].forEach((listener) => listener(.
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const sender = (url = PAGE, extra = {}) => ({ id: 'mypass', tab: { id: 7 }, frameId: 0, documentId: 'doc', url, origin: new URL(url).origin, ...extra });
 const ask = (message, from) => new Promise((resolve) => background.handleRuntimeMessage(message, from, resolve));
-const claim = (url = NEXT, extra) => ask({ type: 'claimAutomaticCode' }, sender(url, extra));
+const claim = (url = NEXT, extra) => {
+  if (extra?.frameId) frameUrl = url;
+  else topUrl = url;
+  return ask({ type: 'claimAutomaticCode' }, sender(url, extra));
+};
 const codeRequests = () => requests.filter(({ type }) => type === 'getAutomaticTotp');
 
 async function loginFill(url = PAGE, extra) {
+  if (extra?.frameId) frameUrl = url;
+  else topUrl = url;
   const reply = await ask({ type: 'fillCredential', id: 'entry', url }, sender(url, extra));
   await tick();
   return reply;
@@ -58,6 +64,10 @@ test.beforeEach(() => {
   requests = [];
   delivered = [];
   topUrl = NEXT;
+  frameUrl = NEXT;
+  frameDocument = 'doc';
+  fillResult = { passwordWritten: true };
+  afterNative = null;
   native = (message) => (message.type === 'fillCredential'
     ? { type: 'credential', username: 'lab', password: 'pw', totp: '111111', totpHandle: HANDLE }
     : message.type === 'getAutomaticTotp' ? { type: 'totp', code: '654321' } : { type: 'ok' });
@@ -93,11 +103,16 @@ test('nothing is asked for without a fill, for another tab, or from an unusable 
   assert.equal((await claim()).type, 'automaticCode', 'refused senders do not use the record up');
 });
 
-test('only a frame of the top origin gets the code or starts the wait', async () => {
+test('only the frame of the login gets the code, within the top origin', async () => {
   await loginFill();
   topUrl = 'https://shop.test/';
   assert.deepEqual(await claim(NEXT, { frameId: 3 }), { type: 'none' });
   topUrl = NEXT;
+  assert.deepEqual(await claim(NEXT, { frameId: 3 }), { type: 'none' });
+  assert.equal((await claim()).type, 'automaticCode');
+  topUrl = PAGE;
+  await loginFill(PAGE, { frameId: 3 });
+  assert.deepEqual(await claim(), { type: 'none' });
   assert.equal((await claim(NEXT, { frameId: 3 })).type, 'automaticCode');
   topUrl = 'https://shop.test/';
   await loginFill(PAGE, { frameId: 3 });
@@ -157,20 +172,47 @@ test('a lock seen while the code request is in flight, or an odd reply, gives no
   }
 });
 
+test('a username-only or undelivered fill does not authorize an automatic code', async () => {
+  for (const result of [{ usernameWritten: true }, undefined]) {
+    fillResult = result;
+    await loginFill();
+    assert.deepEqual(await claim(), { type: 'none' });
+  }
+  assert.equal(codeRequests().length, 0);
+});
+
+test('navigation or tab closure during a native reply prevents delivery', async () => {
+  for (const end of [
+    () => {
+      frameDocument = 'next-document';
+      fire('committed', { tabId: 7, frameId: 0, url: NEXT, documentId: frameDocument });
+    },
+    () => fire('removed', 7),
+  ]) {
+    frameDocument = 'doc';
+    afterNative = null;
+    await loginFill();
+    afterNative = ({ type }) => { if (type === 'getAutomaticTotp') end(); };
+    assert.deepEqual(await claim(), { type: 'none' });
+  }
+});
+
 test('the wait ends after two minutes and a new fill replaces it', async () => {
   let time = 0;
   const store = automaticCode.createStore({ enabled: async () => true, sameSite: () => true, now: () => time });
   const filled = (handle) => { const reply = { type: 'credential', totpHandle: handle }; store.adopt(reply); return reply; };
   await store.arm(1, filled('a'), PAGE);
   time = automaticCode.WINDOW_MS - 1;
-  assert.equal(await store.claim(1, NEXT), 'a');
+  const first = await store.reserve(1, NEXT);
+  assert.equal(first?.handle, 'a');
+  first.finish();
   time = 0;
   await store.arm(1, filled('a'), PAGE);
   time = automaticCode.WINDOW_MS;
-  assert.equal(await store.claim(1, NEXT), null);
+  assert.equal(await store.reserve(1, NEXT), null);
   await store.arm(1, filled('a'), PAGE);
   await store.arm(1, filled(undefined), PAGE);
-  assert.equal(await store.claim(1, NEXT), null, 'a login without a code ends the earlier wait');
+  assert.equal(await store.reserve(1, NEXT), null, 'a login without a code ends the earlier wait');
 });
 
 const label = (text, attrs, before = '') => `<form>${before}<label for="c">${text}</label><input id="c" ${attrs}></form>`;
@@ -250,6 +292,17 @@ test('a field the user edited, or a user typing elsewhere, is left alone', () =>
   const off = page(label('Authentication code', ''), { enabled: () => false });
   off.pageSide.sweep();
   assert.equal(off.sent.length, 0);
+});
+
+test('an edit followed by clearing still prevents a delayed automatic write', () => {
+  const live = page(label('Authentication code', ''));
+  live.pageSide.sweep();
+  live.pageSide.noteEdit({ isTrusted: true, target: live.document.getElementById('c') });
+  live.sent[0].reply(reply);
+  assert.deepEqual(live.written, []);
+  live.pageSide.noteLoginFill();
+  live.pageSide.sweep();
+  assert.equal(live.sent.length, 1);
 });
 
 test('a login fill in the page lets a field that was asked for before ask again, but not the one it wrote', () => {

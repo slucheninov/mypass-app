@@ -60,6 +60,17 @@ test('the code is one otp field on the first box and never a password or usernam
   assert.deepEqual(findFillableFields(doc).map(({ kind, input }) => [kind, input.id]), [['otp', 'b0']]);
 });
 
+test('a checkout code or a PIN is not overridden by a one-time-code token', () => {
+  const doc = page(`<form><p>ATM PIN</p><fieldset>${boxes(4).replace('id="b0"', 'id="b0" autocomplete="one-time-code"')}</fieldset></form>`);
+  assert.equal(otpBoxes.find(doc).length, 0);
+});
+
+test('each split code contributes its own icon without exposing its password boxes', () => {
+  const doc = page(`<form><p>Verification code</p>${boxes(6, 'type="password"')}</form>
+    <form><p>Verification code</p>${boxes(6, 'type="password"').replaceAll('id="b', 'id="c')}</form>`);
+  assert.deepEqual(findFillableFields(doc).map(({ kind, input }) => [kind, input.id]), [['otp', 'b0'], ['otp', 'c0']]);
+});
+
 test('fill writes one character per box with input events', async () => {
   const doc = page(`<form><p>Verification code</p>${boxes(6)}</form>`);
   const events = [];

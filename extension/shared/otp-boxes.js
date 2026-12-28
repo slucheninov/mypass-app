@@ -132,10 +132,11 @@ var mypassOtpBoxes = (() => {
 
   function isCode(nodes, container, cardNodes) {
     if (nodes.some((node) => cardNodes.has(node) || tokens(node).some((token) => OTHER_TOKEN.test(token)))) return false;
-    if (nodes.some((node) => tokens(node).includes('one-time-code'))) return true;
     const detection = formDetection();
     const own = verdict(nodes.flatMap((node) => [...detection.controlHints(node), ...referencedTexts(node)]));
-    return (own || contextVerdict(container)) === 'code';
+    const context = contextVerdict(container);
+    if (own === 'other' || context === 'other') return false;
+    return own === 'code' || context === 'code' || nodes.some((node) => tokens(node).includes('one-time-code'));
   }
 
   // A first box that takes the whole code when it is pasted there has a longer limit or none. It is a
@@ -182,11 +183,14 @@ var mypassOtpBoxes = (() => {
   // survives, otherwise only when it is the page's single group of that size in the same place.
   function current(doc, group) {
     const groups = find(doc).filter(({ nodes }) => nodes.length === group.nodes.length);
-    const surviving = groups.find(({ nodes }) => nodes.some((node) => group.nodes.includes(node)));
-    if (surviving) return surviving;
-    const samePlace = (candidate) => group.formElement?.isConnected ? candidate.formElement === group.formElement
-      : !!candidate.formElement === !!group.formElement;
-    return groups.length === 1 && samePlace(groups[0]) && !group.nodes.some((node) => node.isConnected) ? groups[0] : null;
+    const samePlace = groups.filter((candidate) => candidate.container === group.container
+      && candidate.formElement === group.formElement);
+    const [candidate] = samePlace;
+    if (samePlace.length !== 1 || candidate.nodes.some((node, index) => {
+      const originalIndex = group.nodes.indexOf(node);
+      return originalIndex !== -1 && originalIndex !== index;
+    })) return null;
+    return candidate;
   }
 
   function accepts(node, character) {
@@ -199,12 +203,14 @@ var mypassOtpBoxes = (() => {
     if (Constructor) node.dispatchEvent(new Constructor(type, { bubbles: true, ...init }));
   }
 
-  function writeCharacter(node, character) {
+  function writeCharacter(node, character, stillTarget) {
     const view = node.ownerDocument.defaultView;
     const key = { key: character, cancelable: true, composed: true };
     // Widgets keep the active box from its focus event, so the box has to have the focus.
     node.focus?.({ preventScroll: true });
+    if (!stillTarget()) return false;
     fire(node, view, 'KeyboardEvent', 'keydown', key);
+    if (!stillTarget()) return false;
     // A widget that handles the key itself has already written the character.
     if (node.value !== character) {
       const setter = Object.getOwnPropertyDescriptor(view?.HTMLInputElement?.prototype || {}, 'value')?.set;
@@ -214,13 +220,14 @@ var mypassOtpBoxes = (() => {
       fire(node, view, 'Event', 'change');
     }
     fire(node, view, 'KeyboardEvent', 'keyup', key);
+    return true;
   }
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   // Writes `code` one character per box. The boxes are looked up again before every write, because a
   // write runs page code. Resolves to whether the boxes hold the code at the end.
-  async function fill(doc, input, code, { stillCurrent = () => true, wait = settle } = {}) {
+  async function fill(doc, input, code, { stillCurrent = () => true, wait = settle, automatic = false } = {}) {
     const characters = Array.from(String(code || '').replace(/[\s-]/g, ''));
     let group = groupOf(doc, input);
     if (!group || group.nodes.length !== characters.length
@@ -232,8 +239,10 @@ var mypassOtpBoxes = (() => {
         group = current(doc, group);
         if (!group) return false;
         const node = group.nodes[index];
-        if (node.value === characters[index] || (refill && node.value !== '')) continue;
-        writeCharacter(node, characters[index]);
+        if (node.value === characters[index]) continue;
+        if (node.value !== '' && automatic) return false;
+        if (refill && node.value !== '') continue;
+        if (!writeCharacter(node, characters[index], () => stillCurrent() && current(doc, group)?.nodes[index] === node)) return false;
         await wait();
       }
     }

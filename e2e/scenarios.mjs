@@ -483,11 +483,10 @@ export function scenarios(browser, bridge, artifact) {
     });
   }
 
-  // Fills the login by two explicit choices and submits it. The next document is `to`.
+  // Fills both login fields with one explicit choice. The next document is `to`.
   async function signIn(to) {
     await go(`/otp-next?to=${encodeURIComponent(to)}`, 'otp.test');
     await inline('user');
-    await inline('pass');
     await values(page, credentials);
   }
   async function submitTo(to) {
@@ -538,7 +537,6 @@ export function scenarios(browser, bridge, artifact) {
   });
   test('otp-automatic-same-page', 'Automatic code on a step of the same document', async () => {
     await go('/otp-same-page', 'otp.test');
-    await inline('user');
     await inline('pass');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     return values(page, { otp });
@@ -547,6 +545,27 @@ export function scenarios(browser, bridge, artifact) {
     await signIn('/otp-boxes');
     await submitTo('/otp-boxes');
     return values(page, digits);
+  });
+  test('otp-shadow-split', 'Manual split code fill in open shadow DOM', async () => {
+    await go('/otp-shadow', 'otp.test');
+    await inline('digit0');
+    return values(page, digits);
+  });
+  test('otp-automatic-shadow', 'The next step in an open shadow root receives the code', async () => {
+    await signIn('/otp-shadow');
+    await submitTo('/otp-shadow');
+    return values(page, digits);
+  });
+  test('otp-automatic-same-frame', 'Only the same-origin frame used for login receives the code', async () => {
+    await go('/otp-in-frames', 'otp.test');
+    const login = page.frameLocator('iframe[title="Login frame"]');
+    const other = page.frameLocator('iframe[title="Other frame"]');
+    await inline('pass', /Lab alice/, login);
+    await values(login, credentials);
+    await login.getByRole('button', { name: 'Continue', exact: true }).click();
+    await values(login, { otp });
+    assert.equal(await other.locator('#otp').inputValue(), '');
+    return 'The login frame received its code and the other frame stayed empty';
   });
   test('otp-automatic-subdomain', 'Automatic code on another host of the site', async () => {
     await signIn('/otp-token');

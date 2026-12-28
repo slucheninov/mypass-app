@@ -244,6 +244,12 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/otp-widget': return codeWidget(searchParams.get('kind'));
     case '/otp-next': return html('Sign in before verification', form(login, 'Continue', searchParams.get('to') || '/otp-token'));
     case '/otp-boxes': return html('Verification', form(codeBoxes, 'Verify'));
+    case '/otp-shadow': return html('Verification in an open shadow root', '<div id="shadow"></div>', `
+      document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(
+        '<style>input{width:3em;height:32px;margin:6px}</style>' + form(codeBoxes, 'Verify'))};`);
+    case '/otp-in-frames': return html('Verification in two frames',
+      '<iframe title="Login frame" src="/otp-next?to=/otp-token"></iframe>'
+      + '<iframe title="Other frame" src="/otp-token"></iframe>');
     case '/otp-same-page': return html('Sign in in one document', `<div id="first">${form(login, 'Continue')}</div><div id="second" hidden>${form(otp, 'Verify')}</div>`,
       `document.querySelector('form').addEventListener('submit', (event) => {
         event.preventDefault();

@@ -314,16 +314,25 @@ function isLiveCardField(node, doc) {
 // field is emitted even when no password field exists, so identifier-first login screens
 // (username on step 1, password on step 2) are covered. `options.cardNodes` is the checkout card
 // set of this sweep (checkoutCardNodes), when the caller already has it.
+function isOtpControl(node, codeBoxes) {
+  const tokens = offerAutocompleteTokens(node);
+  return tokens.includes('one-time-code')
+    || scoreOtpLikeness(node, { includeUnwritable: true }) >= MIN_OTP_FIELD_SCORE
+    || (node.type === 'password' && otpBoxesModule()?.verdict(controlHints(node)) === 'code')
+    || (codeBoxes?.has(node) ?? !!otpBoxesModule()?.groupOf(node.getRootNode?.() || node.ownerDocument, node));
+}
+
 function findFillableFields(root, options) {
   const scope = root || document;
   const fields = [];
 
   const cardNodes = options?.cardNodes || checkoutCardNodes(scope);
   // The boxes of a split code are one code field, whatever their type.
-  const codeBoxes = otpBoxesModule()?.find(scope, { cardNodes })[0]?.nodes || [];
+  const groups = otpBoxesModule()?.find(scope, { cardNodes }) || [];
+  const codeBoxes = new Set(groups.flatMap(({ nodes }) => nodes));
   // A password-masked CVC is a card field, not a password.
   const passwords = Array.from(scope.querySelectorAll('input[type="password"]'))
-    .filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !codeBoxes.includes(input));
+    .filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isOtpControl(input, codeBoxes));
   for (const password of passwords) {
     fields.push({ input: password, kind: 'password', isNewPassword: isNewPasswordCandidate(password, passwords) });
   }
@@ -333,7 +342,7 @@ function findFillableFields(root, options) {
     formScope.querySelectorAll(
       'input[type="text"], input[type="email"], input[type="tel"], input[inputmode="tel" i], input[autocomplete*="username"]'
     )
-  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !codeBoxes.includes(input)
+  ).filter(isFieldVisible).filter((input) => !cardNodes.has(input) && !isOtpControl(input, codeBoxes)
     && !isAddressContactField(input, formScope));
   const username = findBestUsernameInput(usernameCandidates, formScope);
   // The score floor applies ONLY when there is no password field on the page. When a
@@ -349,8 +358,10 @@ function findFillableFields(root, options) {
   // An OTP input is type=text or type=tel, so it also satisfies the username selector
   // above and can win findBestUsernameInput on a 2FA-only page. Classify it as otp and
   // drop the duplicate rather than letting one element carry two icons.
-  const otp = codeBoxes[0] || findOtpField(scope, cardNodes);
-  if (otp) {
+  const single = findOtpField(scope, cardNodes);
+  const anchors = groups.map(({ nodes }) => nodes[0]);
+  if (single && !codeBoxes.has(single)) anchors.push(single);
+  for (const otp of anchors) {
     const duplicate = fields.findIndex((field) => field.input === otp);
     if (duplicate >= 0) fields.splice(duplicate, 1);
     fields.push({ input: otp, kind: 'otp' });
@@ -381,8 +392,9 @@ function classifyLoginControls(controls, scope) {
   if (controls.length > 128) return {};
   const cardNodes = scope.tagName === 'FORM'
     ? cardFormModule()?.formCardFieldNodes(controls) : checkoutCardNodes(scope);
+  const codeBoxes = new Set(otpBoxesModule()?.find(scope, { cardNodes }).flatMap(({ nodes }) => nodes));
   const fields = controls.filter((node) => node.tagName === 'INPUT' && !cardNodes?.has(node)
-    && !offerAutocompleteTokens(node).includes('one-time-code'));
+    && !isOtpControl(node, codeBoxes));
   const passwords = fields.filter((node) => node.type === 'password' && !isSensitivePasswordHint(node)
     && isControlShown(node));
   const current = [];
@@ -415,7 +427,7 @@ function classifyLoginControls(controls, scope) {
 function isInlineLoginUsername(node) {
   const scope = node.form || node.getRootNode();
   return node.tagName === 'INPUT' && ['text', 'email', 'tel'].includes(node.type)
-    && !offerAutocompleteTokens(node).includes('one-time-code') && !isSensitiveFieldHint(node)
+    && !isOtpControl(node) && !isSensitiveFieldHint(node)
     && scoreOtpLikeness(node, { includeUnwritable: true }) < MIN_OTP_FIELD_SCORE
     && !isAddressContactField(node, scope) && !isLiveCardField(node)
     && scoreUsernameLikeness(node, scope) >= MIN_USERNAME_FIELD_SCORE;
@@ -902,7 +914,7 @@ var mypassFormDetection = {
   isNewPasswordCandidate,
   findFillableFields,
   findLoginForm,
-  loginGroup, isInlineLoginUsername,
+  loginGroup, isInlineLoginUsername, isOtpControl,
   findAutofillOfferFields,
   addressFieldHint,
   labelTexts,
