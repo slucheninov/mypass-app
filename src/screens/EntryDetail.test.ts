@@ -88,7 +88,7 @@ describe("login detail", () => {
     await press(row(t("Password")), "Reveal");
     await waitFor(() => expect(container.textContent).toContain(FIXTURE_LOGIN_PASSWORD));
     expect(revealCalls(fake)).toHaveLength(1);
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: github, field: { kind: "password" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: github, field: { kind: "password" }, expected: null });
     navigation.select("e-gitlab");
     await screen.findByRole("heading", { name: "GitLab" });
     expect(container.textContent).not.toContain(FIXTURE_LOGIN_PASSWORD);
@@ -189,7 +189,7 @@ describe("login detail", () => {
     expect(text()).not.toContain("k-12345");
     await press(row("API key"), "Reveal");
     await waitFor(() => expect(text()).toContain("k-12345"));
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-custom", field: { kind: "custom", key: "API key" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-custom", field: { kind: "custom", key: "API key" }, expected: null });
   });
 
   it("website_link_uses_opener_for_http_and_https_only", async () => {
@@ -465,7 +465,7 @@ describe("address, card, files", () => {
     expect(revealCalls(fake)).toHaveLength(0);
     await press(row(t("Security code")), "Reveal");
     await waitFor(() => expect(text()).toContain(FIXTURE_CARD_CVV));
-    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-visa", field: { kind: "cardCvv" } });
+    expect(revealCalls(fake)[0]!.args).toEqual({ id: "e-visa", field: { kind: "cardCvv" }, expected: null });
     expect(text()).not.toContain(FIXTURE_CARD_NUMBER);
     await press(row(t("Card number")), "Reveal");
     await waitFor(() => expect(text()).toContain(FIXTURE_CARD_NUMBER));
