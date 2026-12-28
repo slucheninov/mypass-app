@@ -72,7 +72,7 @@ export function scenarios(browser, bridge, artifact) {
   }
 
   async function fillPopup(row = 'Lab alice', options) {
-    await until('content scripts loaded on the target page', async () =>
+    if (!options?.withoutIcon) await until('content scripts loaded on the target page', async () =>
       await page.locator('[data-mypass-inline-icon]').count() > 0);
     const readFields = () => page.locator('input').evaluateAll(nodes => nodes.map(node => node.value));
     const relevant = await readFields();
@@ -554,8 +554,7 @@ export function scenarios(browser, bridge, artifact) {
   test('otp-shadow-popup', 'The toolbar fills a focused shadow widget with no space for an icon', async () => {
     await go('/otp-shadow?narrow', 'otp.test');
     await page.locator('#digit0').focus();
-    const popup = await browser.popup();
-    await popup.click('#list li .credential-title', 'Lab alice');
+    await fillPopup('Lab alice', { withoutIcon: true });
     return values(page, digits);
   });
   test('otp-automatic-shadow', 'The next step in an open shadow root receives the code', async () => {

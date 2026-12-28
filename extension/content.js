@@ -3463,7 +3463,13 @@
         while (scope.activeElement?.shadowRoot && openRoots.includes(scope.activeElement.shadowRoot)) {
           scope = scope.activeElement.shadowRoot;
         }
-        const { usernameInput, passwordInput, otpInput } = resolveApplyFillTargets(message, target, scope);
+        let targets = resolveApplyFillTargets(message, target, scope);
+        if (scope === document && !Object.values(targets).some(Boolean)) {
+          const candidates = openRoots.map((root) => ({ root, targets: resolveApplyFillTargets(message, null, root) }))
+            .filter(({ targets }) => Object.values(targets).some(Boolean));
+          if (candidates.length === 1) ({ root: scope, targets } = candidates[0]);
+        }
+        const { usernameInput, passwordInput, otpInput } = targets;
         const initialUrl = location.href;
         // Each write dispatches synchronous events that can change the next target's role.
         const writable = (input) => input && input.isConnected && !shared.formDetection.isLiveCardField(input, document);
