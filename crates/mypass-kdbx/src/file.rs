@@ -230,17 +230,9 @@ impl FileIo for PlainFileIo {
         write_atomic(path, bytes)
     }
     fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
-        match replace_if_production(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES, true)? {
-            ReplaceOutcome::Replaced => Ok(SaveOutcome::Saved),
-            ReplaceOutcome::Conflict => Ok(SaveOutcome::ChangedOnDisk),
-            ReplaceOutcome::Displaced { kept, leftover, .. } => Err(retained_error(
-                &io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "a concurrent writer changed the vault",
-                ),
-                leftover.as_deref().unwrap_or(&kept),
-            )),
-        }
+        let outcome =
+            replace_if_production(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES, true)?;
+        primary_outcome(path, bytes, outcome)
     }
     fn metadata(&self, path: &Path) -> Result<FileMeta> {
         let meta = fs::metadata(path).map_err(io_error)?;
@@ -315,6 +307,32 @@ impl FileIo for PlainFileIo {
         known: &[RetainedIdentity],
     ) -> Result<()> {
         remove_retained_copy(removal, known)
+    }
+}
+pub(crate) fn primary_outcome(
+    path: &Path,
+    bytes: &[u8],
+    outcome: ReplaceOutcome,
+) -> Result<SaveOutcome> {
+    match outcome {
+        ReplaceOutcome::Replaced => Ok(SaveOutcome::Saved),
+        ReplaceOutcome::Conflict => Ok(SaveOutcome::ChangedOnDisk),
+        ReplaceOutcome::Displaced { kept, leftover, .. } => {
+            // The replacement already recorded the retained copy for the Vault settings pane.
+            // A move aside can return Displaced even if a third writer took the primary path.
+            // Acknowledge this generation only if our exact ciphertext is still there.
+            if matches!(read_current(path, MAX_VAULT_FILE_BYTES), Ok(Some(current)) if current == bytes)
+            {
+                return Ok(SaveOutcome::Saved);
+            }
+            Err(retained_error(
+                &io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "a concurrent writer changed the vault",
+                ),
+                leftover.as_deref().unwrap_or(&kept),
+            ))
+        }
     }
 }
 fn unsupported(message: &str) -> KdbxError {
@@ -1173,13 +1191,18 @@ pub(crate) fn replace_if_injected(
     max_len: u64,
     strand: bool,
     mut before_aside: Option<crate::test_util::AsideHook>,
+    mut after_aside: Option<crate::test_util::AfterAsideHook>,
 ) -> Result<ReplaceOutcome> {
     let mut first_link = true;
     #[cfg(unix)]
     let force_link_aside = before_aside.is_some();
     let mut seams = Seams {
         before_install: &mut || {},
-        after_aside: &mut || {},
+        after_aside: &mut || {
+            if let Some(hook) = after_aside.take() {
+                hook();
+            }
+        },
         exchange: false,
         primary_fallback: false,
         noreplace: &mut |from, to| {

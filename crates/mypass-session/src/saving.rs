@@ -1448,6 +1448,101 @@ mod tests {
     }
 
     #[test]
+    fn primary_displacement_keeps_a_visible_copy_without_retrying_our_bytes() {
+        for mode in [
+            "autosave",
+            "flush",
+            "lock",
+            "quit",
+            "locked retry",
+            "restore",
+        ] {
+            let (f, io) = failing_setup();
+            let restore = (mode == "restore").then(|| vault_bytes(&["Mine"], "pw"));
+            if restore.is_none() {
+                f.add("Mine").unwrap();
+            }
+            if mode == "locked retry" {
+                io.fail_write_atomic(ErrorKind::PermissionDenied);
+                f.session.lock(LockReason::Manual);
+                assert!(f.has_pending_bytes());
+                io.heal();
+            }
+            let path = f.path.clone();
+            let other = vault_bytes(&["Theirs"], "pw");
+            let retained_bytes = other.clone();
+            io.before_next_aside_move(move |_| fs::write(&path, &other).unwrap());
+            let before = io.write_calls();
+            match mode {
+                "autosave" => f.clock.advance(AUTOSAVE_DEBOUNCE),
+                "flush" => f.session.flush().unwrap(),
+                "lock" => f.session.lock(LockReason::Manual),
+                "quit" => {
+                    f.session.begin_quit();
+                    f.session.flush().unwrap();
+                    assert_eq!(f.session.keep_unsaved_for_quit().unwrap(), None);
+                }
+                "locked retry" => f.clock.advance(PENDING_RETRY),
+                "restore" => f.session.restore_from_backup(&restore.unwrap()).unwrap(),
+                _ => unreachable!(),
+            }
+            let copies = crate::displaced::list(
+                &crate::displaced::targets(Some(f.path.clone()), None),
+                &[],
+                None,
+            );
+            assert_eq!(copies.count, 1, "{mode}");
+            let copy = f.path.with_file_name(&copies.copies[0].name);
+            assert_eq!(fs::read(&copy).unwrap(), retained_bytes, "{mode}");
+            assert_eq!(f.state(), SaveState::Idle, "{mode}");
+            assert!(!f.has_pending_bytes(), "{mode}");
+            f.clock.advance(PENDING_RETRY * 2);
+            assert_eq!(io.write_calls(), before + 1, "{mode}");
+            let wanted = if mode == "restore" {
+                v(&["Mine"])
+            } else {
+                v(&["Mine", "first"])
+            };
+            assert_eq!(f.disk(), wanted, "{mode}");
+        }
+    }
+
+    #[test]
+    fn primary_displacement_with_a_third_writer_reloads_and_merges_the_primary() {
+        let (f, io) = failing_setup();
+        f.add("Mine").unwrap();
+        let mut third = disk_db(&f.path);
+        let mut entry = Entry::new(Timestamp(T0 + 1));
+        entry.set_field("Title", "At primary", false);
+        third.root.entries.push(entry);
+        let primary = third.save(&pw("pw")).unwrap();
+        let displaced = vault_bytes(&["Retained"], "pw");
+        let original = displaced.clone();
+        let path = f.path.clone();
+        io.before_next_aside_move(move |_| fs::write(&path, &displaced).unwrap());
+        let path = f.path.clone();
+        io.after_next_aside_move(move || fs::write(&path, &primary).unwrap());
+
+        assert!(
+            matches!(f.session.flush(), Err(SessionError::Io(message)) if message.contains("previous vault is kept"))
+        );
+        assert_eq!(f.disk(), v(&["At primary", "first"]));
+        let copies = crate::displaced::list(
+            &crate::displaced::targets(Some(f.path.clone()), None),
+            &[],
+            None,
+        );
+        assert_eq!(copies.count, 1);
+        assert_eq!(
+            fs::read(f.path.with_file_name(&copies.copies[0].name)).unwrap(),
+            original
+        );
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(f.disk(), v(&["At primary", "Mine", "first"]));
+        assert_eq!(f.state(), SaveState::Idle);
+    }
+
+    #[test]
     fn background_merge_result_is_kept_and_saved() {
         let f = setup();
         let log = record(&f.session);

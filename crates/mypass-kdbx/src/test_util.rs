@@ -33,6 +33,7 @@ pub fn vault_header_only(kdf: &crate::KdfParams) -> Vec<u8> {
 }
 
 pub(crate) type AsideHook = Box<dyn FnOnce(&Path) + Send>;
+pub(crate) type AfterAsideHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct Failures {
@@ -41,6 +42,7 @@ struct Failures {
     metadata: Option<ErrorKind>,
     strand: bool,
     before_aside: Option<AsideHook>,
+    after_aside: Option<AfterAsideHook>,
 }
 /// Test-only backend behind the `test-util` feature; never enable in production.
 /// Persistent per-operation failures and counters, including failed calls.
@@ -86,6 +88,19 @@ impl FailingFileIo {
     /// Run once at the working name immediately before the move attempts to acquire it.
     pub fn before_next_aside_move(&self, hook: impl FnOnce(&Path) + Send + 'static) {
         self.failures().before_aside = Some(Box::new(hook));
+    }
+    /// Run once with the primary path absent after the move aside.
+    pub fn after_next_aside_move(&self, hook: impl FnOnce() + Send + 'static) {
+        self.failures().after_aside = Some(Box::new(hook));
+    }
+
+    fn take_replacement_hooks(&self) -> (bool, Option<AsideHook>, Option<AfterAsideHook>) {
+        let mut failures = self.failures();
+        (
+            std::mem::take(&mut failures.strand),
+            failures.before_aside.take(),
+            failures.after_aside.take(),
+        )
     }
     /// Clear test failures without resetting operation counters.
     pub fn heal(&self) {
@@ -142,14 +157,8 @@ impl FileIo for FailingFileIo {
             return Err(io_error(kind.into()));
         }
         if let Some(expected) = expected {
-            let (strand, before_aside) = {
-                let mut failures = self.failures();
-                (
-                    std::mem::take(&mut failures.strand),
-                    failures.before_aside.take(),
-                )
-            };
-            if strand || before_aside.is_some() {
+            let (strand, before_aside, after_aside) = self.take_replacement_hooks();
+            if strand || before_aside.is_some() || after_aside.is_some() {
                 return crate::file::replace_if_injected(
                     path,
                     expected,
@@ -157,6 +166,7 @@ impl FileIo for FailingFileIo {
                     max_len,
                     strand,
                     before_aside,
+                    after_aside,
                 );
             }
         }
@@ -202,6 +212,19 @@ impl FileIo for FailingFileIo {
         self.writes.fetch_add(1, Ordering::Relaxed);
         if let Some(kind) = self.failures().write {
             return Err(io_error(kind.into()));
+        }
+        let (strand, before_aside, after_aside) = self.take_replacement_hooks();
+        if strand || before_aside.is_some() || after_aside.is_some() {
+            let outcome = crate::file::replace_if_injected(
+                path,
+                expected,
+                bytes,
+                crate::MAX_VAULT_FILE_BYTES,
+                strand,
+                before_aside,
+                after_aside,
+            )?;
+            return crate::file::primary_outcome(path, bytes, outcome);
         }
         self.inner.write_checked(path, expected, bytes)
     }
