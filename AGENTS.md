@@ -219,6 +219,10 @@ change is done.
 - **`FileIo` seam.** All vault-file I/O goes through the `FileIo` trait (`PlainFileIo` in production,
   `FailingFileIo` under the `test-util` feature in tests). There is no `cfg(test)` failure injection
   in production code. `VaultFile` (in `mypass-kdbx`) wraps atomic saves and conflict detection; `SaveOutcome` reports their result.
+  Primary saves and backup restores prefer guarded replacement. On volumes that refuse it before
+  touching the vault, they recheck the file digest and atomically rename a synced sibling file.
+  Another writer can still commit between that digest check and rename. Secondary sync keeps the
+  strict refusal on those volumes.
 - **Generated files.** `src/lib/bindings.ts` is generated: regenerate it with
   `cargo test -p mypass-app export_bindings_regenerate -- --ignored` and never edit it (the test
   `bindings_are_up_to_date` fails when it drifts). `src-tauri/tests/commands.snap` lists every

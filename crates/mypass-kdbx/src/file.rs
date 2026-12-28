@@ -230,7 +230,7 @@ impl FileIo for PlainFileIo {
         write_atomic(path, bytes)
     }
     fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
-        match self.replace_if(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES)? {
+        match replace_if_production(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES, true)? {
             ReplaceOutcome::Replaced => Ok(SaveOutcome::Saved),
             ReplaceOutcome::Conflict => Ok(SaveOutcome::ChangedOnDisk),
             ReplaceOutcome::Displaced { kept, leftover, .. } => Err(retained_error(
@@ -299,7 +299,7 @@ impl FileIo for PlainFileIo {
         bytes: &[u8],
         max_len: u64,
     ) -> Result<ReplaceOutcome> {
-        replace_if_production(path, expected, bytes, max_len)
+        replace_if_production(path, expected, bytes, max_len, false)
     }
     fn authenticate_retained(
         &self,
@@ -1083,6 +1083,8 @@ struct Seams<'a> {
     after_aside: &'a mut dyn FnMut(),
     /// Try `RENAME_EXCHANGE` / `RENAME_NOREPLACE` first (`false`: a volume without them).
     exchange: bool,
+    /// Only the primary vault may use the compatibility path on volumes with no safe replace.
+    primary_fallback: bool,
     /// A rename that never replaces an existing name: `AlreadyExists` when the name is taken,
     /// `Unsupported` where the platform or volume has no such rename (move aside, and the
     /// swapped-out file after an exchange).
@@ -1141,6 +1143,7 @@ fn replace_if_production(
     expected: Option<&[u8; 32]>,
     bytes: &[u8],
     max_len: u64,
+    primary_fallback: bool,
 ) -> Result<ReplaceOutcome> {
     let (mut before_install, mut after_aside) = (|| {}, || {});
     let mut link = |from: &Path, to: &Path| fs::hard_link(from, to);
@@ -1151,6 +1154,7 @@ fn replace_if_production(
         before_install: &mut before_install,
         after_aside: &mut after_aside,
         exchange: true,
+        primary_fallback,
         noreplace: &mut rename_noreplace,
         link: &mut link,
         unlink: &mut unlink,
@@ -1177,6 +1181,7 @@ pub(crate) fn replace_if_injected(
         before_install: &mut || {},
         after_aside: &mut || {},
         exchange: false,
+        primary_fallback: false,
         noreplace: &mut |from, to| {
             #[cfg(unix)]
             if force_link_aside {
@@ -1403,13 +1408,18 @@ fn replace_expected(
             Swap::Unsupported => {}
         }
     }
-    // Move-aside path. Nothing has been renamed yet; without hard links refuse here.
-    probe_links(names, seams)?;
+    // The probe touches only our candidate. This is a safe point to use the primary fallback.
+    if let Err(error) = probe_links(names, seams) {
+        return primary_fallback(target, cleanup, expected, max_len, seams, error);
+    }
     // Capture whatever is at the target when the move lands, including another writer's
     // version. Our active working name stays hidden from scans until installation has settled.
-    let Some((aside, _active_aside)) = move_aside(target, names, seams)? else {
+    let (aside, _active_aside) = match move_aside(target, names, seams) {
+        Ok(Some(aside)) => aside,
         // The file vanished (a writer is mid-replace, or deleted it): nothing was moved.
-        return Ok(ReplaceOutcome::Conflict);
+        Ok(None) => return Ok(ReplaceOutcome::Conflict),
+        // A failure after acquiring a working copy is VaultRetained, never a plain Unsupported.
+        Err(error) => return primary_fallback(target, cleanup, expected, max_len, seams, error),
     };
     let aside = aside.as_path();
     (seams.after_aside)();
@@ -1440,6 +1450,47 @@ fn replace_expected(
                 retained_error(&e, kept)
             })
         }
+    }
+}
+
+/// Compatibility for primary vaults on volumes with no safe exchange or move aside. Call only
+/// before touching the target. Recheck the digest just before each atomic rename attempt.
+/// Another process can still write between the check and rename, as in the older primary path.
+fn primary_fallback(
+    target: &Path,
+    cleanup: TempCleanup,
+    expected: &[u8; 32],
+    max_len: u64,
+    seams: &mut Seams<'_>,
+    error: KdbxError,
+) -> Result<ReplaceOutcome> {
+    if !seams.primary_fallback
+        || !matches!(
+            error,
+            KdbxError::Io {
+                kind: io::ErrorKind::Unsupported,
+                ..
+            }
+        )
+    {
+        return Err(error);
+    }
+    let replaced = retry_rename(
+        || match read_current(target, max_len) {
+            Ok(Some(current)) if hash(&current) == *expected => {
+                fs::rename(&cleanup.path, target).map(|()| Ok(true))
+            }
+            Ok(_) => Ok(Ok(false)),
+            Err(error) => Ok(Err(error)),
+        },
+        &mut *seams.sleep,
+    )
+    .map_err(io_error)??;
+    if replaced {
+        cleanup.disarm();
+        Ok(ReplaceOutcome::Replaced)
+    } else {
+        Ok(ReplaceOutcome::Conflict)
     }
 }
 
@@ -2314,6 +2365,7 @@ mod tests {
     type Call1<'a> = Box<dyn FnMut(&Path) -> io::Result<()> + 'a>;
     struct Race<'a> {
         exchange: bool,
+        primary_fallback: bool,
         before: Hook<'a>,
         after_aside: Hook<'a>,
         noreplace: Call<'a>,
@@ -2326,6 +2378,7 @@ mod tests {
         fn new(exchange: bool) -> Self {
             Self {
                 exchange,
+                primary_fallback: false,
                 before: Box::new(|| {}),
                 after_aside: Box::new(|| {}),
                 noreplace: Box::new(|a: &Path, b: &Path| rename_noreplace(a, b)),
@@ -2346,6 +2399,7 @@ mod tests {
                 before_install: &mut *self.before,
                 after_aside: &mut *self.after_aside,
                 exchange: self.exchange,
+                primary_fallback: self.primary_fallback,
                 noreplace: &mut *self.noreplace,
                 link: &mut *self.link,
                 unlink: &mut *self.unlink,
@@ -3277,6 +3331,51 @@ mod tests {
         io_kind(race.run(&q, None, b"ours"), ErrorKind::Unsupported);
         assert!(!q.exists());
         only_target(&d);
+    }
+
+    #[test]
+    fn primary_fallback_replaces_only_the_still_expected_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let mut race = Race::new(false);
+        race.primary_fallback = true;
+        race.link = unsupported_link();
+        assert_eq!(
+            race.run(&path, Some(b"old"), b"new"),
+            Ok(ReplaceOutcome::Replaced)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+
+        race.before = Box::new(|| fs::write(&path, b"competitor").unwrap());
+        assert_eq!(
+            race.run(&path, Some(b"new"), b"next"),
+            Ok(ReplaceOutcome::Conflict)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"competitor");
+        only_target(&d);
+    }
+
+    #[test]
+    fn primary_fallback_never_runs_after_move_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("vault");
+        fs::write(&path, b"old").unwrap();
+        let path = fs::canonicalize(path).unwrap();
+        let mut race = Race::new(false);
+        race.primary_fallback = true;
+        race.link = Box::new(|source, target| {
+            if target == path && source.extension().is_some_and(|ext| ext != "aside") {
+                Err(ErrorKind::Unsupported.into())
+            } else {
+                fs::hard_link(source, target)
+            }
+        });
+        io_kind(
+            race.run(&path, Some(b"old"), b"new"),
+            ErrorKind::Unsupported,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
     }
     #[test]
     fn a_writer_during_a_move_aside_retry_is_moved_aside_not_overwritten() {
