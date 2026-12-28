@@ -659,7 +659,7 @@
     "message": "Fill one-time codes automatically"
   },
   "fillOneTimeCodesHelper": {
-    "message": "After you fill a login that has a one-time code, MyPass fills the code on the next step of the same site for up to two minutes. It never submits the code."
+    "message": "After MyPass fills a password, it can fill the authenticator code on the next step of the same website for up to two minutes. MyPass leaves submission to you."
   },
   "passkeyOfferTitle": {
     "message": "Offer to sign in with a passkey"

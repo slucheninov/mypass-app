@@ -655,7 +655,7 @@
     "message": "Einmalcodes automatisch ausfüllen"
   },
   "fillOneTimeCodesHelper": {
-    "message": "Nachdem MyPass Zugangsdaten mit Einmalcode ausgefüllt hat, wird der Code bis zu zwei Minuten lang auch im nächsten Schritt derselben Website ausgefüllt. Er wird nie automatisch abgesendet."
+    "message": "Nachdem MyPass ein Passwort ausgefüllt hat, kann es bis zu zwei Minuten lang im nächsten Schritt derselben Website den Code aus der Authenticator-App eintragen. Das Formular senden Sie selbst ab."
   },
   "passkeyOfferTitle": {
     "message": "Anmeldung mit Passkey anbieten"
