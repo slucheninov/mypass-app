@@ -1,0 +1,10 @@
+{
+  "name": "mypass-ui-shots",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Dev-only screenshot lab. Never part of the app, the extension or a release.",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

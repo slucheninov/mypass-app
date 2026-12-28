@@ -917,3 +917,10 @@ These are `devDependencies` used by the component tests; nothing from them is in
 |---|---|---|
 | `axe-core` | 4.14.0 | MPL-2.0 |
 | `@testing-library/user-event` | 14.6.13 | MIT |
+
+The screenshot lab in `scripts/ui-shots/` has its own package and lockfile; nothing from it is in
+the bundle or a release.
+
+| Package | Version | Licence |
+|---|---|---|
+| `playwright` | 1.66.1 | Apache-2.0 |
