@@ -361,7 +361,7 @@ change is done.
   system locale by its primary subtag (`uk*`, `ru*`, `de*` such as de-DE, de-AT, de-CH; anything else is
   English) in both `resolveSystemLanguage` and `i18n::language_for_locale`. A new language means all of those
   places plus the guards. A catalog key nothing references is deleted from every catalog
-  (`every_catalog_key_is_referenced`), so the key set only holds live strings. The extension keeps its own
+  (`src/i18n.audit.test.ts`), so the key set only holds live strings. The extension keeps its own
   catalogs.
 - **UI.** The Svelte UI talks only through the generated `src/lib/bindings.ts`; tests run on a fake backend
   (`src/test/fakeBackend.ts`) that is type-checked against those bindings. Secrets held by stores are
@@ -505,7 +505,7 @@ change is done.
   unexpired queued confirmation into the vault that is unlocked next.
   The popup offers Remember, Not now, and Never on this site for a pending observation. Remember
   offers a login picker when several logins match. Not now dismisses the observation and Never
-  also adds the exact host to the never-ask list. More actions clears the sign-in prompt, autofill offer and payment card exceptions.
+  also adds the exact host to the never-ask list.
   Popup credential summaries carry the provider mark for any listed login with a method. Inline
   summaries carry the mark only when the login's recorded host matches the page host.
 
@@ -834,7 +834,7 @@ change is done.
   covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
   sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
   prompt, offer and card exceptions** clears the list together with the sign-in prompt and
-  autofill offer exceptions.
+  autofill offer and login save exceptions.
 
   **Hosted-frame fill (pending owner acceptance).** In the toolbar popup, **Fill card in payment
   frame** appears when the active HTTPS tab has another HTTPS origin in a frame. The popup names
@@ -978,7 +978,8 @@ change is done.
        and user handles never leave the entry.
     5. While the proxy is attached, hardware keys and other providers are unavailable to Chrome, also while MyPass
        is locked (the proxy stays attached and every request fails with "MyPass is locked"; only the toggle
-       detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Passkeys work only on `https` sites.
+       detaches it), and a conflicting proxy-owning extension surfaces as `attachment-error`. Chromium's
+       request proxy supports explicit ceremonies and disables conditional mediation.
     6. The page owns the DOM and can hide or remove the sheet or otherwise deny service.
        Occlusion depends on the browser's visibility heuristics. With the IntersectionObserver v2
        delay of 100 ms, a click within about 100 ms plus one frame after the page covers the
