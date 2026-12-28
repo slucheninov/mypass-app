@@ -24,7 +24,8 @@ use crate::fields::{
     NOTES_BODY, OTP, PERSON_ADDRESS_IDS, PERSON_FIELDS, PERSON_PREFIX,
 };
 use crate::queries::{
-    live_entries, passkey_fingerprint, passkey_meta, person_of, text_block, totp_now,
+    has_passkey_material, live_entries, passkey_fingerprint, passkey_meta, person_of, text_block,
+    totp_now,
 };
 use crate::session::{SessionError, VaultSession};
 use crate::sign_in::{
@@ -882,7 +883,7 @@ pub fn clone_entry(session: &VaultSession, id: Uuid) -> Result<Uuid, SessionErro
         copy.remove_field(FAVORITE);
         // Without its passkey the copy cannot be signed in with one. A method noted by hand on an
         // entry that holds no passkey (it lives elsewhere) stays.
-        if copy.has_passkey()
+        if has_passkey_material(&copy)
             && sign_in_of(&copy).is_some_and(|s| s.provider == SignInProvider::Passkey)
         {
             copy.remove_field(SIGN_IN_PROVIDER);
@@ -1663,6 +1664,32 @@ mod tests {
         assert_eq!(
             copy_of(SignInProvider::Google, true),
             Some(SignInProvider::Google)
+        );
+    }
+
+    #[test]
+    fn a_copy_drops_the_sign_in_method_of_damaged_passkey_material() {
+        let (f, id) = passkey_login();
+        f.session
+            .mutate(|db, _| {
+                let entry = db.find_entry_mut(id).unwrap();
+                entry.remove_field(PASSKEY_CREDENTIAL_ID);
+                record_sign_in(
+                    entry,
+                    SignInProvider::Passkey,
+                    "example.com",
+                    Timestamp(1_700_000_000),
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(!f.entry(id).has_passkey());
+        let copy = f.entry(clone_entry(&f.session, id).unwrap());
+        assert_eq!(sign_in_of(&copy), None);
+        assert!(passkey_fields(&copy).is_empty());
+        assert_eq!(
+            sign_in_of(&f.entry(id)).unwrap().provider,
+            SignInProvider::Passkey
         );
     }
 
