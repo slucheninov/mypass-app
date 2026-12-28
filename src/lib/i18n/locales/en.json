@@ -234,6 +234,7 @@
   "Set as default": "Set as default",
   "Set {0} as default": "Set {0} as default",
   "Show sidebar": "Show sidebar",
+  "The vault would be too large to open again, so this was not saved. Attachments can take up 1 GB in total, counting every duplicate and earlier version. Permanently delete items with large attachments, then try again.": "The vault would be too large to open again, so this was not saved. Attachments can take up 1 GB in total, counting every duplicate and earlier version. Permanently delete items with large attachments, then try again.",
   "This vault was saved with very expensive key-derivation settings. Open the file explicitly or re-save it in another app with lower settings.": "This vault was saved with very expensive key-derivation settings. Open the file explicitly or re-save it in another app with lower settings.",
   "Limited to %lld characters by this website": "Limited to {0} characters by this website",
   "Link": "Link",

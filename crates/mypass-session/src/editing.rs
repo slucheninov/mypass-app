@@ -1575,6 +1575,33 @@ mod tests {
         assert_eq!(f.entry(third).title(), "Bank (3)");
     }
 
+    /// Every copy adds references the deduplicated file stores once but an open counts in full.
+    #[test]
+    fn a_copy_that_would_not_reopen_is_refused() {
+        let f = fx();
+        let id = f.create(|m| m.title = "Bank".into());
+        f.session
+            .mutate(|db, _| {
+                let e = db.find_entry_mut(id).ok_or(SessionError::NotFound)?;
+                e.attachments.push(Attachment {
+                    name: "scan".into(),
+                    data: vec![7; 1_000_000],
+                    protected: false,
+                });
+                Ok(())
+            })
+            .unwrap();
+        f.session.set_size_limit(2_500_000);
+        clone_entry(&f.session, id).unwrap();
+        let before = f.session.with_db(Database::clone).unwrap();
+        assert_eq!(
+            clone_entry(&f.session, id),
+            Err(SessionError::VaultTooLarge)
+        );
+        assert!(f.session.with_db(|db| *db == before).unwrap());
+        f.session.flush().unwrap();
+    }
+
     #[test]
     fn a_deleted_or_unknown_entry_cannot_be_copied() {
         let f = fx();

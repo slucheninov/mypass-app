@@ -41,6 +41,8 @@ const MESSAGES: Record<ErrorCode, () => string> = {
   limitExceeded: () => t("Limit reached"),
   syncKdfLimitExceeded: () =>
     t("This vault was saved with very expensive key-derivation settings. Open the file explicitly or re-save it in another app with lower settings."),
+  vaultTooLarge: () =>
+    t("The vault would be too large to open again, so this was not saved. Attachments can take up 1 GB in total, counting every duplicate and earlier version. Permanently delete items with large attachments, then try again."),
   corrupt: () => t("The vault file looks damaged"),
   unsupported: () => t("Not supported on this system"),
   changedOnDisk: () => t("The vault changed on disk"),

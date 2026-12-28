@@ -21,9 +21,12 @@ mod tests {
 
 mod database;
 mod model;
+mod size;
 pub use database::{Database, SaveSettings};
 pub use format::kdf::{Argon2Variant, KdfParams};
-pub use format::limits::{KdfCost, KdfLimits, MAX_GROUP_DEPTH, MAX_VAULT_FILE_BYTES};
+pub use format::limits::{
+    KdfCost, KdfLimits, MAX_GROUP_DEPTH, MAX_VAULT_CONTENT_BYTES, MAX_VAULT_FILE_BYTES,
+};
 pub use format::outer_header::{Cipher, Compression};
 pub use model::*;
 

@@ -234,6 +234,7 @@
   "Set as default": "Зробити типовою",
   "Set {0} as default": "Зробити «{0}» типовою",
   "Show sidebar": "Показати бічну панель",
+  "The vault would be too large to open again, so this was not saved. Attachments can take up 1 GB in total, counting every duplicate and earlier version. Permanently delete items with large attachments, then try again.": "Сховище стало б завеликим, щоб відкрити його знову, тому це не збережено. Вкладення можуть займати разом до 1 ГБ, враховуючи кожну копію та попередню версію. Видаліть назавжди записи з великими вкладеннями й повторіть спробу.",
   "This vault was saved with very expensive key-derivation settings. Open the file explicitly or re-save it in another app with lower settings.": "Це сховище збережено з дуже ресурсомісткими параметрами виведення ключа. Відкрийте файл вручну або збережіть його в іншій програмі з менш вимогливими параметрами.",
   "Limited to %lld characters by this website": "Обмежено до {0} символів цим вебсайтом",
   "Link": "Посилання",

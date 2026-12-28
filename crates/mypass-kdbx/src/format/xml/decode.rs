@@ -27,10 +27,10 @@ pub(crate) fn decode(
         data,
         pool,
         decrypt,
-        crate::format::limits::MAX_DECOMPRESSED_LEN,
+        crate::format::limits::MAX_VAULT_CONTENT_BYTES,
     )
 }
-fn decode_with_limit(
+pub(crate) fn decode_with_limit(
     data: &[u8],
     pool: &[InnerBinary],
     decrypt: &mut impl FnMut(&mut [u8]),

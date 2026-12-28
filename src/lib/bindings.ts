@@ -975,7 +975,9 @@ export type EntrySummary_Serialize = {
 export type EntryTypeDto = "login" | "address" | "person" | "card" | "notes" | "files";
 
 /**  The stable error code the UI localises. Serialised in camelCase. */
-export type ErrorCode = "locked" | "noVault" | "wrongPassword" | "alreadyExists" | "notFound" | "invalidInput" | "limitExceeded" | "syncKdfLimitExceeded" | "corrupt" | "unsupported" | "changedOnDisk" | "io" | 
+export type ErrorCode = "locked" | "noVault" | "wrongPassword" | "alreadyExists" | "notFound" | "invalidInput" | "limitExceeded" | "syncKdfLimitExceeded" | 
+/**  The change would make a vault that could not be opened again, so nothing was changed. */
+"vaultTooLarge" | "corrupt" | "unsupported" | "changedOnDisk" | "io" | 
 /**  The vault is in iCloud Drive and did not download in time, try again later. */
 "downloading" | "quitting" | "generatorNoClass" | "generatorUnsatisfiable" | 
 /**  The CSV has no `title`, `username` or `password` column (`message` names the column). */
@@ -1503,7 +1505,7 @@ export type SecondaryError =
 "corrupt" | 
 /**  The file is a different vault (another root group). */
 "differentVault" | 
-/**  The file is larger than any vault this app opens. */
+/**  The file, or its merge with this vault, is larger than any vault this app opens. */
 "tooLarge" | 
 /**  The path is not a regular file (a folder, a device, a pipe). */
 "notRegularFile" | 

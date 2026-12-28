@@ -5,6 +5,7 @@ use crate::{
         inner_header::InnerHeader,
         inner_stream::InnerStream,
         kdf::{derive_keys, CompositeKey},
+        limits::MAX_VAULT_CONTENT_BYTES,
         outer_header::OuterHeader,
         reader::Reader,
         xml::decode,
@@ -56,16 +57,16 @@ impl Database {
     }
 
     pub fn save(&self, password: &SecretString) -> Result<Vec<u8>> {
-        self.save_with_field_limit(password, u32::MAX as usize)
+        self.save_with_limits(password, u32::MAX as usize, MAX_VAULT_CONTENT_BYTES)
     }
 
-    fn save_with_field_limit(&self, password: &SecretString, limit: usize) -> Result<Vec<u8>> {
-        use crate::format::{
-            inner_header::InnerStreamKind,
-            kdf::fill_random,
-            signature::Version,
-            xml::{encode, pool::AttachmentPool, validate_document},
-        };
+    fn save_with_limits(
+        &self,
+        password: &SecretString,
+        limit: usize,
+        content_limit: u64,
+    ) -> Result<Vec<u8>> {
+        use crate::format::{kdf::fill_random, signature::Version};
         validate_model(&self.root, 3, limit)?;
         crate::format::xml::validate_extras(
             &self.meta.extra,
@@ -105,13 +106,8 @@ impl Database {
         fill_random(&mut iv)?;
         let mut inner_key = Zeroizing::new(vec![0; 64]);
         fill_random(&mut inner_key)?;
-        let pool = AttachmentPool::collecting(&self.root);
-        let mut stream = InnerStream::new(InnerStreamKind::ChaCha20, &inner_key)?;
-        let xml = Zeroizing::new(encode::encode(self, &pool, &mut stream)?);
-        validate_document(xml.as_bytes())?;
-        if stream.is_failed() {
-            return Err(KdbxError::InvalidOperation("inner stream exhausted".into()));
-        }
+        // Before the expensive KDF: never write what `open` would refuse.
+        let plain = self.payload(inner_key, content_limit)?;
         let transformed = kdf.transform(&CompositeKey::from_password(password))?;
         let keys = derive_keys(&master_seed, &transformed);
         let header = OuterHeader {
@@ -131,16 +127,6 @@ impl Database {
         let mac = header_auth::header_hmac(&out, &keys.hmac_key_base);
         out.extend(sha);
         out.extend(mac);
-        let inner = InnerHeader {
-            stream: InnerStreamKind::ChaCha20,
-            stream_key: inner_key,
-            binaries: pool.binaries,
-        };
-        let mut plain = Zeroizing::new(inner.serialize());
-        plain.extend_from_slice(xml.as_bytes());
-        if plain.len() as u64 > crate::format::limits::MAX_DECOMPRESSED_LEN {
-            return Err(KdbxError::InvalidOperation("payload size".into()));
-        }
         let compressed = Zeroizing::new(match self.settings.compression {
             Compression::None => plain.to_vec(),
             Compression::Gzip => compression::gzip(&plain)?,
@@ -656,19 +642,100 @@ mod save_tests {
             protected: false,
         });
         db.root.entries.push(e);
-        assert!(db.save_with_field_limit(&p, 129).is_ok());
+        assert!(db
+            .save_with_limits(&p, 129, MAX_VAULT_CONTENT_BYTES)
+            .is_ok());
         assert!(
-            matches!(db.save_with_field_limit(&p,128),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
+            matches!(db.save_with_limits(&p, 128, MAX_VAULT_CONTENT_BYTES),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
         );
     }
     #[test]
     fn kdf_dictionary_container_size_is_checked() {
         let db = make_db();
         let p = SecretString::from("p");
-        assert!(db.save_with_field_limit(&p, 93).is_ok());
+        assert!(db.save_with_limits(&p, 93, MAX_VAULT_CONTENT_BYTES).is_ok());
         assert!(
-            matches!(db.save_with_field_limit(&p,92),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
+            matches!(db.save_with_limits(&p, 92, MAX_VAULT_CONTENT_BYTES),Err(KdbxError::InvalidOperation(ref s)) if s=="header field size")
         );
+    }
+    /// Opening counts the bytes behind every reference, history included, so saving must too:
+    /// the deduplicated pool alone would let a vault out that never opens again.
+    #[test]
+    fn save_refuses_exactly_what_open_would_refuse() {
+        use crate::format::{
+            inner_header::InnerStreamKind,
+            xml::{decode::decode_with_limit, encode, pool::AttachmentPool},
+        };
+        let p = SecretString::from("p");
+        let mut db = make_db();
+        let mut e = Entry::new(Timestamp(0));
+        e.attachments.push(Attachment {
+            name: "a".into(),
+            data: vec![7; 10_000],
+            protected: false,
+        });
+        e.history.push(e.clone());
+        db.root.entries.push(e.clone());
+        e.uuid = uuid::Uuid::new_v4();
+        db.root.entries.push(e);
+        // Four references to one pooled binary.
+        let key = [1; 64];
+        let pool = AttachmentPool::collecting(&db.root);
+        let mut out = InnerStream::new(InnerStreamKind::ChaCha20, &key).unwrap();
+        let xml = encode::encode(&db, &pool, &mut out).unwrap();
+        assert!(
+            xml.len() + 10_000 < 39_999,
+            "the stored payload itself fits"
+        );
+        for (limit, fits) in [(39_999, false), (40_000, true)] {
+            let mut stream = InnerStream::new(InnerStreamKind::ChaCha20, &key).unwrap();
+            let opens = decode_with_limit(
+                xml.as_bytes(),
+                &pool.binaries,
+                &mut |v| stream.apply(v),
+                limit,
+            )
+            .is_ok();
+            assert_eq!(opens, fits, "open at {limit}");
+            assert_eq!(
+                db.check_size_within(limit).is_ok(),
+                fits,
+                "check at {limit}"
+            );
+            let saved = db.save_with_limits(&p, u32::MAX as usize, limit);
+            if fits {
+                assert_eq!(Database::open(&saved.unwrap(), &p).unwrap(), db);
+            } else {
+                assert_eq!(saved, Err(KdbxError::VaultTooLarge));
+            }
+        }
+    }
+    /// The stored payload (pool, inner header and XML) has the same cap, and the cheap bound in
+    /// front of the exact measurement never lets an oversized one through.
+    #[test]
+    fn size_check_and_save_agree_on_the_exact_payload() {
+        let p = SecretString::from("p");
+        let mut db = make_db();
+        let mut e = Entry::new(Timestamp(0));
+        e.set_field("Notes", &"\"&<".repeat(500), false);
+        e.set_field("Password", &"x".repeat(500), true);
+        e.attachments.push(Attachment {
+            name: "a".into(),
+            data: vec![7; 300],
+            protected: true,
+        });
+        db.root.entries.push(e);
+        let exact = db
+            .payload(Zeroizing::new(vec![0; 64]), u64::MAX)
+            .unwrap()
+            .len() as u64;
+        for (limit, fits) in [(exact - 1, false), (exact, true)] {
+            assert_eq!(db.check_size_within(limit).is_ok(), fits);
+            assert_eq!(
+                db.save_with_limits(&p, u32::MAX as usize, limit).is_ok(),
+                fits
+            );
+        }
     }
     #[test]
     fn unrepresentable_time_fails_to_save() {

@@ -135,7 +135,7 @@ describe("errorMessage", () => {
 });
 
 it("every migration failure has a distinct actionable translation in every language", () => {
-  const codes: ErrorCode[] = ["migrationLocked", "migrationTargetUnreadable", "migrationTargetNotAVault", "migrationTargetPasswordMismatch", "migrationTargetWriteFailed", "migrationSourceInvalid", "migrationSameFile", "migrationValidationFailed", "syncKdfLimitExceeded"];
+  const codes: ErrorCode[] = ["migrationLocked", "migrationTargetUnreadable", "migrationTargetNotAVault", "migrationTargetPasswordMismatch", "migrationTargetWriteFailed", "migrationSourceInvalid", "migrationSameFile", "migrationValidationFailed", "syncKdfLimitExceeded", "vaultTooLarge"];
   setLanguage("en");
   const keys = codes.map(code => errorMessage(new ApiFailure(code)));
   for (const lang of ["en", "uk", "ru", "de"] as const) {

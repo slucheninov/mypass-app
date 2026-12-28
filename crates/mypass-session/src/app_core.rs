@@ -64,6 +64,8 @@ pub enum ErrorCode {
     InvalidInput,
     LimitExceeded,
     SyncKdfLimitExceeded,
+    /// The change would make a vault that could not be opened again, so nothing was changed.
+    VaultTooLarge,
     Corrupt,
     Unsupported,
     ChangedOnDisk,
@@ -131,6 +133,7 @@ impl From<SessionError> for ApiError {
             S::InvalidInput(m) => (C::InvalidInput, m.clone()),
             S::LimitExceeded(m) => (C::LimitExceeded, m.clone()),
             S::SyncKdfLimitExceeded => (C::SyncKdfLimitExceeded, String::new()),
+            S::VaultTooLarge => (C::VaultTooLarge, String::new()),
             S::Corrupt(m) => (C::Corrupt, m.clone()),
             S::Unsupported(m) => (C::Unsupported, m.clone()),
             S::ChangedOnDisk => (C::ChangedOnDisk, e.to_string()),
@@ -1396,6 +1399,7 @@ fn migration_error(error: crate::migration::MigrationError) -> ApiError {
         M::TargetWriteFailed => ErrorCode::MigrationTargetWriteFailed,
         M::SourceInvalid => ErrorCode::MigrationSourceInvalid,
         M::SyncKdfLimitExceeded => ErrorCode::SyncKdfLimitExceeded,
+        M::VaultTooLarge => ErrorCode::VaultTooLarge,
         M::SameFile => ErrorCode::MigrationSameFile,
         M::ValidationFailed => ErrorCode::MigrationValidationFailed,
     };
@@ -1436,6 +1440,7 @@ mod tests {
             (M::TargetWriteFailed, ErrorCode::MigrationTargetWriteFailed),
             (M::SourceInvalid, ErrorCode::MigrationSourceInvalid),
             (M::SyncKdfLimitExceeded, ErrorCode::SyncKdfLimitExceeded),
+            (M::VaultTooLarge, ErrorCode::VaultTooLarge),
             (M::SameFile, ErrorCode::MigrationSameFile),
             (M::ValidationFailed, ErrorCode::MigrationValidationFailed),
         ];
@@ -1540,6 +1545,7 @@ mod tests {
                 SessionError::SyncKdfLimitExceeded,
                 ErrorCode::SyncKdfLimitExceeded,
             ),
+            (SessionError::VaultTooLarge, ErrorCode::VaultTooLarge),
             (
                 SessionError::GeneratorRules(G::NoClass),
                 ErrorCode::GeneratorNoClass,

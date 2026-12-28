@@ -31,6 +31,15 @@
 //!   a write succeeds or the disk is seen changed. The backup manager also skips a snapshot whose
 //!   bytes equal the newest backup.
 //!
+//! - **A vault that could not be opened again is never written.** Opening counts the bytes behind
+//!   every attachment reference, history included (`Database::check_size`). Edits are measured
+//!   before they are committed ([`VaultSession::mutate`]) and merges before they are applied, so
+//!   the live vault always fits and `lock`, the kept bytes and the quit copy always work. When only
+//!   the MERGE with a newer file is too large, the save fails with `VaultTooLarge`: the live edits
+//!   stay unsaved, the file is untouched and keeps its old stamp (nothing overwrites it later), and
+//!   the retries succeed once the user has deleted enough. An unlock that meets the same merge
+//!   restores exactly that state instead of refusing to open the vault.
+//!
 //! # Remote content: entries, metadata and save settings
 //!
 //! `mypass_core::merge::merge` merges entries, groups and tombstones and keeps the LOCAL
@@ -155,7 +164,8 @@ struct Work {
 
 enum WriteResult {
     Saved(u64),
-    Remote(Box<Database>),
+    /// The disk content, and the file as it was known before the reload.
+    Remote(Box<Database>, VaultFile),
     Failed(SessionError),
 }
 
@@ -492,11 +502,12 @@ impl VaultSession {
             match file.save(&w.db, &w.password) {
                 Ok(SaveOutcome::Saved) => WriteResult::Saved(w.gen),
                 Ok(SaveOutcome::ChangedOnDisk) => {
+                    let known = file.clone();
                     match file.reload_with_limits(
                         &w.password,
                         KdfLimits::remote(Some(&w.db.settings.kdf)),
                     ) {
-                        Ok(remote) => WriteResult::Remote(Box::new(remote)),
+                        Ok(remote) => WriteResult::Remote(Box::new(remote), known),
                         Err(e) => WriteResult::Failed(e.into()),
                     }
                 }
@@ -548,17 +559,20 @@ impl VaultSession {
                             Step::Done
                         }
                     }
-                    WriteResult::Remote(remote) => {
+                    WriteResult::Remote(remote, known) => {
                         rounds += 1;
-                        hook = Some((inner.conflict_hook.clone(), ConflictEvent::MergedOnSave));
-                        self.apply_remote(&mut inner, &remote, &mut out);
-                        if !inner.is_dirty() {
-                            out.save(inner.set_save(SaveStatus::idle()));
-                            Step::Done
-                        } else if rounds >= MAX_SAVE_ROUNDS {
-                            Step::Fail(SessionError::ChangedOnDisk)
+                        if let Err(e) = self.apply_remote(&mut inner, &remote, known, &mut out) {
+                            Step::Fail(e)
                         } else {
-                            Step::Again
+                            hook = Some((inner.conflict_hook.clone(), ConflictEvent::MergedOnSave));
+                            if !inner.is_dirty() {
+                                out.save(inner.set_save(SaveStatus::idle()));
+                                Step::Done
+                            } else if rounds >= MAX_SAVE_ROUNDS {
+                                Step::Fail(SessionError::ChangedOnDisk)
+                            } else {
+                                Step::Again
+                            }
                         }
                     }
                     WriteResult::Failed(e) => Step::Fail(e),
@@ -591,13 +605,27 @@ impl VaultSession {
     /// in the module docs: a clean session adopts it wholesale and stays clean; a dirty one
     /// [`reconcile`]s and stays dirty only when the result differs from the disk. Returns
     /// whether the live content changed.
-    fn apply_remote(&self, inner: &mut Inner, remote: &Database, out: &mut Outbox) -> bool {
+    ///
+    /// `VaultTooLarge` when the merge could not be opened again after a save. Nothing changes
+    /// then: the live vault keeps its unsaved edits, and the file goes back to its stamp from
+    /// before the reload (`known`), so no later save overwrites the remote content.
+    fn apply_remote(
+        &self,
+        inner: &mut Inner,
+        remote: &Database,
+        known: VaultFile,
+        out: &mut Outbox,
+    ) -> Result<bool, SessionError> {
         let Some(live) = &inner.db else {
-            return false;
+            return Ok(false);
         };
         let dirty = inner.is_dirty();
         let (next, changed, on_disk) = if dirty {
             let merged = reconcile(live, remote, inner.disk_meta.as_ref());
+            if let Err(e) = self.check_size(&merged) {
+                inner.file = Some(known);
+                return Err(e);
+            }
             let changed = !same_content(&merged, live);
             let on_disk = same_on_disk(&merged, remote);
             (merged, changed, on_disk)
@@ -620,7 +648,7 @@ impl VaultSession {
         } else if changed {
             inner.dirty_gen = inner.dirty_gen.wrapping_add(1);
         }
-        changed
+        Ok(changed)
     }
 
     /// Writes unsaved edits now. `Ok` ONLY when everything is on disk: if a background write is
@@ -928,7 +956,9 @@ impl VaultSession {
             }
             file.io().write_atomic(file.path(), backup)?;
             written.store(true, std::sync::atomic::Ordering::SeqCst);
+            let known = file.clone();
             file.reload_with_limits(&password, KdfLimits::remote(Some(&backup_kdf)))
+                .map(|db| (db, known))
         });
         let mut out = Outbox::default();
         let r = {
@@ -936,11 +966,13 @@ impl VaultSession {
             match result {
                 None => Err(file_unavailable()),
                 Some(Err(e)) => Err(e.into()),
-                Some(Ok(db)) => {
-                    self.apply_remote(&mut inner, &db, &mut out);
-                    // The restored content is on disk: nothing is pending.
-                    out.save(inner.set_save(SaveStatus::idle()));
-                    Ok(())
+                Some(Ok((db, known))) => {
+                    let applied = self.apply_remote(&mut inner, &db, known, &mut out);
+                    if applied.is_ok() {
+                        // The restored content is on disk: nothing is pending.
+                        out.save(inner.set_save(SaveStatus::idle()));
+                    }
+                    applied.map(|_| ())
                 }
             }
         };
@@ -982,7 +1014,11 @@ impl VaultSession {
             Self::merge_conflicts_before_read(conflicts.as_ref(), file.path(), &password, limits);
             match file.has_changed_on_disk() {
                 Ok(false) => Ok(None),
-                Ok(true) => file.reload_with_limits(&password, limits).map(Some),
+                Ok(true) => {
+                    let known = file.clone();
+                    file.reload_with_limits(&password, limits)
+                        .map(|db| Some((db, known)))
+                }
                 Err(e) => Err(e),
             }
         });
@@ -995,29 +1031,33 @@ impl VaultSession {
                 Some(Err(KdbxError::WrongPassword)) => Err(SessionError::WrongPassword),
                 Some(Err(e)) => Err(e.into()),
                 Some(Ok(None)) => Ok(ExternalChange::None),
-                Some(Ok(Some(remote))) => {
+                Some(Ok(Some((remote, known)))) => {
                     let was_dirty = inner.is_dirty();
-                    let changed = self.apply_remote(&mut inner, &remote, &mut out);
-                    if inner.is_dirty() {
-                        if !was_dirty || changed {
-                            out.save(inner.set_save(SaveStatus::pending()));
+                    match self.apply_remote(&mut inner, &remote, known, &mut out) {
+                        Err(e) => {
+                            // The finish path re-arms the save, whose retries try again.
+                            out.save(inner.set_save(SaveStatus::failed(&e, e.to_string())));
+                            Err(e)
                         }
-                        self.schedule_autosave(&mut inner);
-                    } else {
-                        inner.cancel_save_job();
-                        out.save(inner.set_save(SaveStatus::idle()));
+                        Ok(changed) => {
+                            if inner.is_dirty() {
+                                if !was_dirty || changed {
+                                    out.save(inner.set_save(SaveStatus::pending()));
+                                }
+                                self.schedule_autosave(&mut inner);
+                            } else {
+                                inner.cancel_save_job();
+                                out.save(inner.set_save(SaveStatus::idle()));
+                            }
+                            let (ev, found) = if changed {
+                                (ConflictEvent::MergedOnCheck, ExternalChange::Merged)
+                            } else {
+                                (ConflictEvent::ReloadedOnCheck, ExternalChange::Reloaded)
+                            };
+                            hook = Some((inner.conflict_hook.clone(), ev));
+                            Ok(found)
+                        }
                     }
-                    let ev = if changed {
-                        ConflictEvent::MergedOnCheck
-                    } else {
-                        ConflictEvent::ReloadedOnCheck
-                    };
-                    hook = Some((inner.conflict_hook.clone(), ev));
-                    Ok(if changed {
-                        ExternalChange::Merged
-                    } else {
-                        ExternalChange::Reloaded
-                    })
                 }
             }
         };
@@ -1685,6 +1725,136 @@ mod tests {
             "{states:?}"
         );
         assert_eq!(f.disk(), v(&["A", "first"]));
+    }
+
+    const MB: usize = 1_000_000;
+
+    /// An entry `title` with one attachment of `MB` bytes of its own.
+    fn big_entry(title: &str, at: i64) -> Entry {
+        let mut e = Entry::new(Timestamp(at));
+        e.set_field("Title", title, false);
+        e.attachments.push(mypass_kdbx::Attachment {
+            name: "file".into(),
+            data: vec![title.len() as u8; MB],
+            protected: false,
+        });
+        e
+    }
+
+    fn add_big(f: &Fx, title: &str) -> Result<uuid::Uuid, SessionError> {
+        f.session.mutate(|db, now| {
+            let e = big_entry(title, now.0);
+            let id = e.uuid;
+            let root = db.root_id();
+            db.add_entry(root, e, now)?;
+            Ok(id)
+        })
+    }
+
+    /// The vault holds `first`; this session adds `mine`, another device `theirs`. Each side
+    /// fits the limit, their merge does not.
+    fn oversized_merge() -> (Fx, uuid::Uuid) {
+        let f = setup();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+        let mine = add_big(&f, "mine").unwrap();
+        let (mut file, mut db) = VaultFile::open(&f.path, &pw("pw")).unwrap();
+        let root = db.root_id();
+        db.add_entry(root, big_entry("theirs", T0 + 1), Timestamp(T0 + 1))
+            .unwrap();
+        assert_eq!(file.save(&db, &pw("pw")).unwrap(), SaveOutcome::Saved);
+        (f, mine)
+    }
+
+    fn assert_too_large(f: &Fx, disk: &[u8]) {
+        let save = f.session.status().save;
+        assert_eq!(save.state, SaveState::Failed);
+        assert_eq!(
+            save.error_code,
+            Some(crate::app_core::ErrorCode::VaultTooLarge)
+        );
+        assert_eq!(f.session.with_db(titles).unwrap(), ["first", "mine"]);
+        assert_eq!(fs::read(&f.path).unwrap(), disk, "their version is intact");
+    }
+
+    #[test]
+    fn an_edit_that_would_not_reopen_is_refused_and_changes_nothing() {
+        let f = setup();
+        f.session.set_size_limit(3 * MB as u64 / 2);
+        let id = add_big(&f, "mine").unwrap();
+        f.session.flush().unwrap();
+        let disk = fs::read(&f.path).unwrap();
+        // A second entry, and a history snapshot of the first: both repeat the bytes.
+        assert_eq!(add_big(&f, "more"), Err(SessionError::VaultTooLarge));
+        let edited = f.session.mutate(|db, now| {
+            Ok(db.update_entry(id, now, |e| e.set_field("Title", "renamed", false))?)
+        });
+        assert_eq!(edited, Err(SessionError::VaultTooLarge));
+        assert_eq!(f.session.with_db(titles).unwrap(), ["first", "mine"]);
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        f.session.flush().unwrap();
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Small edits and deletions still work.
+        f.add("small").unwrap();
+        f.session.flush().unwrap();
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "mine", "small"]);
+    }
+
+    #[test]
+    fn an_oversized_merge_on_save_never_overwrites_the_other_version() {
+        let (f, mine) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        assert_too_large(&f, &disk);
+        // The retry timer, the external check and another flush meet the same refusal.
+        f.clock.advance(PENDING_RETRY);
+        assert_too_large(&f, &disk);
+        assert_eq!(
+            f.session.check_external_change(),
+            Err(SessionError::VaultTooLarge)
+        );
+        assert_too_large(&f, &disk);
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        assert_too_large(&f, &disk);
+        // Deleting enough lets the next retry merge and save both sides.
+        f.session
+            .mutate(|db, now| {
+                db.delete_entry(mine, now)?;
+                db.delete_entry(mine, now)?;
+                Ok(())
+            })
+            .unwrap();
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(f.session.status().save.state, SaveState::Idle);
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "theirs"]);
+    }
+
+    #[test]
+    fn an_oversized_merge_survives_lock_and_unlock() {
+        let (f, _) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        f.session.lock(LockReason::Manual);
+        f.clock.advance(PENDING_RETRY);
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
+        // Both versions are safe, and the user still gets into the vault.
+        f.session.unlock(pw("pw")).unwrap();
+        assert_too_large(&f, &disk);
+        f.session.lock(LockReason::Manual);
+        f.session.unlock(pw("pw")).unwrap();
+        assert_too_large(&f, &disk);
+        f.session.set_size_limit(u64::MAX);
+        f.session.flush().unwrap();
+        assert_eq!(disk_titles(&f.path, "pw"), ["first", "mine", "theirs"]);
+    }
+
+    #[test]
+    fn quitting_with_an_oversized_merge_keeps_the_edits_as_a_copy() {
+        let (f, _) = oversized_merge();
+        let disk = fs::read(&f.path).unwrap();
+        f.session.begin_quit();
+        assert_eq!(f.session.flush(), Err(SessionError::VaultTooLarge));
+        let copy = f.session.keep_unsaved_for_quit().unwrap().unwrap();
+        assert_eq!(disk_titles(&copy, "pw"), ["first", "mine"]);
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
     }
 
     #[test]

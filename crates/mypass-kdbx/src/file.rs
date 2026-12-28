@@ -383,6 +383,7 @@ fn stamp(meta: FileMeta, bytes: &[u8]) -> FileStamp {
 }
 
 /// Holds no password, plaintext or serialized vault bytes.
+#[derive(Clone)]
 pub struct VaultFile {
     path: PathBuf,
     stamp: FileStamp,

@@ -31,12 +31,16 @@ use crate::storage::{
     REMOTE_CHANGE_DEBOUNCE,
 };
 use crate::vault_files::{file_status, VaultFileStatus};
-use mypass_kdbx::{Database, FileIo, FileMeta, KdbxError, KdfLimits, Meta, Timestamp, VaultFile};
+use mypass_kdbx::{
+    Database, FileIo, FileMeta, KdbxError, KdfLimits, Meta, Timestamp, VaultFile,
+    MAX_VAULT_CONTENT_BYTES,
+};
 use mypass_sync::icloud::merge_vault_bytes_with_limits;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -120,8 +124,11 @@ impl SaveStatus {
         Self {
             state: SaveState::Failed,
             message: Some(message),
-            error_code: matches!(error, SessionError::SyncKdfLimitExceeded)
-                .then_some(ErrorCode::SyncKdfLimitExceeded),
+            error_code: match error {
+                SessionError::SyncKdfLimitExceeded => Some(ErrorCode::SyncKdfLimitExceeded),
+                SessionError::VaultTooLarge => Some(ErrorCode::VaultTooLarge),
+                _ => None,
+            },
         }
     }
 }
@@ -160,6 +167,14 @@ pub struct DeviceUnlockAttempts {
 
 /// A session observer; runs after the session lock is released, on the calling thread.
 pub type Observer = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
+
+/// The edits kept by a failed save on lock, as the next unlock restores them.
+enum Restored {
+    /// Merged with the vault on disk.
+    Merged(Database),
+    /// The merge would be too large to open again: the kept edits alone, still unsaved.
+    Unmerged(Database),
+}
 
 /// Told the vault id after the user's typed master password opened, created or unlocked the
 /// vault (also a reopen of the vault already open, which emits no state change). Never told about
@@ -205,6 +220,9 @@ pub enum SessionError {
     LimitExceeded(String),
     #[error("vault KDF cost above the sync limit")]
     SyncKdfLimitExceeded,
+    /// The edit or merge would make a vault that could not be opened again; nothing changed.
+    #[error("the vault would be too large to open again")]
+    VaultTooLarge,
     #[error("corrupt vault: {0}")]
     Corrupt(String),
     #[error("unsupported: {0}")]
@@ -227,6 +245,7 @@ impl From<KdbxError> for SessionError {
         match e {
             KdbxError::WrongPassword => Self::WrongPassword,
             KdbxError::RemoteKdfLimitExceeded(_) => Self::SyncKdfLimitExceeded,
+            KdbxError::VaultTooLarge => Self::VaultTooLarge,
             KdbxError::Corrupt(m) | KdbxError::InvalidKdfParameters(m) => Self::Corrupt(m),
             e @ KdbxError::NotKdbx => Self::Corrupt(e.to_string()),
             e @ KdbxError::UnsupportedVersion { .. } => Self::Unsupported(e.to_string()),
@@ -555,6 +574,8 @@ pub(crate) struct Shared {
     /// The debounced check after a remote-change notification. Its own small lock, never the
     /// session's: the notification arrives on a platform thread that must not block.
     remote_job: Mutex<Option<TaskHandle>>,
+    /// The content limit of a live vault: `MAX_VAULT_CONTENT_BYTES`, lowered only by tests.
+    size_limit: AtomicU64,
 }
 
 /// The vault session handle (cheap to clone; every clone is the same session).
@@ -611,7 +632,18 @@ impl VaultSession {
             storage_observers: RwLock::new(Vec::new()),
             last_storage: Mutex::new(None),
             remote_job: Mutex::new(None),
+            size_limit: AtomicU64::new(MAX_VAULT_CONTENT_BYTES),
         }))
+    }
+
+    /// Refuses `db` as the live vault when it could not be opened again after a save.
+    pub(crate) fn check_size(&self, db: &Database) -> Result<(), SessionError> {
+        Ok(db.check_size_within(self.0.size_limit.load(Ordering::Relaxed))?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_size_limit(&self, limit: u64) {
+        self.0.size_limit.store(limit, Ordering::Relaxed);
     }
 
     /// The backup manager this session snapshots through (a clone shares its failure record, so
@@ -1204,11 +1236,15 @@ impl VaultSession {
             let (file, disk_db) =
                 VaultFile::open_with(storage.io.clone(), &path, &password).map_err(open_error)?;
             let restored = match &pending {
-                Some(bytes) => Some(crate::saving::reconcile(
-                    &Database::open(bytes, &password)?,
-                    &disk_db,
-                    base.as_ref(),
-                )),
+                Some(bytes) => {
+                    let kept = Database::open(bytes, &password)?;
+                    let merged = crate::saving::reconcile(&kept, &disk_db, base.as_ref());
+                    Some(match self.check_size(&merged) {
+                        Ok(()) => Restored::Merged(merged),
+                        // Refusing the unlock would shut the user out of both versions.
+                        Err(_) => Restored::Unmerged(kept),
+                    })
+                }
                 None => None,
             };
             let had_pending = restored.is_some();
@@ -1245,7 +1281,19 @@ impl VaultSession {
                     }
                 }
                 match restored {
-                    Some(merged) => {
+                    Some(Restored::Unmerged(kept)) => {
+                        // Exactly the state before the lock: the kept edits are live and
+                        // unsaved, and the file's old stamp makes the next save find (and
+                        // never overwrite) the newer version on disk.
+                        let Some(known) = inner.pending_file.take() else {
+                            return Err(SessionError::VaultTooLarge);
+                        };
+                        inner.install(known, kept, password);
+                        inner.disk_meta = base;
+                        inner.dirty_gen = 1;
+                        out.save(inner.set_save(SaveStatus::pending()));
+                    }
+                    Some(Restored::Merged(merged)) => {
                         let unsaved = !crate::saving::same_on_disk(&merged, &disk_db);
                         let disk_meta = disk_db.meta.clone();
                         inner.install(file, merged, password);
@@ -1375,6 +1423,13 @@ impl VaultSession {
             let mut draft = db.clone();
             let (result, changed) = f(&mut draft, now)?;
             if changed {
+                if let Err(e) = self.check_size(&draft) {
+                    // Every opened vault fits, except one whose uncompressed payload another
+                    // app let grow past the limit: its edits (a deletion too) stay possible.
+                    if self.check_size(db).is_ok() {
+                        return Err(e);
+                    }
+                }
                 *db = draft;
             }
             Ok((result, changed))
