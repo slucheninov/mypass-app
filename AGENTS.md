@@ -360,6 +360,17 @@ change is done.
   cleared on close, save and lock, and the single `{@html}` site renders sanitised markdown. The main
   window reports whether its editor holds unsaved changes (`app_set_editor_dirty`), and the quit flow
   asks before discarding them.
+  The main window has no toolbar. `Shell.svelte` lays out three full-height panes, each topped by a
+  `PaneHeader` that drags the window. The shell gives it `--inset-left` and `--inset-right`, so the first
+  visible pane clears the macOS traffic lights (`trafficLightPosition` in `tauri.macos.conf.json`) and the
+  last one the Windows caption buttons. The banners sit at the bottom edge for the same reason.
+  `VaultFooter` (Deleted, Lock, Settings) sits under the sidebar, or under the list while the sidebar is
+  hidden. Below 900 px the sidebar hides by itself without changing the stored choice.
+  List rows carry only what `EntrySummary` holds: for a card the last four digits, brand, expiry and holder,
+  never the number or the CVV. Live codes in the Codes view come from `entry_totp`, the command the detail
+  uses, so the TOTP secret stays in Rust. The Security badge counts the flagged logins.
+  Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
+  controls); colours, radii and spacing come only from the tokens in `src/app.css`.
   `browser_proposal_take` is the one command that hands a browser's proposed password to the webview, once, after
   the user opened the proposal; like typed input it may land in an encrypted editor draft. `browser_status` never
   returns a secret or a hash.
