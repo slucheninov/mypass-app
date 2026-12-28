@@ -147,9 +147,37 @@ test('a trunk zero is neither doubled nor lost where it belongs to the number', 
   assert.equal(number('+39 06 123456', 'IT'), '06 123456');
 });
 
-test('a single phone field, or one beside a menu showing another code, keeps the full number', () => {
+test('a single phone field keeps the full number and a conflicting dial menu leaves it alone', () => {
   assert.deepEqual(phoneFill(phoneForm('', 'tel'), german), [undefined, '+49 30 123456']);
-  assert.deepEqual(phoneFill(phoneForm(dialMenu([['+1', '+1'], ['+44', '+44']])), german), ['+1', '+49 30 123456']);
+  assert.deepEqual(phoneFill(phoneForm(dialMenu([['+1', '+1'], ['+44', '+44']])), german), ['+1', '']);
+});
+
+test('a NANP territory can use the general +1 option or a more specific option', () => {
+  const phone = { phone: '+1 242 555 0100', countryCode: 'BS', countryName: 'Bahamas' };
+  const blank = ['', 'Code'];
+  const options = [blank, ['+1', '+1'], ['+44', '+44']];
+  assert.deepEqual(phoneFill(phoneForm(dialMenu(options)), phone), ['+1', '242 555 0100']);
+  assert.deepEqual(phoneFill(phoneForm(dialMenu([...options, ['BS', 'Bahamas (+1 242)']])), phone), ['BS', '555 0100']);
+  assert.deepEqual(phoneFill(phoneForm(dialMenu(options)), { ...phone, phone: '242 555 0100' }), ['+1', '242 555 0100']);
+});
+
+test('country changes populate the dial options before the number is filled', () => {
+  const doc = parseHtml(`<form>${block('')}${dialMenu([['', 'Code']])}
+    ${field('phone', 'Phone', 'tel-national', 'type="tel"')}${field('country', 'Country', 'country')}</form>`);
+  const selection = registration.selectionFor(doc, doc.getElementById('phone'));
+  const country = doc.getElementById('country');
+  const dial = doc.getElementById('dial');
+  registration.fillSelection(doc, selection, german, (node, value) => {
+    node.value = value;
+    if (node === country) {
+      const option = doc.createElement('option');
+      option.setAttribute('value', '+49');
+      option.textContent = '+49';
+      dial.appendChild(option);
+    }
+  });
+  assert.equal(dial.value, '+49');
+  assert.equal(doc.getElementById('phone').value, '30 123456');
 });
 
 test('the popup address fill splits the phone too', () => {

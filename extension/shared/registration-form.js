@@ -713,10 +713,13 @@ var mypassRegistrationForm = (() => {
     const stillCurrent = options && options.stillCurrent;
     const findOptions = options && options.isVisible ? { isVisible: options.isVisible } : undefined;
     const profile = addressForm.withNameParts(address);
-    const region = (control) => control.kind === 'region' && tagOf(control.node) === 'SELECT';
     const dial = (control) => control.kind === 'dialCode';
-    const order = [...selection.controls.filter(dial), ...selection.controls.filter((c) => !dial(c) && !region(c)),
-      ...selection.controls.filter(region)];
+    const dependent = (control) => dial(control) || control.kind === 'phone'
+      || (control.kind === 'region' && tagOf(control.node) === 'SELECT');
+    const order = selection.controls.some((control) => control.kind === 'country')
+      ? [...selection.controls.filter((control) => !dependent(control)), ...selection.controls.filter(dial),
+        ...selection.controls.filter((control) => dependent(control) && !dial(control))]
+      : [...selection.controls.filter(dial), ...selection.controls.filter((control) => !dial(control))];
     let filled = 0;
     for (const control of order) {
       if (stillCurrent && !stillCurrent()) break;

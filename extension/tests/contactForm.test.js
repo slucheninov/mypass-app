@@ -78,7 +78,7 @@ test('a person fill writes the names, the birthday as the mask shows it, the ema
   assert.equal(doc.getElementById('phoneNumber').value, '123 456 789', 'the +48 the menu shows is not typed twice');
 });
 
-test('a dial menu is set to the code of the phone, and one without that code leaves the number whole', () => {
+test('a dial menu is set to the code of the phone, and one with a conflicting code leaves the number empty', () => {
   const unselected = DRIVER_DETAILS.replace('<option value="PL" selected>+48</option>', '<option value="PL">+48</option>');
   const fill = (phone) => {
     const doc = parseHtml(unselected);
@@ -87,7 +87,7 @@ test('a dial menu is set to the code of the phone, and one without that code lea
     return [doc.getElementById('country-code').value, doc.getElementById('phoneNumber').value];
   };
   assert.deepEqual(fill('+48 123 456 789'), ['PL', '123 456 789']);
-  assert.deepEqual(fill('+358 40 123456'), ['ES', '+358 40 123456']);
+  assert.deepEqual(fill('+358 40 123456'), ['ES', '']);
 });
 
 test('fields named only by aria-labelledby or by the text right before them are classified', () => {

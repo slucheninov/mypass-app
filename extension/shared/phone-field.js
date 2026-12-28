@@ -115,6 +115,14 @@ var mypassPhoneField = (() => {
     return Object.keys(COUNTRIES).find((code) => COUNTRIES[code].includes(country)) || '';
   }
 
+  function generalCode(code) {
+    return code.length === 4 && code.startsWith('1') ? '1' : code;
+  }
+
+  function compatibleCode(phone, shown) {
+    return shown === phone.code || shown === generalCode(phone.code);
+  }
+
   // `{ code, country, digits, national }` of a stored number, or null when its code is unknown.
   // `national` takes the code a control really shows, so "+1 242" and "+1" both work.
   function parse(raw, address) {
@@ -132,10 +140,19 @@ var mypassPhoneField = (() => {
     const code = codeOfCountry(entryCountry);
     if (!code || !digitsOf(text)) return null;
     // A number stored the national way: "030 ...", "8 912 ..." or "1 202 ...".
+    const general = generalCode(code);
     const local = digitsOf(text);
-    const trunk = { 1: '1', 7: '8' }[code];
-    const national = trunk && local.length === 11 && local[0] === trunk ? afterDigits(text, 1) : text;
-    return { code, country: entryCountry, digits: code + digitsOf(withoutTrunk(national, code)), national: () => withoutTrunk(national, code) };
+    const trunk = { 1: '1', 7: '8' }[general];
+    const national = trunk && local.length === 11 && local[0] === trunk ? afterDigits(text, 1).trim() : text;
+    if (general !== code) {
+      const area = code.slice(1);
+      const hasArea = digitsOf(national).length === 10 && digitsOf(national).startsWith(area);
+      const subscriber = hasArea ? withoutTrunk(afterDigits(national, 3), code) : national;
+      return { code, country: entryCountry, digits: code + digitsOf(subscriber),
+        national: (shown) => shown === code ? subscriber : hasArea ? national : area + ' ' + subscriber };
+    }
+    const normalized = withoutTrunk(national, code);
+    return { code, country: entryCountry, digits: code + digitsOf(normalized), national: () => normalized };
   }
 
   const nameCache = new Map();
@@ -180,7 +197,7 @@ var mypassPhoneField = (() => {
     let matches = [];
     if (options.some(optionCode)) {
       const codes = options.map(optionCode);
-      const longest = codes.filter((code) => code && phone.digits.startsWith(code) && code.length >= Math.min(phone.code.length, 4))
+      const longest = codes.filter((code) => compatibleCode(phone, code))
         .reduce((best, code) => (code.length > best.length ? code : best), '');
       matches = longest ? options.filter((_, index) => codes[index] === longest) : [];
       if (matches.length > 1) matches = byCountry(matches);
@@ -189,7 +206,7 @@ var mypassPhoneField = (() => {
       matches = byCountry(options);
       if (!matches.length) {
         matches = options.filter((option) => optionTexts(option).some((text) => /^(?:00)?\d{1,4}$/.test(text.trim())
-          && text.trim().replace(/^00/, '') === phone.code));
+          && compatibleCode(phone, text.trim().replace(/^00/, ''))));
       }
     }
     if (matches.length !== 1) return null;
@@ -203,16 +220,18 @@ var mypassPhoneField = (() => {
     if (!option || option.disabled || !String(option.value || '').trim()) return '';
     const code = optionCode(option);
     if (code) return code;
-    return option.value === dialValue(node, raw, address) ? parse(raw, address).code : null;
+    if (option.value !== dialValue(node, raw, address)) return null;
+    const displayedDigits = String(option.textContent || '').trim().replace(/^00/, '');
+    return /^\d{1,4}$/.test(displayedDigits) ? displayedDigits : parse(raw, address).code;
   }
 
   // The value of the number field beside `dial`: the national part when the control shows the
-  // number's own code or still waits for one, the full number beside any other code.
+  // number's own code or still waits for one. A conflicting selection leaves the number empty.
   function numberValue(dial, raw, address) {
     const phone = parse(raw, address);
     if (!phone) return raw;
     const shown = shownCode(dial, raw, address);
-    if (shown === null || (shown && !phone.digits.startsWith(shown)) || (shown && shown.length < phone.code.length && !SHARED.has(shown))) return raw;
+    if (shown === null || (shown && !compatibleCode(phone, shown))) return null;
     return phone.national(shown || phone.code) || raw;
   }
 

@@ -231,15 +231,15 @@ var mypassAddressForm = (() => {
     const valid = () => (!stillCurrent || stillCurrent()) && collect(doc).some((group) => sameGroup(chosen, group));
     if (!valid()) return { type: 'error', code: 'address_form_changed' };
     const profile = withNameParts(address);
-    // A country change can synchronously populate a region select. Defer
-    // that select until after the country regardless of their DOM order.
-    const dependentRegion = (control) => control.token === 'address-level1' && control.node.tagName === 'SELECT';
-    const byCountry = chosen.controls.some((control) => countryTokens.has(control.token))
-      ? [...chosen.controls.filter((control) => !dependentRegion(control)), ...chosen.controls.filter(dependentRegion)]
-      : chosen.controls;
-    // The number beside a dialling code depends on what that control shows, so the code goes first.
+    // Country change handlers can populate both region and dialling-code menus.
+    const isCountry = (control) => countryTokens.has(control.token);
     const isDial = (control) => control.token === 'tel-country-code';
-    const fillOrder = [...byCountry.filter(isDial), ...byCountry.filter((control) => !isDial(control))];
+    const isRegion = (control) => control.token === 'address-level1' && control.node.tagName === 'SELECT';
+    const dependent = (control) => isDial(control) || phoneTokens.has(control.token) || isRegion(control);
+    const fillOrder = chosen.controls.some(isCountry)
+      ? [...chosen.controls.filter((control) => !dependent(control)), ...chosen.controls.filter(isDial),
+        ...chosen.controls.filter((control) => dependent(control) && !isDial(control))]
+      : [...chosen.controls.filter(isDial), ...chosen.controls.filter((control) => !isDial(control))];
     const phoneParts = chosen.controls.map((control) => ({
       node: control.node, dial: isDial(control), phone: phoneTokens.has(control.token) }));
     let filled = 0;
