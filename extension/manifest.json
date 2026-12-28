@@ -85,6 +85,7 @@
         "shared/autofill-offer-sheet.js",
         "shared/social-save-sheet.js",
         "shared/card-save-sheet.js",
+        "shared/login-save-sheet.js",
         "content.js"
       ],
       "run_at": "document_idle"

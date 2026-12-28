@@ -1057,6 +1057,9 @@
   "promptNeverSaveSite": {
     "message": "Never for this site"
   },
+  "loginSavePassword": {
+    "message": "Save password"
+  },
   "promptSavePassword": {
     "message": "Save password?"
   },

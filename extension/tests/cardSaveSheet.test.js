@@ -717,7 +717,7 @@ test("the content script wires the card page under every higher-priority sheet",
   assert.match(source, /const preemptPageCards = \(\) => \{\s*socialSaveCardPage\?\.preempt\(\);\s*cardSavePage\?\.preempt\(\);/);
   assert.ok(source.includes("passkeySheet.show(message, preemptPageCards)"));
   assert.ok(source.includes("offerPage?.handleMessage(message, _sender, preemptPageCards)"));
-  assert.match(source, /socialSaveCardMounted'\) cardSavePage\?\.preempt\(\)/);
+  assert.match(source, /socialSaveCardMounted'\) \{\s*cardSavePage\?\.preempt\(\);\s*loginSaveSheet\?\.close\(\)/);
   assert.match(source, /passkeySheet\?\.isOpen\(\) === true \|\| offerPage\?\.isOpen\(\) === true\s*\|\| socialSaveCardPage\?\.isOpen\(\) === true/);
   assert.ok(source.includes("cardSavePage?.dispose()"));
 });

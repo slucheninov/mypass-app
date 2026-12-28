@@ -1053,6 +1053,9 @@
   "promptNeverSaveSite": {
     "message": "Nie für diese Website"
   },
+  "loginSavePassword": {
+    "message": "Passwort speichern"
+  },
   "promptSavePassword": {
     "message": "Passwort sichern?"
   },

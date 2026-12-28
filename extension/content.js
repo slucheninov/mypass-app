@@ -2837,6 +2837,7 @@
       socialSaveCardPage = null;
       cardSavePage?.dispose();
       cardSavePage = null;
+      disposeLoginSavePage?.();
       socialObservationChanges?.removeListener(onSocialObservationChanged);
       socialObservationChanges = null;
       if (offerPage) {
@@ -2880,6 +2881,9 @@
     let socialSignInPage = null;
     let socialSaveCardPage = null;
     let cardSavePage = null;
+    let loginSaveSheet = null;
+    let disposeLoginSavePage;
+    let askForLoginSaveSheet;
     let socialObservationChanges = null;
     handleExtensionContextLost = teardownExtensionContext;
 
@@ -3331,10 +3335,11 @@
     window.addEventListener('hashchange', submitWatcher.onUrlChange, true);
 
     let addressSnapshot = null;
-    // Page sheet priority: passkey sheet, autofill offer, social save card, card save card.
+    // Page sheet priority: passkey, autofill offer, social sign-in, payment card, login save.
     const preemptPageCards = () => {
       socialSaveCardPage?.preempt();
       cardSavePage?.preempt();
+      loginSaveSheet?.close();
     };
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'cardPickerLocked') {
@@ -3347,15 +3352,25 @@
         if (openPanel?.containsCardRows && openPanel.cardRequestedAt <= lockedAt) closePanel();
         return;
       }
+      if (message?.type === 'loginSaveSheetReady' || message?.type === 'loginSaveSheetDismiss') {
+        if (_sender?.id !== chrome.runtime.id || _sender.tab || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;
+        if (message.type === 'loginSaveSheetReady') askForLoginSaveSheet?.();
+        else if (typeof message.sheetId === 'string') loginSaveSheet?.close(message.sheetId);
+        return;
+      }
       if (message?.type === 'cardSaveShow' || message?.type === 'cardSaveDismiss' || message?.type === 'cardSaveRetry') {
         const response = cardSavePage?.handleMessage(message, _sender);
+        if (response?.type === 'cardSaveMounted') loginSaveSheet?.close();
         if (response) sendResponse(response);
         return;
       }
       if (message?.type === 'socialSaveCardShow' || message?.type === 'socialSaveCardDismiss'
         || message?.type === 'socialSaveCardRetry') {
         const response = socialSaveCardPage?.handleMessage(message, _sender);
-        if (response?.type === 'socialSaveCardMounted') cardSavePage?.preempt();
+        if (response?.type === 'socialSaveCardMounted') {
+          cardSavePage?.preempt();
+          loginSaveSheet?.close();
+        }
         if (response) sendResponse(response);
         return;
       }
@@ -3867,6 +3882,82 @@
       cardSavePage.start();
     }
     startCardSavePage();
+
+    function startLoginSavePage() {
+      if (!IS_TOP_FRAME || location.protocol !== 'https:' || typeof mypassLoginSaveSheet === 'undefined') return;
+      const higherPriorityOpen = () => passkeySheet?.isOpen() || offerPage?.isOpen()
+        || socialSaveCardPage?.isOpen() || cardSavePage?.isOpen();
+      const send = (message) => new Promise((resolve) => {
+        if (!isExtensionContextAlive()) {
+          teardownExtensionContext();
+          resolve(null);
+          return;
+        }
+        sendRuntimeMessage(message, (reply) => resolve(chrome.runtime.lastError ? null : reply));
+      });
+      const sheet = mypassLoginSaveSheet.createController({ document, send });
+      loginSaveSheet = sheet;
+      let pageUrl = location.href;
+      let revision = 0;
+      let inFlight = false;
+      let wakePending = false;
+      let retryTimer;
+      const clearRetry = () => {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      };
+      askForLoginSaveSheet = () => {
+        if (document.hidden || sheet.isOpen()) return;
+        if (inFlight) {
+          wakePending = true;
+          return;
+        }
+        clearRetry();
+        const requestedAt = revision;
+        const requestedUrl = location.href;
+        inFlight = true;
+        void send({ type: 'loginSaveSheetRequest' }).then((reply) => {
+          if (requestedAt !== revision || requestedUrl !== location.href || document.hidden) return;
+          if (reply?.type === 'loginSaveSheetWaiting') {
+            retryTimer = window.setTimeout(() => askForLoginSaveSheet?.(), 800);
+          } else if (reply?.type === 'loginSaveSheet' && !higherPriorityOpen()) {
+            sheet.show(reply);
+          }
+        }).catch(() => {}).finally(() => {
+          inFlight = false;
+          if (wakePending) {
+            wakePending = false;
+            askForLoginSaveSheet?.();
+          }
+        });
+      };
+      const onPageChange = (event) => {
+        if (event.isTrusted !== true) return;
+        if (document.hidden || pageUrl !== location.href || event.type === 'pagehide') {
+          revision++;
+          pageUrl = location.href;
+          clearRetry();
+          sheet.close();
+        }
+        if (event.type !== 'pagehide') askForLoginSaveSheet?.();
+      };
+      const events = [
+        [window, 'load'], [window, 'pageshow'], [window, 'pagehide'], [window, 'focus'],
+        [window, 'popstate'], [window, 'hashchange'], [window.navigation, 'currententrychange'],
+        [document, 'visibilitychange'],
+      ];
+      for (const [target, type] of events) target?.addEventListener(type, onPageChange);
+      disposeLoginSavePage = () => {
+        revision++;
+        clearRetry();
+        for (const [target, type] of events) target?.removeEventListener(type, onPageChange);
+        sheet.close();
+        loginSaveSheet = null;
+        askForLoginSaveSheet = null;
+      };
+      askForLoginSaveSheet();
+    }
+    startLoginSavePage();
   }
 
   if (typeof module !== 'undefined') {

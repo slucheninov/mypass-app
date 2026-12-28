@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 72 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 73 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -634,10 +634,17 @@ change is done.
   candidate, or the unique candidate matching the submitted current password. Unchanged values
   and ambiguous matches yield no prompt. An unknown username yields Save. A changed value for a
   unique Login yields Update password. Both decisions bind to the bridge instance and unlocked
-  vault incarnation; an update also binds to its entry. No stored credential data comes back.
-  Only the worker receives the verdict, and it signals a waiting prompt with a toolbar badge
-  without opening a popup, changing page DOM or focusing a window. The popup confirmation rechecks
-  the page and binding. The desktop editor checks the vault incarnation inside the write, including
+  vault incarnation. An update also binds to its entry. No stored credential data comes back.
+  The worker keeps the captured values and gives the isolated top-frame script only a sheet id,
+  Save or Update, the submitted username, the submit host and a deadline. The page asks on load,
+  route change or focus. MyPass mounts the card in a closed shadow root on the verified HTTPS
+  landing document, with the password form gone and no recognized rejection. The order is passkey,
+  autofill offer, social sign-in, payment card, then password save. Save, Update and Never require
+  a trusted click and 500 ms of stable visibility. Not now, Close and Escape can dismiss immediately.
+  MyPass offers the page card once, for at most 60 seconds from submit. A navigation, an observed
+  lock or unpair, or a higher-priority sheet retires it. The badge and toolbar popup remain as
+  fallback. Both surfaces use the same single-use confirmation and recheck the page and binding.
+  The desktop editor checks the vault incarnation inside the write, including
   when it restores a binned Login or recreates a purged Login. Updates retain the old values in
   history according to the vault's retention settings.
   Login prompt passwords and bindings stay in the worker's memory, at most 32 prompts for up to
@@ -647,12 +654,14 @@ change is done.
   **Never for this site** covers both save and update for the canonical exact HTTPS host
   (`loginSaveNeverHosts`, newest 500). More actions clears it with the other site exceptions.
 
-  - **Residual risks.** Sites control their sign-in UI and can hide failures or present them late
-    or in an unrecognized form. The heuristic is advisory and some valid submissions can be
-    suppressed. A hostile page can induce a real edit and submit, but a normal page cannot observe
-    the comparison result or the badge. A person who opens the extension can distinguish Save,
-    Update and no prompt. Browser internals and a compromised extension context can see captured
-    submissions. The existing autofill offer can reveal a site's matching Login before interaction.
+  - **Residual risk (pending owner acceptance).** The page can observe the card host inserted
+    into its DOM. It thereby learns that the submitted password differs from the stored one or
+    is not saved. The closed shadow root hides the card contents from normal page scripts.
+  - **Other residual risks.** Sites control their sign-in UI and can hide failures or present them
+    late or in an unrecognized form. The heuristic can suppress valid submissions. A hostile page
+    can induce a real edit and submit. Browser internals and a compromised extension context can
+    see captured submissions. The existing autofill offer can reveal a matching Login before
+    interaction.
 
 - **Automatic one-time codes.** After a user chooses a Login and MyPass writes its password, the
   next step can receive its authenticator code. The extension's `fillOneTimeCodes` setting defaults

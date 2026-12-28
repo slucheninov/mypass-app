@@ -2425,6 +2425,9 @@ const pendingLoginSubmissions = new Map();
 const loginSubmitClaims = new Map();
 const inlineLoginSteps = new Map();
 const recentlyFilledLogins = new Map();
+const loginSaveSheets = new Map();
+const LOGIN_SAVE_SHEET_MS = 60_000;
+const LOGIN_SAVE_SHEET_UNAVAILABLE = { type: "loginSaveSheetUnavailable" };
 const LOGIN_SAVE_NEVER_KEY = "loginSaveNeverHosts";
 const LOGIN_COMPARE_INTERVAL_MS = 2500;
 const LOGIN_LANDING_DELAY_MS = 650;
@@ -2437,6 +2440,7 @@ function revokeLoginUpdates() {
   inlineLoginSteps.clear();
   recentlyFilledLogins.clear();
   pendingLoginSubmissions.clear();
+  for (const sheet of loginSaveSheets.values()) retireLoginSaveSheet(sheet);
   for (const [id, record] of loginPromptSecrets) if (record.evaluatedLogin) loginPromptSecrets.delete(id);
   void sweepExpiredPrompts().catch(() => {});
 }
@@ -2465,6 +2469,9 @@ async function readPrompts(now = Date.now()) {
 // used to refresh an already open popup and clean up records on expiry or tab closure.
 async function writePrompts(list) {
   const liveIds = new Set(list.map((record) => record.id));
+  for (const sheet of loginSaveSheets.values()) {
+    if (!liveIds.has(sheet.promptId)) retireLoginSaveSheet(sheet);
+  }
   for (const id of loginPromptSecrets.keys()) if (!liveIds.has(id)) loginPromptSecrets.delete(id);
   if (!list.length) {
     await sessionRemoveKey(promptRecords.PROMPT_STORAGE_KEY);
@@ -2654,7 +2661,11 @@ async function evaluateSubmittedLogin(record) {
     record.landingDocumentId = live.documentId;
     record.vaultBinding = decision.vaultBinding;
     if (typeof decision.updateBinding === "string") record.updateBinding = decision.updateBinding;
-    if (await storePrompt(record)) await openMyPassPrompt({ record, badgeOnly: true });
+    if (await storePrompt(record)) {
+      await openMyPassPrompt({ record, badgeOnly: true });
+      void sendSaveCardMessage({ tabId: record.tabId, documentId: record.landingDocumentId },
+        { type: "loginSaveSheetReady" });
+    }
   } finally {
     record.checking = false;
     if (record.retryLanding && pendingLoginIsCurrent(record)) {
@@ -2669,6 +2680,65 @@ function reportLoginLanding(sender) {
     || (sender.documentLifecycle && sender.documentLifecycle !== "active")) return;
   const record = pendingLoginSubmissions.get(sender.tab.id);
   if (record) void evaluateSubmittedLogin(record).catch(() => {});
+}
+
+function retireLoginSaveSheet(sheet) {
+  if (!sheet || loginSaveSheets.get(sheet.tabId) !== sheet) return;
+  loginSaveSheets.delete(sheet.tabId);
+  clearTimeout(sheet.timer);
+  void sendSaveCardMessage(sheet, { type: "loginSaveSheetDismiss", sheetId: sheet.sheetId });
+}
+
+function isLiveLoginSaveSheet(sheet) {
+  return loginSaveSheets.get(sheet.tabId) === sheet && sheet.epoch === loginUpdateEpoch
+    && Date.now() < sheet.deadlineMs;
+}
+
+async function loginSaveSheetBlocked(source) {
+  return paymentCardSheets.has(source.tabId) || await paymentCardPriority(source);
+}
+
+async function requestLoginSaveSheet(sender) {
+  const source = autofillOfferSender(sender);
+  if (!source || !(await isPromptTabVisible(source))) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+
+  return withPromptState(async () => {
+    const record = (await readPrompts()).find((item) => item.evaluatedLogin && item.tabId === source.tabId);
+    if (!record || record.sheetOffered || record.updateEpoch !== loginUpdateEpoch
+      || record.landingDocumentId !== source.documentId) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+    const deadlineMs = record.createdAt + LOGIN_SAVE_SHEET_MS;
+    if (Date.now() >= deadlineMs) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+    if (await loginSaveSheetBlocked(source)) return { type: "loginSaveSheetWaiting" };
+    const host = socialSignIn.httpsHost(record.pageUrl);
+    const settings = await readAutofillSettings();
+    if (!host || !settings.offerSaveLogin || (await readLoginSaveNeverHosts()).includes(host)
+      || !(await verifySubmittedLoginPage(record, source)) || !(await isPromptTabVisible(source))) {
+      return LOGIN_SAVE_SHEET_UNAVAILABLE;
+    }
+    if (await loginSaveSheetBlocked(source)) return { type: "loginSaveSheetWaiting" };
+    const offeredAt = Date.now();
+    if (offeredAt >= deadlineMs || record.updateEpoch !== loginUpdateEpoch) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+    const sheet = { ...source, sheetId: crypto.randomUUID(), promptId: record.id,
+      offeredAt, deadlineMs, epoch: loginUpdateEpoch };
+    record.sheetOffered = true;
+    loginSaveSheets.set(source.tabId, sheet);
+    sheet.timer = setTimeout(() => retireLoginSaveSheet(sheet), deadlineMs - offeredAt);
+    sheet.timer.unref?.();
+    return { type: "loginSaveSheet", sheetId: sheet.sheetId, operation: record.updateBinding ? "update" : "save",
+      username: record.payload.username, host, deadlineMs };
+  });
+}
+
+async function actOnLoginSaveSheet(message, sender) {
+  const source = autofillOfferSender(sender);
+  const sheet = source && loginSaveSheets.get(source.tabId);
+  if (!sheet || !isLiveLoginSaveSheet(sheet) || message.sheetId !== sheet.sheetId
+    || source.documentId !== sheet.documentId || source.pageUrl !== sheet.pageUrl
+    || !["save", "never", "dismiss"].includes(message.action)) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+  if (message.action !== "dismiss" && (Date.now() - sheet.offeredAt < 500
+    || !(await isPromptTabVisible(source)) || !(await liveTopDocument(source))
+    || await loginSaveSheetBlocked(source))) return LOGIN_SAVE_SHEET_UNAVAILABLE;
+  return consumePrompt({ promptId: sheet.promptId, action: message.action }, sender, sheet);
 }
 
 async function createPrompt(kind, message, sender) {
@@ -2846,9 +2916,10 @@ async function readLiveTopFrame(tabId, checkLoginRejection = false) {
     loginBlocked: report.loginRejected === true || report.loginFormPresent === true || report.loginLoading === true };
 }
 
-async function verifySubmittedLoginPage(record) {
+async function verifySubmittedLoginPage(record, source) {
   const live = await readLiveTopFrame(record.tabId, true);
   return !!live && !live.loginBlocked
+    && (!source || (live.documentId === source.documentId && live.reportedUrl === source.pageUrl))
     && urlMatch.fillTargetMatches(record.loginContext.landingUrl, live.reportedUrl)
     && (!live.tabUrl || urlMatch.fillTargetMatches(record.loginContext.landingUrl, live.tabUrl));
 }
@@ -2949,20 +3020,23 @@ function restorePrompt(record) {
 
 // Take-and-delete first, validate after: the record can be used at most once, and a double click
 // or two surfaces answering the same prompt cannot both save.
-async function consumePrompt(message, sender) {
-  if (!isPromptUiSender(sender)) return { type: "error", code: "prompt_unauthorized" };
+async function consumePrompt(message, sender, sheet) {
+  if (!sheet && !isPromptUiSender(sender)) return { type: "error", code: "prompt_unauthorized" };
   if (typeof message.promptId !== "string" || !["save", "dismiss", "never"].includes(message.action)) {
     return { type: "error", code: "prompt_bad_request" };
   }
   const record = await withPromptState(async () => {
-    const taken = promptRecords.take(await readPrompts(), message.promptId, Date.now());
+    const list = await readPrompts();
+    if (sheet && !isLiveLoginSaveSheet(sheet)) return null;
+    const taken = promptRecords.take(list, message.promptId, Date.now());
     await writePrompts(taken.rest);
     return taken.record;
   });
   if (!record) return { type: "error", code: "prompt_gone", message: i18n.t("promptGone") };
   if (message.action === "dismiss" || record.kind === "settings") return { type: "ok" };
 
-  if (!(await verifyPromptPage(record))) {
+  const pageStillValid = () => sheet ? verifySubmittedLoginPage(record, sheet) : verifyPromptPage(record);
+  if (!(await pageStillValid()) || (sheet && sheet.epoch !== loginUpdateEpoch)) {
     return { type: "error", code: "prompt_page_changed", message: i18n.t("promptPageChangedRetry") };
   }
 
@@ -3025,7 +3099,13 @@ async function consumePrompt(message, sender) {
     nativeMessage = { type: "proposeSaveTotp", url: record.pageUrl, otpauthOrSecret: record.payload.otpauthOrSecret };
     if (entryId !== undefined) nativeMessage.entryId = entryId;
   }
-  const response = await sendNativeMessageWithPairing(nativeMessage);
+  const beforeSend = sheet ? async () => {
+    if (sheet.epoch !== loginUpdateEpoch || Date.now() >= sheet.deadlineMs
+      || !(await pageStillValid()) || !(await isPromptTabVisible(sheet)) || await loginSaveSheetBlocked(sheet)) {
+      return { type: "error", message: "login_update_stale" };
+    }
+  } : undefined;
+  const response = await sendNativeMessageWithPairing(nativeMessage, beforeSend);
   // Anything but an acceptance means the app did not take the proposal (locked, unpaired, not
   // running, a transient error): keep the prompt so the user can retry until it expires, rather
   // than losing a password they have not saved anywhere else.
@@ -4275,6 +4355,8 @@ function wirePageOfferCleanup() {
     }
     const login = pendingLoginSubmissions.get(tabId);
     if (login) void evaluateSubmittedLogin(login).catch(() => {});
+    const loginSheet = loginSaveSheets.get(tabId);
+    if (loginSheet && (loginSheet.documentId !== documentId || loginSheet.pageUrl !== url)) retireLoginSaveSheet(loginSheet);
     retireTab(tabId);
     const sheet = paymentCardSheets.get(tabId);
     if (sheet && (sheet.documentId !== documentId || paymentCard.pathKey(url) !== paymentCard.pathKey(sheet.pageUrl))) {
@@ -4286,6 +4368,7 @@ function wirePageOfferCleanup() {
     inlineLoginSteps.delete(tabId);
     recentlyFilledLogins.delete(tabId);
     pendingLoginSubmissions.delete(tabId);
+    retireLoginSaveSheet(loginSaveSheets.get(tabId));
     automaticCodes.revokeTab(tabId);
     retireTab(tabId);
     retireCardSaveSheet(paymentCardSheets.get(tabId));
@@ -4305,6 +4388,9 @@ function wirePageOfferCleanup() {
     if (pairingChanged) {
       revokeLoginUpdates();
       revokeSocialSaveCards();
+    }
+    if (changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.offerSaveLogin === false) {
+      for (const sheet of loginSaveSheets.values()) retireLoginSaveSheet(sheet);
     }
     if (pairingChanged || changes[autofillSettings.AUTOFILL_SETTINGS_KEY]?.newValue?.fillOneTimeCodes === false) {
       automaticCodes.clear();
@@ -4496,6 +4582,12 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   }
   if (message && message.type === "getPasskeyProxyStatus") {
     attachPasskeyProxyIfEligible().then(sendResponse);
+    return true;
+  }
+  if (message?.type === "loginSaveSheetRequest" || message?.type === "loginSaveSheetAction") {
+    const result = message.type === "loginSaveSheetRequest"
+      ? requestLoginSaveSheet(sender) : actOnLoginSaveSheet(message, sender);
+    result.then(sendResponse, () => sendResponse(LOGIN_SAVE_SHEET_UNAVAILABLE));
     return true;
   }
   if (message?.type === "loginLandingReady") {

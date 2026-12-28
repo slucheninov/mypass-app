@@ -463,6 +463,52 @@ export function scenarios(browser, bridge, artifact) {
     await popup.click('#unlock-submit-btn');
     await popup.locate('#list li', 'Lab alice');
   }
+  async function submitForPageCard(host, password) {
+    await go('/save-inline', host);
+    const field = page.locator('#pass');
+    await field.focus();
+    await until('the extension initialized on the password control', () => inlineIcon(page, field));
+    await page.locator('#user').fill('alice');
+    await field.fill(password);
+    await sleep(Math.max(0, 2550 - (Date.now() - lastLoginSubmit)));
+    lastLoginSubmit = Date.now();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.locator('#submitted').waitFor();
+  }
+
+  test('login-page-card-update', 'A visible page card offers to update a password', async () => {
+    await submitForPageCard('change.test', 'page-card-replacement');
+    const card = await until('visible Update password card', async () =>
+      (await closedButtons(browser.pageCdp, 'page-sheet')).find(button => button.label === 'Update password'));
+    assert.equal(card.visible, true);
+    assert.ok(!await browser.popupTarget() && !await browser.promptTarget(), 'the page card is the only open browser surface');
+    await page.screenshot({path: artifact('login-page-card-visible.png')});
+    await sleep(900);
+    const cursor = bridge.events.length;
+    await shadowClick(browser, 'page-sheet', /^Update password$/);
+    await bridge.event('loginProposal', cursor);
+    await until('the update card to close', async () =>
+      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Update password'));
+    return 'A real click on the visible page card sent the bound Update proposal';
+  });
+
+  test('login-page-card-never', 'A real page card Never click suppresses later saves on that host', async () => {
+    const host = 'never-card.test';
+    await submitForPageCard(host, 'first-fixture-password');
+    await until('visible Save password card', async () =>
+      (await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save password'));
+    await sleep(900);
+    await shadowClick(browser, 'page-sheet', /^Never for this site$/);
+    await until('the page card Never exception to persist', () => browser.worker.evaluate(async name =>
+      (await chrome.storage.local.get('loginSaveNeverHosts')).loginSaveNeverHosts?.includes(name), host));
+    await until('the save card to close', async () =>
+      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save password'));
+    await submitForPageCard(host, 'second-fixture-password');
+    await sleep(1100);
+    assert.ok(!(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save password'));
+    return 'The visible Never action suppressed the next page card';
+  });
+
   test('login-never-offer', 'Never offer sign-in on this host', async () => {
     await go('/tokens', 'offer.test');
     await until('the automatic sign-in offer', async () =>
