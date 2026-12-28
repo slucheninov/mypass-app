@@ -191,8 +191,8 @@ change is done.
   AES-256-CBC, gzip and a ChaCha20 inner stream.
 - **Hostile input.** Limits are named constants in `format/limits.rs` (Argon2 memory, iterations,
   parallelism, salt length, AES-KDF rounds, block length, decompressed size, XML nesting). Parsers
-  return `Err` and never panic. A write obeys the same decompressed-size limit as an open, with the
-  bytes behind every attachment reference counted, history included: the session refuses an edit
+  return `Err` and never panic. Open and save bound gzip decompression and the complete file
+  separately. Both count the bytes behind every attachment reference, history included. The session refuses an edit
   that would not reopen before it is committed, and `Database::save` refuses to serialise one
   (`VaultTooLarge`). User-initiated open, create, unlock and backup validation use the
   standard local KDF limits, including for iCloud files and the migration source. Automatic

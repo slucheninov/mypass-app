@@ -5,7 +5,7 @@ use crate::{
         inner_header::InnerHeader,
         inner_stream::InnerStream,
         kdf::{derive_keys, CompositeKey},
-        limits::MAX_VAULT_CONTENT_BYTES,
+        limits::{MAX_VAULT_CONTENT_BYTES, MAX_VAULT_FILE_BYTES},
         outer_header::OuterHeader,
         reader::Reader,
         xml::decode,
@@ -79,23 +79,7 @@ impl Database {
                 .map(|d| d.deleted_at)
                 .chain(self.meta.custom_data.iter().filter_map(|c| c.last_modified)),
         )?;
-        let salt_len = match &self.settings.kdf {
-            KdfParams::Argon2 { salt, .. } => salt.len(),
-            KdfParams::AesKdf { seed, .. } => seed.len(),
-        };
-        check_field_len(salt_len, limit)?;
-        // Generated dictionaries have fixed names and scalar values; account for the entire
-        // containing field as well as its variable salt before allocating/serializing it.
-        let overhead = match self.settings.kdf {
-            KdfParams::Argon2 { .. } => 107,
-            KdfParams::AesKdf { .. } => 61,
-        };
-        check_field_len(
-            salt_len
-                .checked_add(overhead)
-                .ok_or_else(|| KdbxError::InvalidOperation("header field size".into()))?,
-            limit,
-        )?;
+        check_field_len(self.kdf_dictionary_len(), limit)?;
         for len in [32, self.settings.cipher.iv_len(), 64] {
             check_field_len(len, limit)?;
         }
@@ -127,10 +111,10 @@ impl Database {
         let mac = header_auth::header_hmac(&out, &keys.hmac_key_base);
         out.extend(sha);
         out.extend(mac);
-        let compressed = Zeroizing::new(match self.settings.compression {
-            Compression::None => plain.to_vec(),
-            Compression::Gzip => compression::gzip(&plain)?,
-        });
+        let compressed = match self.settings.compression {
+            Compression::None => plain,
+            Compression::Gzip => Zeroizing::new(compression::gzip(&plain)?),
+        };
         let encrypted = cipher::encrypt(
             self.settings.cipher,
             &keys.master_key,
@@ -138,7 +122,18 @@ impl Database {
             &compressed,
         )?;
         out.extend(block_stream::write(&encrypted, &keys.hmac_key_base, 0));
+        if out.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(KdbxError::VaultTooLarge);
+        }
         Ok(out)
+    }
+
+    pub(crate) fn kdf_dictionary_len(&self) -> usize {
+        // Generated dictionaries have fixed names and scalar values.
+        match &self.settings.kdf {
+            KdfParams::Argon2 { salt, .. } => salt.len().saturating_add(107),
+            KdfParams::AesKdf { seed, .. } => seed.len().saturating_add(61),
+        }
     }
 
     pub fn open(data: &[u8], password: &SecretString) -> Result<Self> {
@@ -151,6 +146,9 @@ impl Database {
         password: &SecretString,
         limits: KdfLimits,
     ) -> Result<Self> {
+        if data.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(KdbxError::VaultTooLarge);
+        }
         let (header, offset) = OuterHeader::parse(data)?;
         let raw = data
             .get(..offset)
@@ -177,10 +175,10 @@ impl Database {
             &header.encryption_iv,
             &encrypted,
         )?);
-        let plain = Zeroizing::new(match header.compression {
-            Compression::None => decrypted.to_vec(),
-            Compression::Gzip => compression::gunzip(&decrypted)?,
-        });
+        let plain = match header.compression {
+            Compression::None => decrypted,
+            Compression::Gzip => Zeroizing::new(compression::gunzip(&decrypted)?),
+        };
         let (inner, offset) = InnerHeader::parse(&plain)?;
         let mut stream = InnerStream::new(inner.stream, &inner.stream_key)?;
         let decoded = decode::decode(
@@ -736,6 +734,41 @@ mod save_tests {
                 fits
             );
         }
+    }
+
+    #[test]
+    fn uncompressed_vault_over_the_gzip_limit_can_be_saved_again() {
+        let password = SecretString::from("p");
+        let mut original = make_db();
+        original.settings.compression = Compression::None;
+        original.root.name = "x".repeat(12_000);
+        let wire = original.save(&password).unwrap();
+        let mut opened = Database::open(&wire, &password).unwrap();
+        opened.meta.database_name = "Edited".into();
+
+        let gzip_limit = 10_000;
+        assert_eq!(opened.check_size_within(gzip_limit), Ok(()));
+        let edited = opened
+            .save_with_limits(&password, u32::MAX as usize, gzip_limit)
+            .unwrap();
+        let payload = opened
+            .payload(Zeroizing::new(vec![0; 64]), gzip_limit)
+            .unwrap();
+        assert_eq!(
+            opened.uncompressed_file_len(payload.len() as u64),
+            edited.len() as u64
+        );
+        assert_eq!(Database::open(&edited, &password).unwrap(), opened);
+
+        opened.settings.compression = Compression::Gzip;
+        assert_eq!(
+            opened.check_size_within(gzip_limit),
+            Err(KdbxError::VaultTooLarge)
+        );
+        assert_eq!(
+            opened.save_with_limits(&password, u32::MAX as usize, gzip_limit),
+            Err(KdbxError::VaultTooLarge)
+        );
     }
     #[test]
     fn unrepresentable_time_fails_to_save() {

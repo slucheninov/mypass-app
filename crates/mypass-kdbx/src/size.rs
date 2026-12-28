@@ -3,13 +3,13 @@
 //! The file stores each attachment once, but opening expands every reference to it, history
 //! included, and refuses more than [`MAX_VAULT_CONTENT_BYTES`] of that. The writer must use the
 //! same accounting: a vault that only fits because of the deduplicated pool saves without an
-//! error and never opens again. Everything the decoder accepted passes [`Database::check_size`]
-//! unchanged, because both sides count the same bytes against the same limit.
+//! error and never opens again. Gzip payloads also have a decompression limit. Uncompressed
+//! vaults are bounded by the size of the file itself.
 use crate::{
     format::{
         inner_header::{InnerHeader, InnerStreamKind},
         inner_stream::InnerStream,
-        limits::MAX_VAULT_CONTENT_BYTES,
+        limits::{MAX_VAULT_CONTENT_BYTES, MAX_VAULT_FILE_BYTES},
         xml::{encode, pool::AttachmentPool, validate_document},
     },
     *,
@@ -94,7 +94,7 @@ impl Database {
     /// fields; only a vault close to the limit is encoded in memory to learn its exact size.
     pub fn check_size_within(&self, limit: u64) -> Result<()> {
         let size = self.check_attachments_within(limit)?;
-        if size.attachments.saturating_add(size.xml) <= limit {
+        if self.payload_fits(size.attachments.saturating_add(size.xml), limit) {
             return Ok(());
         }
         self.payload(Zeroizing::new(vec![0; 64]), limit).map(|_| ())
@@ -143,9 +143,33 @@ impl Database {
         };
         let mut plain = Zeroizing::new(inner.serialize());
         plain.extend_from_slice(xml.as_bytes());
-        if plain.len() as u64 > limit {
+        if !self.payload_fits(plain.len() as u64, limit) {
             return Err(KdbxError::VaultTooLarge);
         }
         Ok(plain)
+    }
+
+    fn payload_fits(&self, len: u64, limit: u64) -> bool {
+        match self.settings.compression {
+            Compression::Gzip => len <= limit,
+            Compression::None => self.uncompressed_file_len(len) <= MAX_VAULT_FILE_BYTES,
+        }
+    }
+
+    pub(crate) fn uncompressed_file_len(&self, len: u64) -> u64 {
+        // Signature, six outer field headers, cipher UUID, compression, seed, end marker,
+        // header checksum and HMAC. The IV and KDF dictionary sizes depend on the settings.
+        const FIXED_HEADER: u64 = 12 + 6 * 5 + 16 + 4 + 32 + 4 + 64;
+        const BLOCK_HEADER: u64 = 36;
+        let encrypted = match self.settings.cipher {
+            Cipher::Aes256Cbc => len.saturating_add(16 - len % 16),
+            Cipher::ChaCha20 => len,
+        };
+        let blocks = encrypted.div_ceil(crate::format::block_stream::DEFAULT_BLOCK_SIZE as u64);
+        encrypted
+            .saturating_add(blocks.saturating_add(1).saturating_mul(BLOCK_HEADER))
+            .saturating_add(FIXED_HEADER)
+            .saturating_add(self.settings.cipher.iv_len() as u64)
+            .saturating_add(self.kdf_dictionary_len() as u64)
     }
 }
