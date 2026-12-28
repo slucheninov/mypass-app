@@ -412,11 +412,13 @@ function sendApplyFillToSender(tabId, sender, credentialResponse, requestUrl, co
       if (!completeFill) return;
       if (deliveryError || !result) { completeFill(); return; }
       if (step && result.usernameWritten === true && inlineLoginSteps.get(tabId) === step) step.filled = true;
-      if (sender.frameId === 0 && (result.usernameWritten === true || result.passwordWritten === true)
+      if (sender.frameId === 0 && (!step || inlineLoginSteps.get(tabId) === step)
+        && (result.usernameWritten === true || result.passwordWritten === true)
         && typeof credentialResponse.id === "string" && loginEpoch === loginUpdateEpoch
         && selectedAt >= (recentlyFilledLogins.get(tabId)?.at ?? 0)) {
         setRecentLoginRecord(recentlyFilledLogins, tabId,
-          { id: credentialResponse.id, url: sender.url || requestUrl, at: selectedAt }, INLINE_LOGIN_STEP_MS);
+          { id: credentialResponse.id, url: sender.url || requestUrl, at: selectedAt,
+            documentId: sender.documentId, inlineRequestId: correlation?.inlineRequestId }, INLINE_LOGIN_STEP_MS);
       }
       if (result.passwordWritten !== true || codeRevision !== automaticCodes.revision()) { completeFill(); return; }
       const live = await currentCodeDocument({ ...sender, tab: { id: tabId }, url: sender.url || requestUrl });
@@ -4654,9 +4656,14 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   }
   if (message?.type === "loginSelectionEdited") {
     // The page no longer holds the account the user picked. A report only ever forgets it.
-    if (isContentScriptSender(sender) && sender.frameId === 0) {
-      inlineLoginSteps.delete(sender.tab.id);
-      recentlyFilledLogins.delete(sender.tab.id);
+    if (isContentScriptSender(sender) && sender.frameId === 0 && sender.documentId
+      && Number.isInteger(message.inlineRequestId)) {
+      for (const map of [inlineLoginSteps, recentlyFilledLogins]) {
+        const record = map.get(sender.tab.id);
+        if (record?.documentId === sender.documentId && record.inlineRequestId === message.inlineRequestId) {
+          map.delete(sender.tab.id);
+        }
+      }
     }
     sendResponse({ type: "ok" });
     return false;
@@ -4897,7 +4904,8 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   const remember = message.type === "fillCredential" && Number.isInteger(inlineRequestId) && rememberLoginStep === true
     && isContentScriptSender(sender) && sender.frameId === 0 && sender.documentId
     && socialSignIn.isHttpsUrl(sender.url) && urlMatch.fillTargetMatches(message.url, sender.url);
-  const step = remember && { id: message.id, url: sender.url, at: Date.now(), filled: false };
+  const step = remember && { id: message.id, url: sender.url, at: Date.now(), filled: false,
+    documentId: sender.documentId, inlineRequestId };
   if (step) setRecentLoginRecord(inlineLoginSteps, sender.tab.id, step, INLINE_LOGIN_STEP_MS);
   if (message.type === "generatePassword") {
     const preview = message.preview === true && !(sender && sender.tab);

@@ -3205,11 +3205,11 @@
         if (node.value === value) editedLoginPasswords.set(node, passwordFingerprint(state, value));
       });
     }
-    function writeInlineValue(input, value, companion) {
-      if (companion && input.value && inlineWritten.get(input) !== passwordFingerprint(state, input.value)) return;
+    function writeInlineValue(input, value, companion, inlineRequestId) {
+      if (companion && input.value && inlineWritten.get(input)?.fingerprint !== passwordFingerprint(state, input.value)) return;
       setNativeValue(input, value);
       if (input.value !== value) return false;
-      inlineWritten.set(input, passwordFingerprint(state, value));
+      inlineWritten.set(input, { fingerprint: passwordFingerprint(state, value), inlineRequestId });
       return true;
     }
     let loginGesture = null;
@@ -3235,9 +3235,11 @@
     function trackLoginPasswordEdit(event) {
       const input = event.composedPath?.()[0] || event.target;
       if (!isTrustedActivation(event) || input?.getRootNode?.() !== event.currentTarget) return;
-      if (inlineWritten.delete(input) && input.type !== 'password' && IS_TOP_FRAME) {
+      const written = inlineWritten.get(input);
+      inlineWritten.delete(input);
+      if (written && input.type !== 'password' && IS_TOP_FRAME) {
         // Another account may follow, so the next password step must not assume the picked one.
-        sendRuntimeMessage({ type: 'loginSelectionEdited' }, () => void chrome.runtime.lastError);
+        sendRuntimeMessage({ type: 'loginSelectionEdited', inlineRequestId: written.inlineRequestId }, () => void chrome.runtime.lastError);
       }
       if (runsHere('saveBanner') && shared.formDetection.isLoginPasswordControl(input, loginPasswordMemory)
         && !shared.formDetection.isLiveCardField(input) && !shared.formDetection.isOtpControl(input)) {
@@ -3553,7 +3555,7 @@
           applyInlineCredential(message, target, document, () => location.href, (input, value, companion) => {
             if (target.kind === 'otp') {
               void writeOneTimeCode(input, value, () => location.href === initialUrl);
-            } else if (writeInlineValue(input, value, companion)) {
+            } else if (writeInlineValue(input, value, companion, message.inlineRequestId)) {
               if (value === message.password && input.type === 'password') passwordWritten = true;
               else if (value === message.username) usernameWritten = true;
             }
