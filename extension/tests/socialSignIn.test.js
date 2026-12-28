@@ -294,7 +294,7 @@ for (const declared of ['example', 'x-login', 'twitterish']) {
 assert.strictEqual(social.isProvider('x'), true);
 assert.strictEqual(social.PROVIDER_NAMES.x, 'X');
 assert.deepStrictEqual(social.PROVIDER_COLORS, {
-  google: '#4285f4', facebook: '#1877f2', apple: '#1d1d1f', microsoft: '#00a4ef', github: '#24292f', x: '#000000'
+  google: '#2563a8', facebook: '#1c5ba7', apple: '#1d1d1f', microsoft: '#116d96', github: '#24292f', x: '#000000'
 });
 
 // ---- trusted-click-only recording ------------------------------------------------------------

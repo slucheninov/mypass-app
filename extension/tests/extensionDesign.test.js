@@ -4,6 +4,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { tokens } = require('../shared/design.js');
 const { LETTER_AVATAR_PALETTE } = require('../shared/entry-visuals.js');
+const { PROVIDER_COLORS } = require('../shared/social-sign-in.js');
 const { openPopup } = require('./popupHarness.js');
 
 const appCss = fs.readFileSync(path.join(__dirname, '../../src/app.css'), 'utf8');
@@ -72,6 +73,9 @@ test('extension text, control borders, accent icons, and avatar letters meet AA'
     assertContrast(vars['--warning'], rgb(vars['--warning-bg']), 4.5, theme + ' warning');
   }
   for (const tile of LETTER_AVATAR_PALETTE) assertContrast('#ffffff', rgb(tile), 4.5, tile + ' tile letter');
+  for (const [provider, color] of Object.entries(PROVIDER_COLORS)) {
+    assertContrast('#ffffff', rgb(color), 4.5, provider + ' provider mark');
+  }
 });
 
 const login = { id: 'login-1', title: 'Studio', username: 'test-login@example.com', entryType: 'Login' };

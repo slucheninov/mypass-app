@@ -1247,6 +1247,7 @@ if (typeof document !== 'undefined') {
     const requestId = ++browseRequestId;
     listEl.innerHTML = '';
     listHeaderEl.textContent = i18n.t('addressPickerHeader', credential.title);
+    listHeaderEl.hidden = false;
     chrome.runtime.sendMessage({ type: 'getIdentityList' }, (response) => {
       void chrome.runtime.lastError;
       if (requestId !== browseRequestId) return;

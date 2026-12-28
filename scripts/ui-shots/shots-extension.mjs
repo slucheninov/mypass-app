@@ -139,6 +139,11 @@ const englishShots = [
   { name: "ext-popup-keyboard", page: "popup.html", replies: READY, size: POPUP, run: focusRow },
   { name: "ext-popup-narrow-totp", page: "popup.html", replies: { ...READY, getCredentials: list([LONG_LOGIN]) }, tabUrl: LONG_LOGIN.url, size: { width: 180, height: 380 }, run: click(".totp-circle") },
   { name: "ext-popup-search-empty", page: "popup.html", replies: { ...READY, searchEntries: list([]) }, size: POPUP, run: async (page) => { await page.locator("#vault-search").fill("missing"); } },
+  { name: "ext-popup-person-address-picker", page: "popup.html", replies: READY, size: POPUP, run: async (page) => {
+    await category(7)(page);
+    await click(".person-address-picker")(page);
+    await page.locator("#list-header").waitFor();
+  } },
   { name: "ext-popup-search", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator("#vault-search").fill("no"); } },
   { name: "ext-popup-row-hover", page: "popup.html", replies: READY, size: POPUP, run: async (page) => { await page.locator(".credential-row").first().hover(); } },
   { name: "ext-popup-totp", page: "popup.html", replies: READY, size: POPUP, run: click(".totp-circle") },
