@@ -11,7 +11,10 @@
   import { t } from "../../lib/i18n/index.svelte";
   import { browser } from "../../lib/stores/browser.svelte";
   import { toasts } from "../../lib/stores/toasts.svelte";
+  import Banner from "../../lib/ui/Banner.svelte";
   import Button from "../../lib/ui/Button.svelte";
+  import Card from "../../lib/ui/Card.svelte";
+  import Icon from "../../lib/ui/Icon.svelte";
   import Modal from "../../lib/ui/Modal.svelte";
   import Toggle from "../../lib/ui/Toggle.svelte";
   import { settings } from "../../lib/stores/settings.svelte";
@@ -33,6 +36,10 @@
   let settingError = $state<string | null>(null);
   async function setRememberSocialSignIn(rememberSocialSignIn: boolean) {
     settingError = await applyPatch({ rememberSocialSignIn });
+  }
+
+  async function setPasskeyProxy(passkeyProxyEnabled: boolean) {
+    settingError = await applyPatch({ passkeyProxyEnabled });
   }
 
   async function setOfferAutofillSignIn(offerAutofillSignIn: boolean) {
@@ -94,6 +101,11 @@
     return d.enabledManagers.length === 0
       ? t("No recognized competing extensions were enabled at the last check.")
       : t("Enabled managers: %@. Disable them in this browser profile.", [d.enabledManagers.join(", ")]);
+  }
+
+  /** Whether the last report holds something the reader should act on. */
+  function needsAttention(d: BrowserDiagnosticsDto | null): boolean {
+    return d !== null && (d.proxyState === "attachment-error" || d.proxyState === "unpaired" || d.enabledManagers.length > 0);
   }
 
   function registrationLabel(state: string): string {
@@ -166,119 +178,151 @@
   }
 </script>
 
-{#if settings.value}
-  <Row label={t("Remember social sign-in")}>
-    <Toggle
-      checked={settings.value.rememberSocialSignIn}
-      label={t("Remember social sign-in")}
-      onchange={(v) => void setRememberSocialSignIn(v)}
-    />
-    {#snippet hint()}
-      {t("MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.")}
-      {t("To save a sign-in method, confirm it on the website or in the extension popup.")}
-    {/snippet}
-  </Row>
-  <Row label={t("Offer to sign in on websites")}>
-    <Toggle
-      checked={settings.value.offerAutofillSignIn}
-      label={t("Offer to sign in on websites")}
-      onchange={(v) => void setOfferAutofillSignIn(v)}
-    />
-    {#snippet hint()}
-      {t("Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.")}
-    {/snippet}
-  </Row>
-  <FormError message={settingError} />
-{/if}
-
+<FormError message={settingError} />
 {#if browser.failed && !status}
-  <div class="notice" role="alert">
-    <p>{t("Browser status could not be read.")}</p>
-    <Button onclick={() => void browser.refresh()}>{t("Retry")}</Button>
-  </div>
+  <Banner role="alert">
+    {t("Browser status could not be read.")}
+    {#snippet actions()}<Button variant="plain" onclick={() => void browser.refresh()}>{t("Retry")}</Button>{/snippet}
+  </Banner>
 {/if}
 
 {#if status}
-  <div class="header">
-    <p class="state" data-testid="bridge-state">{status.listening ? t("Listening") : t("Not running")}</p>
-    <div class="buttons">
-      <Button onclick={() => (helping = true)}>{t("Connect a browser")}</Button>
-      <Button onclick={() => void toasts.guard(() => api.browserShowExtensionFolder())}>{t("Show extension folder")}</Button>
-    </div>
-  </div>
-
   {#if status.pairingStoreFailed}
-    <div class="notice" role="alert">
-      <p>{t("The list of connected browsers could not be read, so browser integration is not running.")}</p>
-      <Button variant="danger" onclick={() => (resetting = true)}>{t("Reset paired browsers")}</Button>
-    </div>
+    <Banner role="alert">
+      {t("The list of connected browsers could not be read, so browser integration is not running.")}
+      {#snippet actions()}<Button variant="plain" onclick={() => (resetting = true)}>{t("Reset paired browsers")}</Button>{/snippet}
+    </Banner>
   {/if}
-
   {#if startFailureLine}
-    <div class="notice" role="alert" data-testid="start-failure" data-reason={status.startFailure}>
-      <p>{startFailureLine}</p>
-    </div>
-  {/if}
-
-  <h2>{t("Connected browsers")}</h2>
-  {#if status.paired.length === 0}
-    <p class="empty">{t("No browsers connected yet")}</p>
-  {:else}
-    <ul class="browsers">
-      {#each status.paired as paired (paired.id)}
-        <li>
-          <div class="line">
-            <div>
-              <strong>{paired.label}</strong>
-              {#if paired.createdAt !== null}
-                <span class="muted">{t("Connected %@", [formatDate(paired.createdAt, "datetime")])}</span>
-              {/if}
-            </div>
-            <Button variant="danger" aria-label={`${t("Revoke")}: ${paired.label}`} onclick={() => (revoking = paired)}>
-              {t("Revoke")}
-            </Button>
-          </div>
-          {#if paired.diagnostics}
-            <ul class="diagnostics">
-              <li>{passkeyLine(paired.diagnostics)}</li>
-              <li>{savingLine(paired.diagnostics)}</li>
-              <li>{managerLine(paired.diagnostics)}</li>
-              {#if paired.diagnostics.receivedAt !== null}
-                <li class="muted">{t("Last checked")}: {formatDate(paired.diagnostics.receivedAt, "datetime")}</li>
-              {/if}
-            </ul>
-          {:else}
-            <p class="muted">{t("No report received in this app session. Open this browser’s MyPass extension and choose Check this browser.")}</p>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    <p class="muted">{t("This is the last reported state, not a live check. Reopen the extension and choose Check this browser after changing another manager.")}</p>
-  {/if}
-
-  <h2>{t("Native host")}</h2>
-  {#if status.endpointStore === "developmentFile"}<p>{t("Development file store")}</p>{/if}
-  {#if status.endpointStore === "dpapi"}<p>{t("Windows DPAPI store")}</p>{/if}
-  {#if platform.os === "windows"}
-    <p>{t("Chrome and Edge are supported. Chromium is registered when installed. Other Chromium browsers may use these registrations, but support is unverified.")}</p>
+    <div data-testid="start-failure" data-reason={status.startFailure}><Banner role="alert"><p>{startFailureLine}</p></Banner></div>
   {/if}
   {#each status.registrations.filter((r) => r.state === "error" || r.state === "stale") as failed (failed.id)}
-    <div class="notice" role="alert">{failed.display}: {failed.detail ?? registrationLabel(failed.state)}</div>
+    <Banner role="alert">{failed.display}: {failed.detail ?? registrationLabel(failed.state)}</Banner>
   {/each}
-  {#if status.registrations.length === 0}
-    <p class="empty">{t("No supported browsers found")}</p>
-  {:else}
-    <ul class="registrations">
-      {#each status.registrations as registration (registration.id)}
-        <li>
-          <span>{registration.display}</span>
-          <span class="chip {registration.state}" data-testid="registration-state">{registrationLabel(registration.state)}</span>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-  {#if platform.os === "windows"}<p><Button variant="danger" disabled={busy} onclick={() => (removing = true)}>{t("Remove browser integration")}</Button></p>{/if}
-  {#if status.canReinstallHost}<p><Button disabled={busy} onclick={() => void repair()}>{t("Repair")}</Button></p>{/if}
+
+  <Card
+    heading={t("Connected browsers")}
+    level={2}
+    note={status.paired.length > 0 ? t("This is the last reported state, not a live check. Reopen the extension and choose Check this browser after changing another manager.") : undefined}
+  >
+    <div class="line state">
+      <span class="dot" class:on={status.listening} aria-hidden="true"></span>
+      <span class="grow" data-testid="bridge-state">{status.listening ? t("Listening") : t("Not running")}</span>
+      <Button variant={status.paired.length === 0 ? "primary" : "secondary"} onclick={() => (helping = true)}>{t("Connect a browser")}</Button>
+    </div>
+    {#if status.paired.length === 0}
+      <p class="line muted">{t("No browsers connected yet")}</p>
+    {:else}
+      <ul>
+        {#each status.paired as paired (paired.id)}
+          <li>
+            <div class="line">
+              <div class="grow">
+                <div>{paired.label}</div>
+                {#if paired.createdAt !== null}
+                  <div class="muted small">{t("Connected %@", [formatDate(paired.createdAt, "datetime")])}</div>
+                {/if}
+              </div>
+              <Button variant="danger" size="small" aria-label={`${t("Revoke")}: ${paired.label}`} onclick={() => (revoking = paired)}>
+                {t("Revoke")}
+              </Button>
+            </div>
+            <!-- Folded unless the last report names something to fix. -->
+            <details open={needsAttention(paired.diagnostics)}>
+              <summary><Icon name="chevron" size={11} />{t("Last browser check")}</summary>
+              {#if paired.diagnostics}
+                <ul class="report">
+                  <li>{passkeyLine(paired.diagnostics)}</li>
+                  <li>{savingLine(paired.diagnostics)}</li>
+                  <li>{managerLine(paired.diagnostics)}</li>
+                  {#if paired.diagnostics.receivedAt !== null}
+                    <li>{t("Last checked")}: {formatDate(paired.diagnostics.receivedAt, "datetime")}</li>
+                  {/if}
+                </ul>
+              {:else}
+                <p class="report">{t("No report received in this app session. Open this browser’s MyPass extension and choose Check this browser.")}</p>
+              {/if}
+            </details>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </Card>
+{/if}
+
+{#if settings.value}
+  <Card heading={t("On websites")} level={2}>
+    <Row label={t("Use MyPass for Chrome passkeys")}>
+      <Toggle
+        checked={settings.value.passkeyProxyEnabled}
+        label={t("Use MyPass for Chrome passkeys")}
+        onchange={(v) => void setPasskeyProxy(v)}
+      />
+      {#snippet hint()}
+        {settings.value?.passkeyProxyEnabled
+          ? t(
+              "Reopen the MyPass browser extension to apply this setting. Then use the website’s sign-in or create-passkey button and approve in the MyPass browser extension. While MyPass handles passkeys, Chrome’s other passkey choices are unavailable.",
+            )
+          : t("Turn this on to save and use passkeys in MyPass. Reopen the browser extension after changing this setting.")}
+      {/snippet}
+    </Row>
+    <Row label={t("Remember social sign-in")}>
+      <Toggle
+        checked={settings.value.rememberSocialSignIn}
+        label={t("Remember social sign-in")}
+        onchange={(v) => void setRememberSocialSignIn(v)}
+      />
+      {#snippet hint()}
+        {t("MyPass can remember sign-ins with Google, Facebook, Apple, Microsoft, GitHub or X.")}
+        {t("To save a sign-in method, confirm it on the website or in the extension popup.")}
+      {/snippet}
+    </Row>
+    <Row label={t("Offer to sign in on websites")}>
+      <Toggle
+        checked={settings.value.offerAutofillSignIn}
+        label={t("Offer to sign in on websites")}
+        onchange={(v) => void setOfferAutofillSignIn(v)}
+      />
+      {#snippet hint()}
+        {t("Matching HTTPS sites can detect when an offer appears. Selecting an offer fills and submits the sign-in form.")}
+      {/snippet}
+    </Row>
+  </Card>
+{/if}
+
+{#if status}
+  <details class="diagnostics">
+    <summary><Icon name="chevron" size={11} />{t("Diagnostics")}</summary>
+    <Card
+      heading={t("Native host")}
+      level={2}
+      note={platform.os === "windows"
+        ? t("Chrome and Edge are supported. Chromium is registered when installed. Other Chromium browsers may use these registrations, but support is unverified.")
+        : undefined}
+    >
+      {#snippet actions()}
+        {#if status.endpointStore === "developmentFile"}<span class="muted small">{t("Development file store")}</span>{/if}
+        {#if status.endpointStore === "dpapi"}<span class="muted small">{t("Windows DPAPI store")}</span>{/if}
+      {/snippet}
+      {#if status.registrations.length === 0}
+        <p class="line muted">{t("No supported browsers found")}</p>
+      {:else}
+        <ul>
+          {#each status.registrations as registration (registration.id)}
+            <li class="line registration">
+              <span class="grow">{registration.display}</span>
+              <span class="chip {registration.state}" data-testid="registration-state">{registrationLabel(registration.state)}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <div class="line buttons">
+        <Button onclick={() => void toasts.guard(() => api.browserShowExtensionFolder())}>{t("Show extension folder")}</Button>
+        {#if platform.os === "windows"}<Button variant="danger" disabled={busy} onclick={() => (removing = true)}>{t("Remove browser integration")}</Button>{/if}
+        {#if status.canReinstallHost}<Button disabled={busy} onclick={() => void repair()}>{t("Repair")}</Button>{/if}
+      </div>
+    </Card>
+  </details>
 {/if}
 
 {#if helping}
@@ -316,79 +360,96 @@
 {/if}
 
 <style>
-  .header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .state {
+  p {
     margin: 0;
-    font-weight: 600;
-  }
-  .buttons {
-    display: flex;
-    gap: 8px;
-  }
-  h2 {
-    margin: 20px 0 6px;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .notice {
-    margin: 12px 0;
-    padding: 8px 12px;
-    border: 1px solid var(--danger);
-    border-radius: var(--radius);
-  }
-  .notice p {
-    margin: 0 0 8px;
-  }
-  .empty,
-  .muted {
-    color: var(--text-2);
   }
   ul {
     margin: 0;
     padding: 0;
     list-style: none;
   }
-  .browsers > li {
-    padding: 9px 0;
-    border-bottom: var(--sep);
-  }
   .line {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: var(--space-6);
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 7px 14px;
   }
-  .diagnostics {
-    margin-top: 4px;
-    font-size: 12px;
+  .state {
+    gap: var(--space-4);
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--control-border);
+  }
+  .dot.on {
+    background: var(--accent);
+  }
+  .muted {
     color: var(--text-2);
   }
-  .registrations li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 0;
-    border-bottom: var(--sep);
+  .small {
+    font-size: var(--font-size-sm);
+  }
+  .registration {
+    min-height: 36px;
   }
   .chip {
-    padding: 1px 8px;
-    border-radius: 10px;
-    border: 1px solid var(--control-border);
-    font-size: 12px;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
-  .chip.ok {
-    color: var(--text);
-  }
-  .chip.missing,
   .chip.stale,
   .chip.error {
     color: var(--danger);
-    border-color: var(--danger);
+  }
+  .buttons {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-4);
+  }
+  details:not(.diagnostics) {
+    padding: 0 14px 9px;
+  }
+  summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    border-radius: 4px;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary:hover {
+    color: var(--text);
+  }
+  summary :global(svg) {
+    transition: transform var(--motion-fast);
+  }
+  details[open] > summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .diagnostics > summary {
+    margin: 0 14px var(--space-4);
+    font-weight: 600;
+  }
+  .report {
+    display: grid;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    padding-left: 17px;
+    color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
 </style>

@@ -5,6 +5,8 @@
   import { settings } from "../../lib/stores/settings.svelte";
   import { t } from "../../lib/i18n/index.svelte";
   import { errorMessage } from "../../lib/api";
+  import Banner from "../../lib/ui/Banner.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import Button from "../../lib/ui/Button.svelte";
   import Toggle from "../../lib/ui/Toggle.svelte";
   import Select from "../../lib/ui/Select.svelte";
@@ -54,21 +56,40 @@
   }
 </script>
 <section data-testid="device-unlock-slot">
-  <h2>{t("Unlock")}</h2>
-  <p>{t("Unlock without typing your master password using Touch ID or your Mac password. You'll still be asked for the master password on the schedule above.")}</p>
-  <Row label={t("Unlock using Touch ID")}><Toggle label={t("Unlock using Touch ID")} checked={device.status?.touchIdEnabled ?? false} disabled={busy || session.status.state !== "unlocked"} onchange={value => change(value, device.status?.macPasswordEnabled ?? false)} /></Row>
-  <Row label={t("Unlock app with Mac password")}><Toggle label={t("Unlock app with Mac password")} checked={device.status?.macPasswordEnabled ?? false} disabled={busy || session.status.state !== "unlocked"} onchange={value => change(device.status?.touchIdEnabled ?? false, value)} /></Row>
-  {#if settings.value}
-    <Row label={t("Unlock with device:")}><Select label={t("Unlock with device:")} value={settings.value.unlockWithDeviceWindow} options={deviceOptions} onchange={unlockWithDeviceWindow => void saveWindow({ unlockWithDeviceWindow })} /></Row>
-    <Row label={t("Require account password:")}><Select label={t("Require account password:")} value={settings.value.requireAccountPasswordWindow} options={accountOptions} onchange={requireAccountPasswordWindow => void saveWindow({ requireAccountPasswordWindow })} /></Row>
-  {/if}
-  {#if error && !intent}<p role="alert">{error}</p>{/if}
+  {#if error && !intent}<Banner role="alert">{error}</Banner>{/if}
+  <Card
+    heading={t("Unlock")}
+    level={2}
+    note={t("Unlock without typing your master password using Touch ID or your Mac password. You'll still be asked for the master password on the schedule above.")}
+  >
+    <Row label={t("Unlock using Touch ID")}><Toggle label={t("Unlock using Touch ID")} checked={device.status?.touchIdEnabled ?? false} disabled={busy || session.status.state !== "unlocked"} onchange={value => change(value, device.status?.macPasswordEnabled ?? false)} /></Row>
+    <Row label={t("Unlock app with Mac password")}><Toggle label={t("Unlock app with Mac password")} checked={device.status?.macPasswordEnabled ?? false} disabled={busy || session.status.state !== "unlocked"} onchange={value => change(device.status?.touchIdEnabled ?? false, value)} /></Row>
+    {#if settings.value}
+      <Row label={t("Unlock with device:")}><Select label={t("Unlock with device:")} value={settings.value.unlockWithDeviceWindow} options={deviceOptions} onchange={unlockWithDeviceWindow => void saveWindow({ unlockWithDeviceWindow })} /></Row>
+      <Row label={t("Require account password:")}><Select label={t("Require account password:")} value={settings.value.requireAccountPasswordWindow} options={accountOptions} onchange={requireAccountPasswordWindow => void saveWindow({ requireAccountPasswordWindow })} /></Row>
+    {/if}
+  </Card>
 </section>
-<Modal open={intent !== null} title={t("Confirm Master Password")} onclose={close}>
+<Modal open={intent !== null} title={t("Confirm Master Password")} width={380} onclose={close}>
   <form onsubmit={event => { event.preventDefault(); if (intent && hasPassword && !busy) void configure(intent.touchId, intent.macPassword, field?.take() ?? null); }}>
-    <PasswordField bind:this={field} label={t("Master password")} oninput={length => hasPassword = length > 0} />
-    {#if error}<p role="alert">{error}</p>{/if}
-    <Button disabled={busy} onclick={close}>{t("Cancel")}</Button>
-    <Button type="submit" variant="primary" disabled={busy || !hasPassword}>{t("Enable")}</Button>
+    <PasswordField bind:this={field} label={t("Master password")} toggle oninput={length => hasPassword = length > 0} />
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    <div class="buttons">
+      <Button disabled={busy} onclick={close}>{t("Cancel")}</Button>
+      <Button type="submit" variant="primary" disabled={busy || !hasPassword}>{t("Enable")}</Button>
+    </div>
   </form>
 </Modal>
+
+<style>
+  .error {
+    margin: var(--space-4) 0 0;
+    color: var(--danger);
+  }
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    margin-top: var(--space-7);
+  }
+</style>

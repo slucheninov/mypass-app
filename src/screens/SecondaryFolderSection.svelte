@@ -6,11 +6,14 @@
   import { settings } from "../lib/stores/settings.svelte";
   import { formatDate } from "../lib/i18n/format";
   import { t } from "../lib/i18n/index.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Button from "../lib/ui/Button.svelte";
   import LocationChangeSheet from "./LocationChangeSheet.svelte";
   let target = $state<FolderProbe_Serialize | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
+  const problem = $derived(sync.status.state === "unavailable" || sync.status.state === "error");
   const errors = $derived<Record<SecondaryError, string>>({
     wrongPassword: t("Wrong master password for the vault in that folder"), notAVault: t("That file is not a vault"),
     unsupported: t("Not supported on this system"), corrupt: t("The vault file looks damaged"), differentVault: t("That folder contains a different vault"),
@@ -31,26 +34,56 @@
     if (epoch === session.lockEpoch && session.status.state === "unlocked") target = probe;
   }
 </script>
-<section>
-  <h2>{t("Also sync to folder")}</h2>
-  {#if settings.value?.secondaryFolder}<p class="path">{settings.value.secondaryFolder}</p>{/if}
-  <p role="status">
-    {#if sync.status.state === "idle" && sync.status.lastSync != null}{t("Last synced %@", [formatDate(sync.status.lastSync, "datetime")])}
-    {:else if sync.status.state === "syncing"}{t("Syncing…")}
-    {:else if sync.status.state === "unavailable"}{unavailable[sync.status.reason]}
-    {:else if sync.status.state === "error"}{errors[sync.status.code]}
-    {:else if sync.status.state === "off"}{t("Not syncing to another folder")}{/if}
-  </p>
-  {#if "recoveryFile" in sync.status && sync.status.recoveryFile}
-    <p role="alert" data-testid="sync-recovery-file">{t("The previous vault is kept as %@ next to the synced copy. Do not delete it.", [sync.status.recoveryFile])}</p>
-  {/if}
-  <Button disabled={busy || session.status.state !== "unlocked"} onclick={() => void run(choose)}>{t("Choose folder…")}</Button>
-  {#if sync.status.state !== "off"}
-    <Button disabled={busy || sync.status.state === "syncing" || session.status.state !== "unlocked"} onclick={() => void run(async () => { const epoch = session.lockEpoch; sync.adopt(await api.syncNow(), epoch); })}>{t("Sync now")}</Button>
-    <Button disabled={busy} onclick={() => void run(async () => { const epoch = session.lockEpoch; await api.syncDisconnectSecondary(); if (sync.adopt({ state: "off" }, epoch)) await settings.load(); })}>{t("Stop syncing")}</Button>
-  {/if}
-  <p>{t("Stopping sync keeps the files in that folder.")}</p>
-  {#if error}<p role="alert">{error}</p>{/if}
-</section>
+{#if error}<Banner role="alert">{error}</Banner>{/if}
+{#if "recoveryFile" in sync.status && sync.status.recoveryFile}
+  <Banner><p role="alert" data-testid="sync-recovery-file">{t("The previous vault is kept as %@ next to the synced copy. Do not delete it.", [sync.status.recoveryFile])}</p></Banner>
+{/if}
+<Card heading={t("Also sync to folder")} level={2} note={t("Stopping sync keeps the files in that folder.")}>
+  <div class="state">
+    {#if settings.value?.secondaryFolder}<p class="path">{settings.value.secondaryFolder}</p>{/if}
+    <p role="status" class:quiet={settings.value?.secondaryFolder && !problem} class:problem>
+      {#if sync.status.state === "idle" && sync.status.lastSync != null}{t("Last synced %@", [formatDate(sync.status.lastSync, "datetime")])}
+      {:else if sync.status.state === "syncing"}{t("Syncing…")}
+      {:else if sync.status.state === "unavailable"}{unavailable[sync.status.reason]}
+      {:else if sync.status.state === "error"}{errors[sync.status.code]}
+      {:else if sync.status.state === "off"}{t("Not syncing to another folder")}{/if}
+    </p>
+  </div>
+  <div class="buttons">
+    {#if sync.status.state !== "off"}
+      <Button disabled={busy} onclick={() => void run(async () => { const epoch = session.lockEpoch; await api.syncDisconnectSecondary(); if (sync.adopt({ state: "off" }, epoch)) await settings.load(); })}>{t("Stop syncing")}</Button>
+      <Button disabled={busy || sync.status.state === "syncing" || session.status.state !== "unlocked"} onclick={() => void run(async () => { const epoch = session.lockEpoch; sync.adopt(await api.syncNow(), epoch); })}>{t("Sync now")}</Button>
+    {/if}
+    <Button disabled={busy || session.status.state !== "unlocked"} onclick={() => void run(choose)}>{t("Choose folder…")}</Button>
+  </div>
+</Card>
 {#if target}<LocationChangeSheet {target} secondary onclose={() => target = null} />{/if}
-<style>.path { overflow-wrap: anywhere; }</style>
+
+<style>
+  .state {
+    padding: 9px 14px;
+  }
+  p {
+    margin: 0;
+  }
+  .path {
+    overflow-wrap: anywhere;
+  }
+  .quiet,
+  .state .problem {
+    font-size: var(--font-size-sm);
+  }
+  .quiet {
+    color: var(--text-2);
+  }
+  .state .problem {
+    color: var(--danger);
+  }
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    padding: var(--space-4) 14px;
+  }
+</style>

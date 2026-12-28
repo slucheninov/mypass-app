@@ -47,14 +47,14 @@ it("a device policy save from the old session does not refresh the new Security 
     f.handlers.settingsUpdate = () => reply;
   } });
   const save = vi.spyOn(settings, "update");
-  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Unlock with device:" }), "oneHour");
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Unlock with device" }), "oneHour");
   const saving = save.mock.results[0]?.value;
   save.mockRestore();
   expect(saving).toBeDefined();
   await act(() => fake.handlers.vaultLock({}));
   await screen.findByTestId("settings-locked");
   await act(() => fake.handlers.vaultUnlock({ password: fake.state.masterPassword }));
-  await screen.findByRole("combobox", { name: "Unlock with device:" });
+  await screen.findByRole("combobox", { name: "Unlock with device" });
   const before = calls(fake, "deviceUnlockStatus").length;
   await act(async () => {
     finish({ ...fake.state.settings, unlockWithDeviceWindow: "oneHour" });
@@ -191,10 +191,10 @@ it("wrong typed password leaves device toggles off and input empty", async () =>
 });
 it("device window options and defaults match the contract", async () => {
   await renderSettingsApp({ deviceUnlockAvailable: true }, { pane: "Security" });
-  const device = await screen.findByRole("combobox", { name: "Unlock with device:" });
+  const device = await screen.findByRole("combobox", { name: "Unlock with device" });
   expect((device as HTMLSelectElement).value).toBe("eightHours");
   expect(within(device).getAllByRole("option").map(o => (o as HTMLOptionElement).value)).toEqual(["oneHour", "fourHours", "eightHours", "twentyFourHours", "never"]);
-  const account = screen.getByRole("combobox", { name: "Require account password:" });
+  const account = screen.getByRole("combobox", { name: "Require master password" });
   expect((account as HTMLSelectElement).value).toBe("thirtyDays");
   expect(within(account).getAllByRole("option").map(o => (o as HTMLOptionElement).value)).toEqual(["oneDay", "sevenDays", "fourteenDays", "thirtyDays", "ninetyDays", "never"]);
 });

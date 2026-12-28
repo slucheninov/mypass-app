@@ -5,6 +5,7 @@
   import { events, type Language, type LoginItemStatus, type SettingsPatch_Deserialize, type ShortcutKind } from "../../lib/bindings";
   import { t } from "../../lib/i18n/index.svelte";
   import { settings } from "../../lib/stores/settings.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import Select from "../../lib/ui/Select.svelte";
   import Stepper from "../../lib/ui/Stepper.svelte";
   import Toggle from "../../lib/ui/Toggle.svelte";
@@ -96,93 +97,93 @@
   });
 </script>
 
-{#if settings.value}
-  <Row label={t("Language")}>
-    {#key resets}
-      <Select
-        value={settings.value.language}
-        options={languages}
-        label={t("Language")}
-        onchange={(language) => send({ language })}
-      />
-    {/key}
-  </Row>
-
-  {#if loginStatus !== null && loginStatus !== "unsupported"}
-    <Row label={t("Launch at login")}>
-      <Toggle
-        checked={platform.os === "windows" ? settings.value.launchAtLogin : loginStatus === "enabled"}
-        label={t("Launch at login")}
-        onchange={toggleLogin}
-      />
-      {#snippet hint()}
-        {#if loginStatus === "requiresApproval"}
-          {#if platform.os === "windows"}
-            {t("Disabled in Windows Startup settings. Open Windows Settings > Apps > Startup and allow MyPass.")}
-          {:else}
-            {t("Approval required. Open System Settings > General > Login Items and allow MyPass.")}
-          {/if}
-        {/if}
-        {#if loginError}<span class="problem" role="alert">{loginError}</span>{/if}
-      {/snippet}
-    </Row>
-  {/if}
-
-  <Row label={t("Show menu bar icon")}>
-    <Toggle
-      checked={settings.value.showMenuBarExtra}
-      label={t("Show menu bar icon")}
-      onchange={(showMenuBarExtra) => send({ showMenuBarExtra })}
-    />
-  </Row>
-
-  <Row label={t("Use MyPass for Chrome passkeys")}>
-    <Toggle
-      checked={settings.value.passkeyProxyEnabled}
-      label={t("Use MyPass for Chrome passkeys")}
-      onchange={(passkeyProxyEnabled) => send({ passkeyProxyEnabled })}
-    />
-    {#snippet hint()}
-      {settings.value?.passkeyProxyEnabled
-        ? t(
-            "Reopen the MyPass browser extension to apply this setting. Then use the website’s sign-in or create-passkey button and approve in the MyPass browser extension. While MyPass handles passkeys, Chrome’s other passkey choices are unavailable.",
-          )
-        : t("Turn this on to save and use passkeys in MyPass. Reopen the browser extension after changing this setting.")}
-    {/snippet}
-  </Row>
-
-  {#if platform.os === "windows"}<p>{t("Ctrl+Shift+L is also used by Word and some editors. MyPass overrides it while running; you can change the lock hotkey here.")}</p>{/if}
-  <HotkeyRow
-    label={t("Lock hotkey")}
-    value={settings.value.shortcutLock}
-    conflict={conflicts.lock}
-    onrecord={(shortcut) => setHotkey("lock", shortcut)}
-    onclear={() => setHotkey("lock", "")}
-  />
-  <HotkeyRow
-    label={t("Show hotkey")}
-    value={settings.value.shortcutShow}
-    conflict={conflicts.show}
-    onrecord={(shortcut) => setHotkey("show", shortcut)}
-    onclear={() => setHotkey("show", "")}
-  />
-
-  <Row label={t("Clear clipboard after")}>
-    <Stepper
-      value={clipboard.value}
-      min={CLIPBOARD_MIN}
-      max={CLIPBOARD_MAX}
-      step={CLIPBOARD_STEP}
-      label={t("Clear clipboard after")}
-      unit={secondsUnit}
-      onchange={(v) => {
-        error = null;
-        clipboard.set(v);
-      }}
-    />
-  </Row>
-{/if}
 <FormError message={error} />
+{#if settings.value}
+  <Card label={t("General")}>
+    <Row label={t("Language")}>
+      {#key resets}
+        <Select
+          value={settings.value.language}
+          options={languages}
+          label={t("Language")}
+          onchange={(language) => send({ language })}
+        />
+      {/key}
+    </Row>
+
+    {#if loginStatus !== null && loginStatus !== "unsupported"}
+      <Row label={t("Launch at login")}>
+        <Toggle
+          checked={platform.os === "windows" ? settings.value.launchAtLogin : loginStatus === "enabled"}
+          label={t("Launch at login")}
+          onchange={toggleLogin}
+        />
+        {#snippet hint()}
+          {#if loginStatus === "requiresApproval"}
+            {#if platform.os === "windows"}
+              {t("Disabled in Windows Startup settings. Open Windows Settings > Apps > Startup and allow MyPass.")}
+            {:else}
+              {t("Approval required. Open System Settings > General > Login Items and allow MyPass.")}
+            {/if}
+          {/if}
+          {#if loginError}<span class="problem" role="alert">{loginError}</span>{/if}
+        {/snippet}
+      </Row>
+    {/if}
+
+    <Row label={t("Show menu bar icon")}>
+      <Toggle
+        checked={settings.value.showMenuBarExtra}
+        label={t("Show menu bar icon")}
+        onchange={(showMenuBarExtra) => send({ showMenuBarExtra })}
+      />
+    </Row>
+  </Card>
+
+  <Card
+    heading={t("Keyboard shortcuts")}
+    level={2}
+    note={platform.os === "windows"
+      ? t("Ctrl+Shift+L is also used by Word and some editors. MyPass overrides it while running; you can change the lock hotkey here.")
+      : t("These work in every app while MyPass is running.")}
+  >
+    <HotkeyRow
+      label={t("Lock hotkey")}
+      value={settings.value.shortcutLock}
+      conflict={conflicts.lock}
+      onrecord={(shortcut) => setHotkey("lock", shortcut)}
+      onclear={() => setHotkey("lock", "")}
+    />
+    <HotkeyRow
+      label={t("Show hotkey")}
+      value={settings.value.shortcutShow}
+      conflict={conflicts.show}
+      onrecord={(shortcut) => setHotkey("show", shortcut)}
+      onclear={() => setHotkey("show", "")}
+    />
+  </Card>
+
+  <Card
+    heading={t("Clipboard")}
+    level={2}
+    note={t("Only what MyPass copied is cleared. Anything you copy afterwards stays.")}
+  >
+    <Row label={t("Clear clipboard after")}>
+      <Stepper
+        value={clipboard.value}
+        min={CLIPBOARD_MIN}
+        max={CLIPBOARD_MAX}
+        step={CLIPBOARD_STEP}
+        label={t("Clear clipboard after")}
+        unit={secondsUnit}
+        onchange={(v) => {
+          error = null;
+          clipboard.set(v);
+        }}
+      />
+    </Row>
+  </Card>
+{/if}
 
 <style>
   .problem {

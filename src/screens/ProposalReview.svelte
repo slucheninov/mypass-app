@@ -8,6 +8,7 @@
   import { t } from "../lib/i18n/index.svelte";
   import { keptByDefault, proposalFieldLabel } from "../lib/proposal-fields";
   import Button from "../lib/ui/Button.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Modal from "../lib/ui/Modal.svelte";
 
   let {
@@ -25,10 +26,10 @@
   let withAddress = $state(false);
 </script>
 
-<Modal open={true} title={t("Review form fields")} subtitle={proposal.model.title} onclose={oncancel} focusDialog={true}>
+<Modal open={true} title={t("Review form fields")} subtitle={proposal.model.title} onclose={oncancel} width={460} focusDialog={true}>
   <p class="intro">{t("Choose the form fields to keep with the new login.")}</p>
   {#if proposal.extraFields.length > 0}
-    <ul class="fields" data-testid="proposal-fields">
+    <Card><ul data-testid="proposal-fields">
       {#each proposal.extraFields as field, i (i)}
         <li>
           <label>
@@ -38,14 +39,14 @@
           </label>
         </li>
       {/each}
-    </ul>
+    </ul></Card>
   {/if}
   {#if proposal.address}
-    <label class="address">
+    <Card><label>
       <input type="checkbox" bind:checked={withAddress} />
-      <span>{t("Also create an Address entry")}</span>
+      <span class="name">{t("Also create an Address entry")}</span>
       <span class="value">{proposal.address.title}</span>
-    </label>
+    </label></Card>
   {/if}
   {#snippet footer()}
     <Button onclick={oncancel}>{t("Cancel")}</Button>
@@ -55,35 +56,28 @@
 
 <style>
   .intro {
-    margin: 0 0 10px;
+    margin: 0 0 var(--space-5);
     color: var(--text-2);
-  }
-  .fields {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: 320px;
-    overflow-y: auto;
   }
   label {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.4fr);
-    gap: 8px;
-    align-items: baseline;
-    padding: 4px 0;
-  }
-  .address {
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: var(--sep);
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+    min-height: 40px;
+    padding: var(--space-2) 14px;
+    box-sizing: border-box;
   }
   .name {
-    font-weight: 500;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .value {
+    flex: none;
+    max-width: 50%;
     overflow: hidden;
+    color: var(--text-2);
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--text-2);
   }
 </style>

@@ -3,6 +3,7 @@
   import { t } from "../../lib/i18n/index.svelte";
   import { platform } from "../../lib/platform.svelte";
   import { settings } from "../../lib/stores/settings.svelte";
+  import Card from "../../lib/ui/Card.svelte";
   import Select from "../../lib/ui/Select.svelte";
   import Toggle from "../../lib/ui/Toggle.svelte";
   import { applyPatch } from "./apply";
@@ -53,36 +54,38 @@
   }
 </script>
 
+<FormError message={error} />
 {#if settings.value}
-  <Row label={t("Lock after inactivity")}>
-    {#key resets}
-      <Select
-        value={settings.value.autoLockIdleTimeout}
-        options={idleOptions}
-        label={t("Lock after inactivity")}
-        onchange={(autoLockIdleTimeout) => send({ autoLockIdleTimeout })}
+  <Card heading={t("Auto-lock")} level={2}>
+    <Row label={t("Lock after inactivity")}>
+      {#key resets}
+        <Select
+          value={settings.value.autoLockIdleTimeout}
+          options={idleOptions}
+          label={t("Lock after inactivity")}
+          onchange={(autoLockIdleTimeout) => send({ autoLockIdleTimeout })}
+        />
+      {/key}
+    </Row>
+    <Row label={t("Lock when the computer sleeps")}>
+      <Toggle
+        checked={settings.value.lockOnDeviceSleep}
+        label={t("Lock when the computer sleeps")}
+        onchange={(lockOnDeviceSleep) => send({ lockOnDeviceSleep })}
       />
-    {/key}
-  </Row>
-  <Row label={t("Lock when the computer sleeps")}>
-    <Toggle
-      checked={settings.value.lockOnDeviceSleep}
-      label={t("Lock when the computer sleeps")}
-      onchange={(lockOnDeviceSleep) => send({ lockOnDeviceSleep })}
-    />
-    {#snippet hint()}
-      {#if platform.os === "windows"}{t("On Windows, turning off the display also locks MyPass when this option is enabled.")}{/if}
-    {/snippet}
-  </Row>
-  <Row label={t("Lock when the screen locks")}>
-    <Toggle
-      checked={settings.value.lockOnScreenLock}
-      label={t("Lock when the screen locks")}
-      onchange={(lockOnScreenLock) => send({ lockOnScreenLock })}
-    />
-  </Row>
+      {#snippet hint()}
+        {#if platform.os === "windows"}{t("On Windows, turning off the display also locks MyPass when this option is enabled.")}{/if}
+      {/snippet}
+    </Row>
+    <Row label={t("Lock when the screen locks")}>
+      <Toggle
+        checked={settings.value.lockOnScreenLock}
+        label={t("Lock when the screen locks")}
+        onchange={(lockOnScreenLock) => send({ lockOnScreenLock })}
+      />
+    </Row>
+  </Card>
   {#if platform.deviceUnlockAvailable}
     <DeviceUnlockSection />
   {/if}
 {/if}
-<FormError message={error} />

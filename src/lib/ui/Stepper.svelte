@@ -100,29 +100,42 @@
   .stepper {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-  }
-  input {
-    width: 52px;
     min-height: 28px;
-    padding: 2px 6px;
-    border: 1px solid var(--control-border);
     border-radius: var(--radius);
     background: var(--control-bg);
-    text-align: right;
+    box-shadow: 0 0 0 1px var(--control-border);
+  }
+  input {
+    width: 34px;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
   }
   button {
     width: 28px;
     height: 28px;
     padding: 0;
-    border: 1px solid var(--control-border);
+    border: 0;
     border-radius: var(--radius);
-    background: var(--control-bg);
+    background: transparent;
+    font-size: var(--font-size-lg);
+    transition: background-color var(--motion-fast);
+  }
+  button:hover:not(:disabled) {
+    background-color: var(--hover);
+  }
+  button:active:not(:disabled) {
+    background-color: var(--selected);
   }
   button:disabled {
     opacity: 0.4;
   }
   .unit {
+    margin: 0 var(--space-3) 0 calc(-1 * var(--space-1));
     color: var(--text-2);
   }
 </style>

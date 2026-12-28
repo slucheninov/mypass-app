@@ -170,6 +170,15 @@ button {
   color: inherit;
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 input,
 textarea {
   user-select: text;

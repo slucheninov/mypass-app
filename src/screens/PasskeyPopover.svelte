@@ -71,20 +71,18 @@
 
 <style>
   .popover {
-    margin-top: 6px;
-    padding: 4px 12px;
-    border: var(--sep);
-    border-radius: var(--radius);
-    background: var(--bg);
-    box-shadow: var(--shadow);
+    margin-top: var(--space-3);
+    padding: var(--space-1) 0;
+    border-radius: var(--radius-row);
+    background: var(--hover);
   }
   .mono {
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 12px;
+    font-family: var(--mono);
+    font-size: var(--font-size-sm);
   }
   .note {
-    margin: 6px 0 4px;
+    margin: 0 14px var(--space-4);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
 </style>

@@ -47,7 +47,7 @@
   }
 </script>
 
-<Modal {open} title={title ?? t("Move to Group")} {onclose}>
+<Modal {open} title={title ?? t("Move to Group")} width={360} {onclose}>
   <div class="tree" role="tree" aria-label={t("Groups")} use:treeNav={{ toggle }}>
     {#if includeRoot && sidebar}
       <button
@@ -62,6 +62,7 @@
       >
         <span class="icon"><Icon name="folder" /></span>
         <span class="name">{t("Vault")}</span>
+        {#if current === sidebar.rootGroupId}<Icon name="check" size={13} />{/if}
       </button>
     {/if}
     {#each rows as { node, level, expandable, expanded } (node.id)}
@@ -79,6 +80,7 @@
       >
         <span class="icon">{#if node.emoji}<span aria-hidden="true">{node.emoji}</span>{:else}<Icon name="folder" />{/if}</span>
         <span class="name">{node.name}</span>
+        {#if current === node.id}<Icon name="check" size={13} />{/if}
       </button>
     {/each}
   </div>
@@ -91,35 +93,45 @@
   .tree {
     display: flex;
     flex-direction: column;
-    min-width: 280px;
-    max-height: 320px;
+    gap: 1px;
+    max-height: 340px;
+    margin: 0 calc(-1 * var(--space-4));
+    padding: var(--space-1);
     overflow-y: auto;
   }
   .row {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
+    gap: var(--space-4);
+    min-height: 30px;
+    padding: var(--space-1) 10px var(--space-1) 8px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
     color: var(--text);
     text-align: left;
+    transition: background-color var(--motion-fast);
   }
-  .row:hover:not([aria-disabled="true"]),
+  .row:hover:not([aria-disabled="true"]) {
+    background: var(--hover);
+  }
   .row:focus-visible {
-    background: var(--accent);
-    color: var(--accent-text);
+    background: var(--selected-tint);
   }
   .row[aria-disabled="true"] {
-    opacity: 0.4;
+    color: var(--text-2);
   }
   .icon {
     display: inline-flex;
-    width: 18px;
+    flex: none;
     justify-content: center;
+    width: 18px;
+    color: var(--accent);
   }
   .name {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

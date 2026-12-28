@@ -1,28 +1,48 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
+  // One setting: its name (and an explanation under it) on the left, the control on the right. A
+  // row of a `Card`, which draws the hairline above it. Buttons that do not fit wrap below.
   let { label, children, hint }: { label: string; children: Snippet; hint?: Snippet } = $props();
 </script>
 
 <div class="row">
-  <div class="label">{label}</div>
+  <div class="text">
+    <div class="label">{label}</div>
+    {#if hint}<div class="hint">{@render hint()}</div>{/if}
+  </div>
   <div class="control">{@render children()}</div>
-  {#if hint}<div class="hint">{@render hint()}</div>{/if}
 </div>
 
 <style>
   .row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
     align-items: center;
-    column-gap: var(--space-6);
-    padding: 11px 0;
-    border-bottom: var(--sep);
+    gap: var(--space-6);
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 7px 14px;
+  }
+  .text {
+    flex: 1;
+    min-width: 0;
+  }
+  .label {
+    overflow-wrap: break-word;
   }
   .hint {
-    grid-column: 1 / -1;
-    margin-top: var(--space-2);
-    font-size: var(--font-size-sm);
     color: var(--text-2);
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
+  }
+  /* `:empty` does not match the comments and spaces a snippet leaves, so the margin sits on content. */
+  .hint :global(p) {
+    margin: var(--space-1) 0 0;
+  }
+  .control {
+    display: flex;
+    flex: none;
+    align-items: center;
+    max-width: 62%;
   }
 </style>

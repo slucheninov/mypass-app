@@ -189,6 +189,20 @@ describe("no_eval_or_function_constructor", () => {
   });
 });
 
+// ---- the Windows caption strip -----------------------------------------------------------
+
+// jsdom has no layout: the geometry itself is checked by the `windows-editor-restore-*` shots of
+// scripts/ui-shots. This pins the two halves of the rule, so neither can go without the other.
+describe("editor header and the Windows caption buttons", () => {
+  it("the shell publishes the strip and a narrow editor puts its bar below it", () => {
+    const shell = readFileSync(resolve("src/screens/Shell.svelte"), "utf8");
+    const editor = readFileSync(resolve("src/screens/EntryEditor.svelte"), "utf8");
+    expect(shell).toMatch(/\.windows \.detail \{[^}]*--inset-right:[^}]*--caption-height: 32px;/s);
+    expect(editor).toContain("container-type: inline-size");
+    expect(editor).toMatch(/@container \(max-width: 640px\) \{.*?padding-top: calc\(var\(--caption-height, 0px\)/s);
+  });
+});
+
 // ---- untranslated text -------------------------------------------------------------------
 
 describe("no_untranslated_text_nodes_in_svelte_files", () => {

@@ -12,6 +12,8 @@
   import { sync } from "../lib/stores/sync.svelte";
   import { settings } from "../lib/stores/settings.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
+  import Banner from "../lib/ui/Banner.svelte";
+  import Card from "../lib/ui/Card.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Modal from "../lib/ui/Modal.svelte";
 
@@ -106,31 +108,35 @@
 
 {#if found.count > 0 || found.unavailable.length > 0 || failed}
   <section data-testid="displaced-copies">
-    <h2>{t("Retained vault copies")}</h2>
     {#if failed}
-      <p role="alert" data-testid="displaced-unavailable">{t("Retained copies could not be checked.")}</p>
-    {/if}
-    {#if found.count > 0}
-      <p role="status">{t("Retained copies: %@", [String(found.count)])}</p>
-      <p>{t("Review these copies in the folder shown. MyPass never deletes competing copies automatically.")}</p>
-      <ul>
-        {#each found.copies as copy (`${copy.location}/${copy.name}`)}
-          <li>
-            <span class="where">{place(copy.location)}</span>
-            <span>{copy.kind === "displaced" ? t("Competing copy") : t("Replacement working copy")}</span>
-            <span class="name">{copy.name}</span>
-            {#if copy.bytes !== null}<span class="size">{formatBytes(copy.bytes)}</span>{/if}
-            {#if canDelete(copy)}
-              <Button variant="danger" aria-label={`${t("Delete")}: ${copy.name}`} disabled={busy} onclick={() => (deleting = copy)}>
-                {t("Delete")}
-              </Button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      <Banner><p role="alert" data-testid="displaced-unavailable">{t("Retained copies could not be checked.")}</p></Banner>
     {/if}
     {#if found.unavailable.length > 0}
-      <p role="alert" data-testid="displaced-unavailable">{t("Retained copies could not be checked in: %@", [found.unavailable.map(place).join(", ")])}</p>
+      <Banner><p role="alert" data-testid="displaced-unavailable">{t("Retained copies could not be checked in: %@", [found.unavailable.map(place).join(", ")])}</p></Banner>
+    {/if}
+    {#if found.count > 0}
+      <Card heading={t("Retained vault copies")} level={2} note={t("Review these copies in the folder shown. MyPass never deletes competing copies automatically.")}>
+        {#snippet actions()}<span class="count" role="status">{t("Retained copies: %@", [String(found.count)])}</span>{/snippet}
+        <ul>
+          {#each found.copies as copy (`${copy.location}/${copy.name}`)}
+            <li>
+              <div class="about">
+                <span class="name">{copy.name}</span>
+                <span class="details">
+                  <span>{copy.kind === "displaced" ? t("Competing copy") : t("Replacement working copy")}</span>
+                  <span>{place(copy.location)}</span>
+                  {#if copy.bytes !== null}<span>{formatBytes(copy.bytes)}</span>{/if}
+                </span>
+              </div>
+              {#if canDelete(copy)}
+                <Button variant="danger" size="small" aria-label={`${t("Delete")}: ${copy.name}`} disabled={busy} onclick={() => (deleting = copy)}>
+                  {t("Delete")}
+                </Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </Card>
     {/if}
   </section>
 {/if}
@@ -146,29 +152,31 @@
 {/if}
 
 <style>
-  h2 {
-    margin: 18px 0 4px;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  ul {
-    margin: 8px 0;
-    padding: 0;
-    list-style: none;
+  .count {
+    color: var(--text-2);
+    font-size: var(--font-size-xs);
   }
   li {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    padding: 4px 0;
-    border-bottom: var(--sep);
+    align-items: center;
+    gap: var(--space-6);
+    padding: 9px 14px;
   }
-  .name {
-    flex: 1 1 16em;
-    color: var(--text-2);
+  .about {
+    flex: 1;
+    min-width: 0;
+  }
+  .name,
+  .details {
+    display: block;
     overflow-wrap: anywhere;
   }
-  .size {
+  .details {
     color: var(--text-2);
+    font-size: var(--font-size-sm);
+  }
+  .details span + span::before {
+    content: "\00b7";
+    margin: 0 6px;
   }
 </style>

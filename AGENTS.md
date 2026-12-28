@@ -376,6 +376,11 @@ change is done.
   The Security badge counts the flagged logins.
   Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
   controls); colours, radii and spacing come only from the tokens in `src/app.css`.
+  The editors, settings panes, unlock screens, dialogs and the tray panel are built from the same primitives.
+  On Windows a narrow editor header starts below the caption buttons (`--caption-height` from `Shell.svelte`,
+  pinned by `src/scaffold.test.ts`; the `windows-editor-restore-*` shots check the geometry).
+  Settings → Browser holds the passkey proxy toggle and folds diagnostics: a browser's last report opens by
+  itself when it names something to fix, and a failed or stale registration is shown above the fold.
   `browser_proposal_take` is the one command that hands a browser's proposed password to the webview, once, after
   the user opened the proposal; like typed input it may land in an encrypted editor draft. `browser_status` never
   returns a secret or a hash.

@@ -63,9 +63,10 @@
   }
   .cell {
     padding: 4px 0;
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--radius);
     background: transparent;
+    color: var(--text);
     font-size: 18px;
     line-height: 1.3;
   }
@@ -73,8 +74,8 @@
     background: var(--hover);
   }
   .cell[aria-pressed="true"] {
-    border-color: var(--accent);
-    background: var(--selected);
+    background: var(--selected-tint);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
   }
   .free {
     display: flex;
@@ -82,13 +83,16 @@
     gap: 8px;
   }
   .text {
-    width: 64px;
-    padding: 4px 8px;
-    border: 1px solid var(--control-border);
+    box-sizing: border-box;
+    width: 56px;
+    min-height: var(--field-height);
+    padding: 0 8px;
+    border: 0;
     border-radius: var(--radius);
     background: var(--control-bg);
+    box-shadow: 0 0 0 1px var(--control-border);
     color: var(--text);
     text-align: center;
-    font-size: 16px;
+    font-size: var(--font-size-lg);
   }
 </style>

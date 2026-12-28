@@ -126,6 +126,15 @@ export const appShots = [
     { name: `windows-editor-restore-${lang}-${width}`, at: `os=windows&lang=${lang}`, size: { width, height: 600 }, run: then(deletedUnderEditor, barIsFree) }
   ))),
   { name: "websites-sheet", run: then(open("GitHub"), async (page) => { await button(page, "Change…").click(); await page.getByRole("dialog").waitFor(); }) },
+  { name: "history-value", run: async (page) => { await open("GitHub")(page); await more(page, /^History/); await page.getByRole("dialog").getByRole("button", { name: /^Show/ }).first().click(); } },
+  { name: "history-restore", run: async (page) => { await open("GitHub")(page); await more(page, /^History/); await button(page, "Restore this version").click(); } },
+  { name: "detail-passkey-open", run: async (page) => { await open("GitHub")(page); await page.locator("article.detail").getByRole("button", { name: /passkey|^Show/i }).first().click(); await page.getByRole("region", { name: "Passkey" }).waitFor(); } },
+  { name: "editor-keyboard-focus", run: then(edit("GitHub"), async (page) => { for (let i = 0; i < 4; i++) await page.keyboard.press("Tab"); }) },
+  ...["uk", "de"].flatMap((lang) => [
+    { name: `lang-${lang}-pairing`, at: `lang=${lang}`, size: SMALL, run: async (page) => { await page.evaluate(() => window.lab.pair()); await page.getByRole("dialog").waitFor(); } },
+    { name: `lang-${lang}-proposal`, at: `lang=${lang}`, size: SMALL, run: async (page) => { await page.evaluate(() => window.lab.propose()); await page.getByRole("dialog").waitFor(); } },
+    { name: `lang-${lang}-create`, at: `lang=${lang}&session=noVault&recents=none`, size: SMALL, run: async (page) => { await page.locator(".btn.primary").first().click(); await page.getByRole("dialog").waitFor(); } },
+  ]),
   { name: "group-editor", run: plus("New Group") },
 
   // Tools and dialogs.
@@ -141,10 +150,22 @@ export const appShots = [
     { name: `settings-${pane}`, at: "window=settings", hash: `#/settings/${pane}`, size: SETTINGS },
     ...(["vault", "security", "browser"].includes(pane) ? [{ name: `settings-${pane}-tall`, at: "window=settings", hash: `#/settings/${pane}`, size: { width: 640, height: 1500 } }] : []),
   ]),
+  ...["uk", "ru", "de"].flatMap((lang) => ["general", "vault", "security", "browser", "about"].map((pane) => (
+    { name: `settings-${pane}-${lang}`, at: `window=settings&lang=${lang}`, hash: `#/settings/${pane}`, size: { width: 640, height: 900 } }
+  ))),
+  ...["general", "vault", "browser"].map((pane) => ({ name: `settings-${pane}-trouble`, at: "window=settings&trouble=1", hash: `#/settings/${pane}`, size: { width: 640, height: 1100 } })),
+  { name: "settings-browser-windows", at: "window=settings&os=windows", hash: "#/settings/browser", size: { width: 640, height: 1200 }, run: (page) => page.locator("details.diagnostics summary").click() },
+  { name: "settings-browser-help", at: "window=settings", hash: "#/settings/browser", size: SETTINGS, run: (page) => button(page, "Connect a browser").click() },
+  { name: "settings-restore-backup", at: "window=settings", hash: "#/settings/vault", size: SETTINGS, run: (page) => button(page, "Restore…").first().click() },
+  { name: "settings-revoke-browser", at: "window=settings", hash: "#/settings/browser", size: SETTINGS, run: (page) => page.getByRole("button", { name: /^Revoke: Google/ }).click() },
+  { name: "settings-move-vault", at: "window=settings", hash: "#/settings/vault", size: SETTINGS, run: async (page) => { await button(page, "Choose folder…").click(); await page.getByRole("dialog").waitFor(); } },
+  { name: "settings-touch-id-confirm", at: "window=settings&device=off", hash: "#/settings/security", size: SETTINGS, run: async (page) => { await page.getByRole("switch", { name: "Unlock using Touch ID" }).click(); await page.getByRole("dialog").waitFor(); } },
   { name: "settings-locked", at: "window=settings&session=locked", size: SETTINGS },
 
   // The tray panel. It has no search: locked and unlocked are its only states.
   { name: "tray-unlocked", at: "window=tray-panel", size: TRAY },
+  { name: "tray-unlocked-windows", at: "window=tray-panel&os=windows", size: TRAY },
+  ...["uk", "ru", "de"].map((lang) => ({ name: `tray-locked-${lang}`, at: `window=tray-panel&session=locked&device=touchId&lang=${lang}`, size: TRAY })),
   { name: "tray-locked", at: "window=tray-panel&session=locked", size: TRAY },
   { name: "tray-locked-touch-id", at: "window=tray-panel&session=locked&device=touchId", size: TRAY },
 ];

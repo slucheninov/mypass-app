@@ -16,6 +16,9 @@
   import { settings } from "../lib/stores/settings.svelte";
   import { toasts } from "../lib/stores/toasts.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import AppIcon from "../lib/ui/AppIcon.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
+  import type { IconName } from "../lib/ui/icons";
   import ToastHost from "../lib/ui/ToastHost.svelte";
   import About from "./settings/About.svelte";
   import Appearance from "./settings/Appearance.svelte";
@@ -26,6 +29,14 @@
 
   const PANES = ["General", "Vault", "Security", "Browser", "Appearance", "About"] as const;
   type Pane = (typeof PANES)[number];
+  const ICONS: Record<Pane, IconName> = {
+    General: "gear",
+    Vault: "vault",
+    Security: "security",
+    Browser: "browser",
+    Appearance: "appearance",
+    About: "info",
+  };
   const PREF_KEY = "layout.settingsPane";
 
   function label(pane: Pane): string {
@@ -103,7 +114,7 @@
           onclick={() => choose(pane)}
           onkeydown={(e) => onkeydown(e, index)}
         >
-          {label(pane)}
+          <span class="tab-icon"><Icon name={ICONS[pane]} size={15} /></span>{label(pane)}
         </button>
       {/each}
     </div>
@@ -129,6 +140,7 @@
   </div>
 {:else if session.loaded}
   <section class="locked" data-testid="settings-locked" aria-labelledby="settings-locked-text">
+    <AppIcon size={64} />
     <p id="settings-locked-text">
       {session.status.state === "locked" ? t("MyPass is locked. Unlock it to change settings.") : t("Open or create a vault to change settings.")}
     </p>
@@ -144,29 +156,41 @@
   .settings {
     display: flex;
     height: 100vh;
-    background: var(--bg);
+    background: var(--canvas);
     color: var(--text);
   }
   .panes {
     flex: none;
-    width: 170px;
-    padding: var(--space-6) var(--space-4);
+    box-sizing: border-box;
+    width: 184px;
+    padding: var(--space-6) var(--space-5);
+    overflow-y: auto;
     border-right: var(--sep);
     background: var(--sidebar-bg);
   }
   [role="tablist"] {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--space-1);
   }
   [role="tab"] {
-    min-height: var(--row-height);
-    padding: var(--space-3) var(--space-5);
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-height: 32px;
+    padding: var(--space-2) 9px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
     color: inherit;
     text-align: left;
+    overflow-wrap: anywhere;
+    transition: background-color var(--motion-fast);
+  }
+  .tab-icon {
+    display: flex;
+    flex: none;
+    color: var(--accent);
   }
   [role="tab"]:hover {
     background: var(--hover);
@@ -179,7 +203,16 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
-    padding: var(--space-7) 28px 28px;
+    padding: var(--space-7) var(--space-8) var(--space-8);
+  }
+  /* The focus ring of the scrolling pane stays inside it, or the window edge cuts it. */
+  .content:focus-visible {
+    outline-offset: -2px;
+  }
+  /* Not the backdrop of a dialog a pane opens: that one covers the window. */
+  .content > :global(*:not(.backdrop)) {
+    max-width: var(--content-width);
+    margin-inline: auto;
   }
   .locked {
     flex: 1;
@@ -187,8 +220,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--space-5);
-    padding: 28px;
+    gap: var(--space-6);
+    padding: var(--space-8);
     text-align: center;
   }
   .locked p {
@@ -196,8 +229,11 @@
     max-width: 360px;
   }
   h1 {
-    margin: 0 0 var(--space-5);
-    font-size: 18px;
-    font-weight: 600;
+    margin: 0 0 var(--space-6);
+    padding: 0 14px;
+    font-size: var(--font-size-title);
+    font-weight: 650;
+    letter-spacing: -0.2px;
+    line-height: 1.25;
   }
 </style>

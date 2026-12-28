@@ -63,7 +63,7 @@
   }
 </script>
 
-<Modal open={true} title={t("Connect a browser")} {onclose}>
+<Modal open={true} title={t("Connect a browser")} width={520} {onclose}>
   <div class="help" use:webLinks>
     <ol class="steps" aria-label={t("Connect a browser")}>
       <li>{t("Install the extension: in chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder, or install the store build.")}</li>
@@ -121,20 +121,23 @@
     font-weight: 600;
   }
   h3 {
-    font-size: 14px;
+    margin-top: var(--space-8);
+    font-size: var(--font-size-lg);
   }
   h4 {
-    font-size: 13px;
+    font-size: var(--font-size-md);
   }
   p,
   ol {
     margin: 6px 0;
+    line-height: 1.5;
   }
   ol {
     padding-left: 20px;
   }
   .note {
     color: var(--text-2);
+    font-size: var(--font-size-sm);
   }
   code {
     user-select: text;
