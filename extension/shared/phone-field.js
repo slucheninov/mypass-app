@@ -241,14 +241,32 @@ var mypassPhoneField = (() => {
     return phone.national(shown || phone.code) || raw;
   }
 
-  // The dialling-code control of the phone field `node`: of `fields` (`[{ node, dial, phone }]`, one
-  // section in document order) the nearest one before it with no other phone field between, else
-  // the one right after it.
+  // A dial control belongs to the nearest adjoining phone in the DOM. A shared
+  // wrapper resolves "number, code" pairs. At equal distance, prefer "code, number".
   function dialFor(node, fields) {
     const parts = fields.filter((field) => field.dial || field.phone);
     const index = parts.findIndex((field) => field.node === node);
-    if (parts[index - 1]?.dial) return parts[index - 1].node;
-    return parts[index + 1]?.dial && !parts[index + 2]?.phone ? parts[index + 1].node : null;
+    if (index < 0) return null;
+    const distance = (one, other) => {
+      const ancestors = new Map();
+      for (let parent = one.parentElement, depth = 1; parent; parent = parent.parentElement, depth += 1) {
+        ancestors.set(parent, depth);
+      }
+      for (let parent = other?.parentElement, depth = 1; parent; parent = parent.parentElement, depth += 1) {
+        if (ancestors.has(parent)) return depth + ancestors.get(parent);
+      }
+      return Infinity;
+    };
+    const previous = parts[index - 1];
+    const next = parts[index + 1];
+    const previousDistance = previous?.dial ? distance(previous.node, node) : Infinity;
+    const nextDistance = next?.dial ? distance(next.node, node) : Infinity;
+    const canUsePrevious = previousDistance !== Infinity
+      && previousDistance <= distance(previous.node, parts[index - 2]?.phone ? parts[index - 2].node : null);
+    const canUseNext = nextDistance !== Infinity
+      && nextDistance < distance(next.node, parts[index + 2]?.phone ? parts[index + 2].node : null);
+    if (canUseNext && (!canUsePrevious || nextDistance < previousDistance)) return next.node;
+    return canUsePrevious ? previous.node : null;
   }
 
   return { isDialControl, dialFor, parse, dialValue, shownCode, numberValue };

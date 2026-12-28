@@ -185,6 +185,15 @@ test('country changes populate the dial options before the number is filled', ()
   assert.equal(doc.getElementById('phone').value, '30 123456');
 });
 
+test('a trailing dial control stays with the phone in its own wrapper', () => {
+  const doc = parseHtml('<form><div><input id="work"><select id="work-dial"></select></div>'
+    + '<div><input id="mobile"><select id="mobile-dial"></select></div></form>');
+  const parts = Array.from(doc.querySelectorAll('input, select'), (node) =>
+    ({ node, phone: node.tagName === 'INPUT', dial: node.tagName === 'SELECT' }));
+  assert.equal(phoneField.dialFor(doc.getElementById('work'), parts)?.id, 'work-dial');
+  assert.equal(phoneField.dialFor(doc.getElementById('mobile'), parts)?.id, 'mobile-dial');
+});
+
 test('the popup address fill splits the phone too', () => {
   const html = `<form>${block('')}${dialMenu([['', '-'], ['+49', '+49']])}${field('phone', 'Phone', 'tel-national', 'type="tel"')}</form>`;
   assert.deepEqual(phoneFill(html, german, false), ['+49', '30 123456']);
