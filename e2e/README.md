@@ -47,8 +47,9 @@ surfaces as an unexpected pass until its expected failure marker is removed.
   reads the geometry of the extension's closed shadow DOM and sends pointer events.
   The save-login case can open the real fallback prompt window for a pending record on Xvfb.
   Ordinary login saves and updates signal the toolbar badge. The lab checks that the worker
-  has created prompt metadata and opens the extension's real prompt UI. Some toolbar actions are
-  retried on this display and the result records the retry.
+  has created prompt metadata and opens the extension's real prompt UI. Independent submissions
+  wait for the worker's per-tab throttle to clear. A toolbar fill uses one credential selection,
+  and passkey sheet clicks wait for stable visibility in the renderer.
 - The expired-window case moves `Date.now` of the extension's service worker forward by two
   minutes. Every other automatic-code case runs in real time. The absence of a fill is checked
   after 1.3 s, longer than the longest wait of the page script.

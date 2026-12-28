@@ -324,7 +324,7 @@ export async function closedButtons(cdp, scope) {
         returnByValue: true,
       });
       await cdp.send('Runtime.releaseObject', { objectId: object.objectId });
-      return result.value;
+      return { ...result.value, backendNodeId: button.backendNodeId };
     } catch (error) {
       // A transient retired panel can disappear between the DOM snapshot and the query.
       if (!/node|context|object/i.test(error.message)) throw error;
@@ -333,9 +333,69 @@ export async function closedButtons(cdp, scope) {
   })).then(values => values.filter(button => button?.visible));
 }
 
-export async function shadowClick(browser, scope, label) {
+export async function shadowClick(browser, scope, label, { stableVisibility = false } = {}) {
+  const deadline = Date.now() + 3500;
   const button = await until(`shadow control ${label}`, async () =>
     (await closedButtons(browser.pageCdp, scope)).find(button =>
       !button.disabled && (label.test(button.label) || label.test(button.text) || label.test(button.className))));
-  await browser.page.mouse.click(button.x, button.y);
+  const point = stableVisibility ? await waitForVisibleApproval(browser.pageCdp, button, Math.max(0, deadline - Date.now())) : button;
+  await browser.page.mouse.click(point.x, point.y);
+}
+
+async function waitForVisibleApproval(cdp, button, timeoutMs) {
+  // A mounted guard may still refuse consent. Observe the actual button in the renderer,
+  // since gaps between animation frames can reset the 500 ms stability window.
+  const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: button.backendNodeId });
+  try {
+    const { result } = await cdp.send('Runtime.callFunctionOn', {
+      objectId: object.objectId,
+      functionDeclaration: `function (timeoutMs) {
+        const node = this;
+        const host = node.getRootNode().host;
+        return new Promise(resolve => {
+          let visible = false, stableSince, lastFrame, geometry, animation;
+          const observer = new IntersectionObserver(([entry]) => {
+            visible = entry.isVisible === true;
+            if (!visible) stableSince = undefined;
+          }, { trackVisibility: true, delay: 100 });
+          observer.observe(node);
+          const finish = point => {
+            clearTimeout(timeout);
+            cancelAnimationFrame(animation);
+            observer.disconnect();
+            resolve(point);
+          };
+          const timeout = setTimeout(() => finish(null), timeoutMs);
+          function sample(at) {
+            if (!node.isConnected) { finish(null); return; }
+            const rect = node.getBoundingClientRect();
+            const sheet = host.getBoundingClientRect();
+            const next = [rect.x, rect.y, rect.width, rect.height, sheet.x, sheet.y, sheet.width, sheet.height];
+            if (!visible || document.hidden) stableSince = undefined;
+            else if (stableSince === undefined || at - lastFrame > 100 ||
+                next.some((value, i) => Math.abs(value - geometry[i]) > 1)) {
+              geometry = next;
+              stableSince = at;
+            } else if (at - stableSince >= 500) {
+              const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+              if (document.elementFromPoint(x, y) === host && node.contains(node.getRootNode().elementFromPoint(x, y))) {
+                finish({ x, y });
+                return;
+              }
+            }
+            lastFrame = at;
+            animation = requestAnimationFrame(sample);
+          }
+          animation = requestAnimationFrame(sample);
+        });
+      }`,
+      arguments: [{ value: timeoutMs }],
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (!result.value) throw new Error('Timed out waiting for a stably visible passkey approval control');
+    return result.value;
+  } finally {
+    await cdp.send('Runtime.releaseObject', { objectId: object.objectId });
+  }
 }

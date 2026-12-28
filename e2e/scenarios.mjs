@@ -82,27 +82,16 @@ export function scenarios(browser, bridge, artifact) {
       await page.locator('[data-mypass-inline-icon]').count() > 0);
     const readFields = () => page.locator('input').evaluateAll(nodes => nodes.map(node => node.value));
     const relevant = await readFields();
-    for (let attempt = 1; attempt <= 4; attempt++) {
-      const popup = await browser.popup(options);
-      const cursor = bridge.events.length;
-      await popup.click('#list li .credential-title', row);
-      const applied = await until('the real popup selection to change a form control', async () => {
-        const notified = bridge.events.slice(cursor).some(event => event.event === 'credentialFilled');
-        if (!notified) return false;
-        const actual = await readFields();
-        return actual.some((value, i) => value !== relevant[i]);
-      }, 1100).catch(error => {
-        if (!error.message.startsWith('Timed out waiting for')) throw error;
-        return false;
-      });
-      if (applied) {
-        if (attempt > 1) browser.warnings.push(`Lab repeated the real toolbar gesture ${attempt - 1} time(s) before a field changed.`);
-        await until('the filled popup to close', async () => !await browser.popupTarget());
-        return;
-      }
-      await browser.closePopup();
-    }
-    throw new Error('Four real toolbar selections did not change any expected form control');
+    const popup = await browser.popup(options);
+    const cursor = bridge.events.length;
+    await popup.click('#list li .credential-title', row);
+    await until('the real popup selection to change a form control', async () => {
+      const notified = bridge.events.slice(cursor).some(event => event.event === 'credentialFilled');
+      if (!notified) return false;
+      const actual = await readFields();
+      return actual.some((value, i) => value !== relevant[i]);
+    }, 1100);
+    await until('the filled popup to close', async () => !await browser.popupTarget());
   }
 
   async function capturePopup(id, popup) {
@@ -302,7 +291,17 @@ export function scenarios(browser, bridge, artifact) {
     });
   }
 
-  let lastLoginSubmit = 0;
+  async function waitForLoginSubmitSlot() {
+    // These fixtures share one tab. Wait for the worker's actual claim to expire;
+    // time spent preparing and delivering the previous click is variable.
+    await until('the previous login submission to leave the worker throttle', () =>
+      browser.worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab) return false;
+        const claim = loginSubmitClaims.get(tab.id);
+        return !claim || Date.now() - claim.at >= LOGIN_COMPARE_INTERVAL_MS;
+      }));
+  }
   async function submitLogin(host, password, expectedPrompt = true, path = '/save-inline', username = 'alice', prepare) {
     await go(path, host);
     await page.locator('#pass').focus();
@@ -316,10 +315,7 @@ export function scenarios(browser, bridge, artifact) {
     }
     if (prepare) await prepare();
     await page.locator('#pass').fill(change ? credentials.pass : password);
-    // Independent cases share a tab. Exercise each outside the compare throttle, except the
-    // repeated-submission tests which explicitly issue multiple attempts from one gesture.
-    await sleep(Math.max(0, 2550 - (Date.now() - lastLoginSubmit)));
-    lastLoginSubmit = Date.now();
+    await waitForLoginSubmitSlot();
     const previous = await browser.worker.evaluate(async () => {
       const records = (await chrome.storage.session.get('pendingPrompts')).pendingPrompts || [];
       return records.filter(record => record.kind === 'saveLogin').map(record => record.id);
@@ -470,8 +466,7 @@ export function scenarios(browser, bridge, artifact) {
     await until('the extension initialized on the password control', () => inlineIcon(page, field));
     await page.locator('#user').fill('alice');
     await field.fill(password);
-    await sleep(Math.max(0, 2550 - (Date.now() - lastLoginSubmit)));
-    lastLoginSubmit = Date.now();
+    await waitForLoginSubmitSlot();
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.locator('#submitted').waitFor();
   }
@@ -1015,10 +1010,8 @@ export function scenarios(browser, bridge, artifact) {
         return await browser.popupTarget() ? 'popup' : null;
       }, 3000);
       if (target === 'sheet') {
-        // The real sheet requires a continuous 500 ms fresh visibility sample before consent.
-        await sleep(650);
         if (options.screenshot) await page.screenshot({path: artifact(options.screenshot)});
-        await shadowClick(browser, 'page-sheet', label);
+        await shadowClick(browser, 'page-sheet', label, { stableVisibility: true });
       } else {
         const popup = await browser.popup({open: false});
         await popup.click(options.popupSelector, options.popupText);
