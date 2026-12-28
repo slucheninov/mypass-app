@@ -50,6 +50,7 @@ pub struct BridgeDeps {
 /// Built once per request and handed to the handler.
 pub(crate) struct Ctx<'a> {
     pub deps: &'a BridgeDeps,
+    pub automatic_totp: &'a fill::AutomaticTotpGrants,
     pub throttle: &'a UnlockThrottle,
     /// Qualifies page offers and save cards with the issuing bridge instance.
     instance_nonce: uuid::Uuid,
@@ -77,6 +78,7 @@ pub struct BridgeService {
     deps: BridgeDeps,
     instance_nonce: uuid::Uuid,
     throttle: Arc<UnlockThrottle>,
+    automatic_totp: fill::AutomaticTotpGrants,
     last_unlock_request: Mutex<Option<Duration>>,
 }
 
@@ -103,6 +105,7 @@ impl BridgeService {
             throttle: Arc::new(UnlockThrottle::new(Arc::clone(&deps.scheduler))),
             instance_nonce: uuid::Uuid::new_v4(),
             deps,
+            automatic_totp: fill::AutomaticTotpGrants::default(),
             last_unlock_request: Mutex::new(None),
         })
     }
@@ -161,6 +164,7 @@ impl BridgeService {
             now: self.deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
+            automatic_totp: &self.automatic_totp,
             instance_nonce: self.instance_nonce,
         }
     }
@@ -186,6 +190,7 @@ impl BridgeService {
             now: deps.scheduler.wall_now(),
             last_unlock_request: &self.last_unlock_request,
             throttle: &self.throttle,
+            automatic_totp: &self.automatic_totp,
             instance_nonce: self.instance_nonce,
         };
         let response = Self::dispatch(&ctx, &mut request, unlocked_incarnation);
@@ -262,9 +267,13 @@ impl BridgeService {
                 address_id,
                 ..
             } => fill::fill_person(ctx, id, url, address_id.as_deref()),
-            Request::FillCredential { id, url, .. } => fill::fill_credential(ctx, id, url),
+            Request::FillCredential {
+                id, url, pairing, ..
+            } => fill::fill_credential(ctx, id, url, pairing.as_deref()),
             Request::GetTotp { id, url, .. } => fill::get_totp(ctx, id, url),
-            Request::GetAutomaticTotp { id, url, .. } => fill::get_automatic_totp(ctx, id, url),
+            Request::GetAutomaticTotp {
+                id, url, pairing, ..
+            } => fill::get_automatic_totp(ctx, id, url, pairing.as_deref()),
             Request::ProposeSaveLogin {
                 url,
                 username,
