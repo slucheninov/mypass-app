@@ -187,6 +187,29 @@ pub(super) fn is_protected(value: Option<&str>) -> bool {
     value == Some("True")
 }
 
+/// Measures the element depth below the node that will write these preserved subtrees.
+/// Save validation handles malformed or unsafe XML separately.
+pub(crate) fn extras_depth(extras: &[crate::RawXml]) -> usize {
+    let mut deepest = 0;
+    for extra in extras {
+        let mut reader = Reader::from_str(&extra.0);
+        let mut depth = 0usize;
+        while let Ok(event) = reader.read_event() {
+            match event {
+                Event::Start(_) => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                Event::Empty(_) => deepest = deepest.max(depth + 1),
+                Event::End(_) => depth = depth.saturating_sub(1),
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+    }
+    deepest
+}
+
 /// Extras cannot escape their containing element or consume protected-value keystream.
 pub(crate) fn validate_extras(
     extras: &[crate::RawXml],

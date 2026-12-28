@@ -648,13 +648,9 @@ impl VaultSession {
         Ok(db.check_size_within(self.0.size_limit.load(Ordering::Relaxed))?)
     }
 
-    /// Whether a merge into `live` can be saved and opened again.
-    pub(crate) fn check_merged(
-        &self,
-        merged: &Database,
-        live: &Database,
-    ) -> Result<(), SessionError> {
-        merged.check_edit_depth(live)?;
+    /// Whether the result of a merge can be saved and opened again.
+    pub(crate) fn check_merged(&self, merged: &Database) -> Result<(), SessionError> {
+        merged.check_xml_depth()?;
         self.check_size(merged)
     }
 
@@ -1276,7 +1272,7 @@ impl VaultSession {
                 Some(bytes) => {
                     let kept = Database::open(bytes, &password)?;
                     let merged = crate::saving::reconcile(&kept, &disk_db, base.as_ref());
-                    Some(match self.check_merged(&merged, &kept) {
+                    Some(match self.check_merged(&merged) {
                         Ok(()) => Restored::Merged(merged),
                         // Refusing the unlock would shut the user out of both versions.
                         Err(_) => Restored::Unmerged(kept),

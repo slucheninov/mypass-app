@@ -650,7 +650,7 @@ impl VaultSession {
         let dirty = inner.is_dirty();
         let (next, changed, on_disk) = if dirty {
             let merged = reconcile(live, remote, inner.disk_meta.as_ref());
-            if let Err(e) = self.check_merged(&merged, live) {
+            if let Err(e) = self.check_merged(&merged) {
                 inner.file = Some(known);
                 return Err(e);
             }
@@ -2219,6 +2219,32 @@ mod tests {
             .unwrap();
         f.session.flush().unwrap();
         assert_ne!(fs::read(&f.path).unwrap(), disk);
+    }
+
+    #[test]
+    fn a_merge_must_fit_even_if_the_live_vault_is_already_too_deep() {
+        let f = setup();
+        f.add("mine").unwrap();
+        // Model a live vault whose preserved XML makes it too deep to write back.
+        f.session
+            .touch(|db, _| {
+                db.meta.extra.push(mypass_kdbx::RawXml(format!(
+                    "{}<Leaf/>{}",
+                    "<Extra>".repeat(98),
+                    "</Extra>".repeat(98)
+                )));
+            })
+            .unwrap();
+        external_add(&f.path, "theirs", T0);
+        let disk = fs::read(&f.path).unwrap();
+
+        assert_eq!(
+            f.session.check_external_change(),
+            Err(SessionError::InvalidInput("XML depth".into()))
+        );
+        assert_eq!(f.state(), SaveState::Failed);
+        assert_eq!(f.titles(), v(&["first", "mine"]));
+        assert_eq!(fs::read(&f.path).unwrap(), disk);
     }
 
     #[test]

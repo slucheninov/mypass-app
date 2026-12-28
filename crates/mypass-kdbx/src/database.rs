@@ -234,39 +234,57 @@ fn validate_model(g: &Group, depth: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 impl Database {
+    /// Checks the depth of the XML this model would write, including preserved elements.
+    pub fn check_xml_depth(&self) -> Result<()> {
+        ensure_xml_depth(self.xml_depth())
+    }
+
     /// Refuses an edit after which the XML elements would nest deeper than the reader accepts.
     /// Imported groups may leave no room for an entry or its history below them, and the save
     /// would only fail later, with the edit already live. A vault that is already too deep
     /// accepts edits that do not deepen it.
     pub fn check_edit_depth(&self, previous: &Self) -> Result<()> {
-        let next = group_xml_depth(&self.root, ROOT_GROUP_DEPTH);
-        if next > crate::format::limits::MAX_XML_DEPTH
-            && next > group_xml_depth(&previous.root, ROOT_GROUP_DEPTH)
-        {
-            return Err(KdbxError::InvalidOperation("XML depth".into()));
-        }
-        Ok(())
+        let next = self.xml_depth();
+        ensure_xml_depth(next).or_else(|error| {
+            if next <= previous.xml_depth() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
     }
+
+    fn xml_depth(&self) -> usize {
+        group_xml_depth(&self.root, ROOT_GROUP_DEPTH)
+            .max(2 + crate::format::xml::extras_depth(&self.meta.extra))
+    }
+}
+fn ensure_xml_depth(depth: usize) -> Result<()> {
+    if depth > crate::format::limits::MAX_XML_DEPTH {
+        return Err(KdbxError::InvalidOperation("XML depth".into()));
+    }
+    Ok(())
 }
 /// `KeePassFile/Root/Group`.
 const ROOT_GROUP_DEPTH: usize = 3;
 /// The deepest element the model writes for a node at `depth` itself: `Times` and `String` have
 /// children, and custom data adds `CustomData/Item/Key`.
-fn node_xml_depth(depth: usize, custom_data: &[CustomDataItem]) -> usize {
-    depth.saturating_add(if custom_data.is_empty() { 2 } else { 3 })
+fn node_xml_depth(depth: usize, custom_data: &[CustomDataItem], extra: &[crate::RawXml]) -> usize {
+    let known = if custom_data.is_empty() { 2 } else { 3 };
+    depth.saturating_add(known.max(crate::format::xml::extras_depth(extra)))
 }
 fn group_xml_depth(g: &Group, depth: usize) -> usize {
     let entries = g.entries.iter().map(|e| entry_xml_depth(e, depth + 1));
     let groups = g.groups.iter().map(|g| group_xml_depth(g, depth + 1));
     entries
         .chain(groups)
-        .fold(node_xml_depth(depth, &g.custom_data), usize::max)
+        .fold(node_xml_depth(depth, &g.custom_data, &g.extra), usize::max)
 }
 fn entry_xml_depth(e: &Entry, depth: usize) -> usize {
     e.history
         .iter()
         .map(|h| entry_xml_depth(h, depth + 2))
-        .fold(node_xml_depth(depth, &e.custom_data), usize::max)
+        .fold(node_xml_depth(depth, &e.custom_data, &e.extra), usize::max)
 }
 fn validate_times(ts: impl Iterator<Item = Timestamp>) -> Result<()> {
     for t in ts {
@@ -892,6 +910,35 @@ mod save_tests {
             );
             assert!(before.check_edit_depth(&after).is_ok(), "{case:?}: repair");
         }
+    }
+
+    #[test]
+    fn an_edit_that_moves_preserved_xml_past_the_depth_limit_is_refused() {
+        let password = SecretString::from("p");
+        let mut before = make_db();
+        let root = before.root_id();
+        let mut parent = root;
+        for _ in 0..90 {
+            let group = Group::new("parent", Timestamp(0));
+            let id = group.uuid;
+            before.add_group(parent, group, Timestamp(0)).unwrap();
+            parent = id;
+        }
+        let mut entry = Entry::new(Timestamp(0));
+        entry.extra.push(crate::RawXml(format!(
+            "{}<Leaf/>{}",
+            "<Extra>".repeat(6),
+            "</Extra>".repeat(6)
+        )));
+        let id = entry.uuid;
+        before.add_entry(root, entry, Timestamp(0)).unwrap();
+        let before = Database::open(&before.save(&password).unwrap(), &password).unwrap();
+        let mut after = before.clone();
+        after.move_entry(id, parent, Timestamp(0)).unwrap();
+        assert!(after.save(&password).is_err());
+        assert!(after.check_edit_depth(&before).is_err());
+        assert!(after.check_edit_depth(&after).is_ok());
+        assert!(before.check_edit_depth(&after).is_ok());
     }
 
     #[test]
