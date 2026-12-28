@@ -742,6 +742,23 @@ export function scenarios(browser, bridge, artifact) {
     await inline('pan', /1881/);
     return values(page, { pan: '4012888888881881', expiry: '01/35' });
   });
+  test('card-split-shadow', 'A split card can be captured and filled within an open shadow root', async () => {
+    const path = '/card-split?shadow';
+    const splitCard = { pan0: '4000', pan1: '0000', pan2: '0000', pan3: '0002', expiry: '01/35' };
+    await go(path, 'payment.test');
+    for (const [id, value] of Object.entries(splitCard)) await page.locator('#' + id).fill(value);
+    await page.getByRole('button', { name: 'Pay now', exact: true }).click();
+    await page.waitForURL('**/done');
+    await until('save-card sheet', async () =>
+      (await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save'));
+    await sleep(700);
+    await shadowClick(browser, 'page-sheet', /^Save$/);
+    await until('successful save-card acknowledgement', async () =>
+      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save'));
+    await go(path, 'payment.test');
+    await inline('pan0', /0002/);
+    return values(page, splitCard);
+  });
   test('card-cross-origin-frame', 'Card fill in a cross-origin processor iframe', async () => {
     await go('/card-frame', 'checkout.test');
     const frame = page.frameLocator('iframe');
@@ -784,6 +801,7 @@ export function scenarios(browser, bridge, artifact) {
   });
   const sections = {
     '': 'tokens', '?billing-first': 'tokens, billing first', '?labels': 'legends only', '?labels&billing-first': 'legends only, billing first',
+    '?shadow': 'open shadow root',
   };
   for (const [query, name] of Object.entries(sections)) {
     test(`identity-sections${query.replace(/\W+/g, '-')}`, `Shipping and billing stay apart (${name})`, async () => {

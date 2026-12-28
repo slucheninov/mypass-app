@@ -271,9 +271,15 @@ function fixture({ pathname, searchParams, hostname }) {
         + select('month', 'Expiry month', 'cc-exp-month', month, month === 'jan' ? 'January' : month)
         + select('year', 'Expiry year', 'cc-exp-year', year) + cvc, 'Pay now', '/done'));
     }
-    case '/card-split': return html('Checkout with split number', form('<div class="split">' + Array.from({length: 4}, (_, i) =>
-      field(`pan${i}`, `Card number ${i + 1}`, 'autocomplete="cc-number" maxlength="4" inputmode="numeric"')
-    ).join('') + '</div>' + cardExpiry + cvc, 'Pay now', '/done'));
+    case '/card-split': {
+      const checkout = form('<div class="split">' + Array.from({length: 4}, (_, i) =>
+        field(`pan${i}`, `Card number ${i + 1}`, 'autocomplete="cc-number" maxlength="4" inputmode="numeric"')
+      ).join('') + '</div>' + cardExpiry + cvc, 'Pay now', '/done');
+      if (!searchParams.has('shadow')) return html('Checkout with split number', checkout);
+      return html('Checkout in an open shadow root', '<div id="shadow"></div>', `
+        document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(
+          '<style>input{width:7em;height:32px;margin:6px}</style>' + checkout)};`);
+    }
     case '/card-amex': return html('Checkout with a 4-6-5 number', form('<p>Card number</p>'
       + boxes('pan', 3, (i) => [4, 6, 5][i], 'aria-label="Card number"') + cardExpiry + cvc, 'Pay now', '/done'));
     case '/card-duplicate': return html('Two whole card numbers', form(cardNumber
@@ -312,7 +318,11 @@ function fixture({ pathname, searchParams, hostname }) {
       const shipping = group('shipping', 'Shipping address');
       const billing = group('billing', 'Billing address');
       const same = '<label><input type="checkbox" id="same">Billing address same as shipping</label>';
-      return html('Shipping and billing', form(searchParams.has('billing-first') ? billing + same + shipping : shipping + same + billing, 'Continue'));
+      const checkout = form(searchParams.has('billing-first') ? billing + same + shipping : shipping + same + billing, 'Continue');
+      if (!searchParams.has('shadow')) return html('Shipping and billing', checkout);
+      return html('Addresses in an open shadow root', '<div id="shadow"></div>', `
+        document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(
+          '<style>input,select{width:12em;height:32px;margin:6px}label{display:block}</style>' + checkout)};`);
     }
     case '/passkey': return passkeyPage();
     case '/done': return html('Submitted', '<p id="submitted">Local form received</p>');

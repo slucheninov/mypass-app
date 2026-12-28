@@ -548,13 +548,16 @@
       onSubmit(event) {
         if (!enabled() || !isUserSubmit(event)) return;
         // Match the native form by identity so named controls cannot shadow its DOM members.
-        capture(shared.cardForm.find(document).find((group) => group.formElement === event.target));
+        const scope = event.currentTarget || document;
+        capture(shared.cardForm.find(scope).find((group) => group.formElement === event.target));
       },
       onClick(event) {
         if (!enabled() || !isTrustedActivation(event)) return;
-        const control = shared.cardForm.payControl(event.target);
-        if (!control) return;
-        const group = shared.cardForm.groupFor(document, control);
+        const scope = event.currentTarget || document;
+        const target = event.composedPath?.()[0] || event.target;
+        const control = shared.cardForm.payControl(target);
+        if (!control || control.getRootNode() !== scope) return;
+        const group = shared.cardForm.groupFor(scope, control);
         if (shared.cardForm.isPayControl(control, group)) capture(group);
       },
     };
@@ -2470,6 +2473,13 @@
     // shadow roots (up to six levels deep). Use observers for edits to discovered roots.
     // attachShadow() itself emits no mutation, so also discover roots while the tab is visible.
     let openRoots = [];
+    let cardSubmitWatcher;
+    function bindCardEvents(root, bind) {
+      if (!cardSubmitWatcher) return;
+      const method = bind ? 'addEventListener' : 'removeEventListener';
+      root[method]('submit', cardSubmitWatcher.onSubmit, true);
+      root[method]('click', cardSubmitWatcher.onClick, true);
+    }
     function fieldRoots() { return [document, ...openRoots]; }
     const rootObserver = new MutationObserver(() => {
       clearTimeout(shadowSweep);
@@ -2503,6 +2513,7 @@
       for (const root of openRoots) {
         if (!found.includes(root)) {
           bindLoginEvents(root, false);
+          bindCardEvents(root, false);
           root.removeEventListener('scroll', scheduleSync, true);
           root.removeEventListener('input', automaticCodePage.noteEdit, true);
         }
@@ -2510,6 +2521,7 @@
       for (const root of found) {
         if (!openRoots.includes(root)) {
           bindLoginEvents(root, true);
+          bindCardEvents(root, true);
           root.addEventListener('scroll', scheduleSync, true);
           root.addEventListener('input', automaticCodePage.noteEdit, true);
         }
@@ -2837,7 +2849,10 @@
       rootObserver.disconnect();
       clearTimeout(shadowSweep);
       window.clearInterval?.(shadowDiscoveryTimer);
-      for (const root of fieldRoots()) bindLoginEvents(root, false);
+      for (const root of fieldRoots()) {
+        bindLoginEvents(root, false);
+        bindCardEvents(root, false);
+      }
       for (const root of openRoots) {
         root.removeEventListener('scroll', scheduleSync, true);
         root.removeEventListener('input', automaticCodePage.noteEdit, true);
@@ -3259,7 +3274,7 @@
     document.addEventListener('click', submitWatcher.onClick, true);
     document.addEventListener('keydown', submitWatcher.onKeydown, true);
     if (runsHere('cardCapture')) {
-      const cardSubmitWatcher = createCardSubmitWatcher({
+      cardSubmitWatcher = createCardSubmitWatcher({
         document,
         send: (message) => sendRuntimeMessage(message, () => { void chrome.runtime.lastError; }),
         enabled: () => autofillSettingsReady && cardSettings.on()
@@ -3267,8 +3282,7 @@
         isUserSubmit,
         wasFilled: (node, digits) => cardFilledNumbers.get(node) === digits,
       });
-      document.addEventListener('submit', cardSubmitWatcher.onSubmit, true);
-      document.addEventListener('click', cardSubmitWatcher.onClick, true);
+      bindCardEvents(document, true);
     }
     // Every value typed or filled into a password field, so a later reveal is recognised.
     document.addEventListener('input', (event) => passwordFieldMemory.observe(event.target), true);
