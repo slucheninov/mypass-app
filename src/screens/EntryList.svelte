@@ -40,10 +40,9 @@
   const query = $derived(entries.query);
   const searching = $derived(query.search !== "");
   const inDeletedScope = $derived(query.scope.kind === "category" && query.scope.category === "deleted");
-  // Both the view the user is in and the one the rows came from: until the new list arrives the
-  // rows are still those of the previous view, which can be Deleted.
+  // The pending list can replace rows from another view or remove a login deleted in this view.
   const isCodes = (scope: typeof query.scope | null) => scope?.kind === "category" && scope.category === "codes";
-  const showCodes = $derived(isCodes(query.scope) && isCodes(entries.itemsScope));
+  const showCodes = $derived(!entries.loading && isCodes(query.scope) && isCodes(entries.itemsScope));
   const codes = createLiveCodes((ids) => api.entryTotps(ids));
   const inSecurityScope = $derived(navigation.scope.kind === "category" && navigation.scope.category === "security");
   const selectedId = $derived(navigation.selectedId);

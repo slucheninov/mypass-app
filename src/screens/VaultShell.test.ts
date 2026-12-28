@@ -211,6 +211,29 @@ describe("codes view", () => {
     expect(JSON.stringify(asked(fake).map((c) => c.args))).not.toContain("e-bin");
   });
 
+  it("hides_a_removed_rows_code_while_refreshing_the_codes_view", async () => {
+    const { fake } = await open();
+    navigation.setScope(codes);
+    await waitFor(() => expect(screen.getByTestId("row-code").textContent).toContain("123 456"));
+    const answer = fake.handlers.entryList;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    fake.handlers.entryList = async (args) => {
+      await gate;
+      return answer(args);
+    };
+    const login = fake.state.entries.find((entry) => entry.summary.id === "e-github")!;
+    login.summary.inRecycleBin = true;
+    login.summary.groupId = BIN_GROUP_ID;
+    try {
+      await fake.emit("vaultChanged", null);
+      expect(document.body.textContent).not.toContain("123 456");
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(screen.queryByTestId("row-code")).toBeNull());
+  });
+
   it("codes_stop_and_go_while_the_window_is_hidden_and_come_back_with_it", async () => {
     fakeTime();
     const { fake } = await open();

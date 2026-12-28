@@ -370,9 +370,9 @@ change is done.
   last one the Windows caption buttons. The banners sit at the bottom edge for the same reason.
   `VaultFooter` (Deleted, Lock, Settings) sits under the sidebar, or under the list while the sidebar is
   hidden. Below 900 px the sidebar hides by itself without changing the stored choice.
-  List rows carry only what `EntrySummary` holds: for a card the last four digits, brand, expiry and holder,
-  never the number or the CVV. Live codes in the Codes view come from
-  `entry_totps`, one request for the visible rows (the detail uses `entry_totp`), so the TOTP secret stays
+  List rows carry only what `EntrySummary` holds: for a card the last four digits, brand, parsed
+  expiry and unprotected holder. Live codes in the Codes view come from
+  `entry_totps`, in batches of up to 256 visible rows (the detail uses `entry_totp`), so the TOTP secret stays
   in Rust. Polling stops while the window is hidden and a code goes at the expiry the backend names.
   The Security badge counts the flagged logins.
   Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
