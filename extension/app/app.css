@@ -1,8 +1,8 @@
 body {
   margin: 0;
-  background: var(--mp-bg);
+  background: var(--canvas);
   color: var(--mp-text);
-  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: var(--font-size-md)/var(--line-height) var(--font);
 }
 
 main {
@@ -20,7 +20,7 @@ p.panel-helper {
 
 .btn-secondary {
   box-sizing: border-box;
-  height: var(--mp-control-height, 32px);
+  min-height: var(--field-height);
   font-family: inherit;
   font-size: var(--mp-control-font, 13px);
   font-weight: var(--mp-control-weight, 600);
@@ -39,8 +39,9 @@ p.panel-helper {
 
 #page-settings {
   display: flex;
-  gap: 24px;
+  gap: var(--space-8);
   align-items: flex-start;
+  overflow-wrap: anywhere;
 }
 
 #settings-nav {
@@ -48,6 +49,9 @@ p.panel-helper {
   flex-direction: column;
   gap: 2px;
   width: 190px;
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--sidebar-bg);
   flex-shrink: 0;
 }
 
@@ -58,14 +62,14 @@ p.panel-helper {
   color: var(--mp-text);
   background: transparent;
   border: 0;
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: var(--radius-row);
+  padding: var(--space-4);
   cursor: pointer;
 }
 
 #settings-nav button[aria-current="page"] {
   background: var(--mp-accent-soft);
-  color: var(--mp-blue);
+  color: var(--text);
 }
 
 #settings-panes {
@@ -74,7 +78,7 @@ p.panel-helper {
 }
 
 .settings-section h2 {
-  font-size: 17px;
+  font-size: var(--font-size-lg);
   margin: 0 0 12px;
 }
 
@@ -88,7 +92,10 @@ p.panel-helper {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  padding: 4px 10px 0;
+  padding: var(--space-5);
+  border: var(--sep);
+  border-radius: var(--radius-card);
+  background: var(--card);
 }
 .settings-section-body .btn-secondary {
   width: 100%;
@@ -152,20 +159,23 @@ p.panel-helper {
   height: 20px;
   left: 2px;
   top: 2px;
-  background: #fff;
+  background: var(--control-bg);
   border-radius: 50%;
 }
+.security-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .security-switch input:checked + span {
-  background: #34c759;
+  background: var(--accent);
 }
 .security-switch input:checked + span::after {
   transform: translateX(16px);
+  background: var(--accent-text);
 }
 .appearance-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   min-height: 36px;
   font-size: 13px;
   font-weight: 600;
@@ -178,14 +188,14 @@ p.panel-helper {
   color: var(--mp-text);
   background: var(--mp-fill);
   border: 1px solid var(--mp-line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 4px 8px;
 }
 .appearance-link {
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--mp-blue);
+  color: var(--accent);
   font: inherit;
   font-size: 13px;
   cursor: pointer;

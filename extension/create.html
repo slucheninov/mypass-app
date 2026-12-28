@@ -10,7 +10,7 @@
       margin: 0;
     }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: var(--font);
       color: var(--mp-text);
       background: var(--mp-fill);
       display: flex;
@@ -22,7 +22,7 @@
       gap: 8px;
       padding: 10px 16px;
       background: var(--mp-fill);
-      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      border-bottom: 1px solid var(--separator);
     }
     .toolbar h1 {
       flex: 1;
@@ -34,7 +34,7 @@
     .toolbar-btn {
       box-sizing: border-box;
       height: var(--mp-control-height, 32px);
-      min-width: 72px;
+      min-width: min(72px, 30vw);
       padding: 0 12px;
       border-radius: var(--mp-control-radius, 8px);
       font-family: inherit;
@@ -48,13 +48,13 @@
     }
     #cancel-btn {
       background: var(--mp-bg);
-      border: 1px solid var(--mp-line, #d2d2d7);
-      color: var(--mp-text, #1d1d1f);
+      border: 1px solid var(--mp-line);
+      color: var(--mp-text);
     }
     #save-btn {
-      background: var(--mp-blue, #007aff);
+      background: var(--accent);
       border: 0;
-      color: #fff;
+      color: var(--accent-text);
     }
     #favorite-btn {
       box-sizing: border-box;
@@ -68,13 +68,13 @@
       -webkit-appearance: none;
       box-shadow: none;
       font-size: 20px;
-      color: #8e8e93;
+      color: var(--text-2);
       line-height: 1;
       cursor: pointer;
     }
-    #favorite-btn[aria-pressed="true"] { color: #f5a524; }
+    #favorite-btn[aria-pressed="true"] { color: var(--favorite); }
     #favorite-btn:focus-visible {
-      outline: 2px solid var(--mp-blue, #007aff);
+      outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
     [hidden] { display: none !important; }
@@ -93,7 +93,7 @@
     .hero-icon {
       width: 72px;
       height: 72px;
-      border-radius: 16px;
+      border-radius: var(--radius-sheet);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -114,17 +114,16 @@
     .field-card {
       max-width: 420px;
       margin: 0 auto;
-      background: var(--mp-bg);
-      border: 0.5px solid rgba(0, 0, 0, 0.08);
-      border-radius: 12px;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+      background: var(--card);
+      border: var(--sep);
+      border-radius: var(--radius-card);
       padding: 4px 16px;
     }
     .field-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      border-top: 1px solid rgba(0, 0, 0, 0.08);
+      border-top: 1px solid var(--separator);
       min-height: 40px;
     }
     .field-card > .field-row:first-child,
@@ -144,7 +143,6 @@
       font-size: 15px;
       color: var(--mp-text);
       padding: 10px 0;
-      outline: none;
     }
     .field-card textarea { min-height: 80px; resize: vertical; }
     .icon-btn, .text-btn {
@@ -155,16 +153,16 @@
       font-size: 13px;
       padding: 4px;
     }
-    .text-btn { color: #007aff; font-weight: 600; }
+    .text-btn { color: var(--accent); font-weight: 600; }
     .match-label {
       color: var(--mp-text);
       font-size: 15px;
     }
     select {
       margin-left: auto;
-      border: 1px solid #d2d2d7;
+      border: 1px solid var(--control-border);
       background: var(--mp-bg);
-      border-radius: 8px;
+      border-radius: var(--radius);
       font: inherit;
       font-size: 13px;
       padding: 4px 8px;
@@ -178,7 +176,7 @@
     .otp-add {
       border: 0;
       background: transparent;
-      color: #007aff;
+      color: var(--accent);
       font: inherit;
       font-size: 15px;
       text-align: left;
@@ -189,7 +187,7 @@
     .form-error {
       max-width: 420px;
       margin: 12px auto 0;
-      color: #d70015;
+      color: var(--danger);
       font-size: 13px;
       text-align: center;
     }
@@ -215,10 +213,9 @@
       min-height: 0;
       display: flex;
       flex-direction: column;
-      background: var(--mp-bg);
-      border: 0.5px solid rgba(0, 0, 0, 0.08);
-      border-radius: 12px;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+      background: var(--card);
+      border: var(--sep);
+      border-radius: var(--radius-card);
       padding: 4px 16px 12px;
     }
     #notes-title {
@@ -226,7 +223,7 @@
       height: 44px;
       box-sizing: border-box;
       border: 0;
-      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      border-bottom: 1px solid var(--separator);
       border-radius: 0;
       background: transparent;
       padding: 0;
@@ -239,18 +236,18 @@
       align-items: center;
       gap: 8px;
       padding: 10px 0;
-      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      border-bottom: 1px solid var(--separator);
     }
     .md-divider {
       width: 1px;
       height: 16px;
-      background: #d2d2d7;
+      background: var(--control-border);
     }
     .md-bar button {
       box-sizing: border-box;
       min-width: var(--mp-control-height, 32px);
       height: var(--mp-control-height, 32px);
-      border: 1px solid var(--mp-line, #d2d2d7);
+      border: 1px solid var(--mp-line);
       background: var(--mp-bg);
       border-radius: var(--mp-control-radius, 8px);
       cursor: pointer;
@@ -358,6 +355,7 @@
   </div>
   <script src="shared/i18n.js"></script>
   <script src="shared/appearance-settings.js"></script>
+  <script src="shared/design.js"></script>
   <script src="shared/theme.js"></script>
   <script src="shared/entry-visuals.js"></script>
   <script src="create.js"></script>

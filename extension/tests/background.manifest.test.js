@@ -73,6 +73,7 @@ assert.deepStrictEqual(
   [
     'shared/i18n.js',
     'shared/entry-visuals.js',
+    'shared/design.js',
     'shared/url-match.js',
     'shared/bridge-status.js',
     'shared/base32.js',
