@@ -9,6 +9,7 @@
   import type { BrowserDiagnosticsDto, PairedBrowserDto_Serialize } from "../../lib/bindings";
   import { formatDate } from "../../lib/i18n/format";
   import { t } from "../../lib/i18n/index.svelte";
+  import { lockGuard } from "../../lib/lock-guard";
   import { browser } from "../../lib/stores/browser.svelte";
   import { toasts } from "../../lib/stores/toasts.svelte";
   import Banner from "../../lib/ui/Banner.svelte";
@@ -23,7 +24,20 @@
   import Row from "./Row.svelte";
   import BrowserHelpSheet from "./BrowserHelpSheet.svelte";
 
-  onMount(() => browser.watchStatus());
+  let active = false;
+  onMount(() => {
+    active = true;
+    const stop = browser.watchStatus();
+    return () => {
+      active = false;
+      stop();
+    };
+  });
+
+  function paneGuard(): () => boolean {
+    const sameSession = lockGuard();
+    return () => active && sameSession();
+  }
 
   let helping = $state(false);
   let revoking = $state<PairedBrowserDto_Serialize | null>(null);
@@ -43,9 +57,10 @@
   }
 
   async function setOfferAutofillSignIn(offerAutofillSignIn: boolean) {
+    const current = paneGuard();
     settingError = await applyPatch({ offerAutofillSignIn });
     // The failed save can still change the setting in Rust's memory.
-    if (settingError) await settings.load().catch(() => {});
+    if (settingError && current()) await settings.load().catch(() => {});
   }
 
   // The machine-readable reason the bridge is down (other than the pairing list), as a message.
@@ -124,26 +139,28 @@
   async function revoke() {
     const target = revoking;
     if (!target || busy) return;
+    const current = paneGuard();
     busy = true;
     try {
       await api.browserRevoke(target.id);
       revoking = null;
     } catch {
-      toasts.push("error", t("Could not revoke this browser. Try again."));
+      if (current()) toasts.push("error", t("Could not revoke this browser. Try again."));
     } finally {
       busy = false;
     }
-    await browser.refresh();
+    if (current()) await browser.refresh();
   }
 
   async function repair() {
     if (busy) return;
+    const current = paneGuard();
     busy = true;
     try {
       const registrations = await api.browserReinstallHost();
-      if (browser.status) browser.status = { ...browser.status, registrations };
+      if (current() && browser.status) browser.status = { ...browser.status, registrations };
     } catch (e) {
-      toasts.reportError(e);
+      if (current()) toasts.reportError(e);
     } finally {
       busy = false;
     }
@@ -151,13 +168,14 @@
 
   async function removeIntegration() {
     if (busy) return;
+    const current = paneGuard();
     busy = true;
     try {
       const registrations = await api.browserUnregisterHost();
-      if (browser.status) browser.status = { ...browser.status, registrations };
+      if (current() && browser.status) browser.status = { ...browser.status, registrations };
       removing = false;
     } catch (e) {
-      toasts.reportError(e);
+      if (current()) toasts.reportError(e);
     } finally {
       busy = false;
     }
@@ -165,16 +183,17 @@
 
   async function reset() {
     if (busy) return;
+    const current = paneGuard();
     busy = true;
     try {
       await api.browserResetPairings();
       resetting = false;
     } catch (e) {
-      toasts.reportError(e);
+      if (current()) toasts.reportError(e);
     } finally {
       busy = false;
     }
-    await browser.refresh();
+    if (current()) await browser.refresh();
   }
 </script>
 

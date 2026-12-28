@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/svelte";
+import { act, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../lib/api";
 import type { BrowserDiagnosticsDto_Serialize, BrowserStatus_Serialize } from "../../lib/bindings";
 import { setLanguage } from "../../lib/i18n/index.svelte";
 import { browser } from "../../lib/stores/browser.svelte";
@@ -225,6 +226,35 @@ describe("Browser pane", () => {
     await waitFor(() => expect(calls(fake, "browserReinstallHost")).toHaveLength(1));
     expect(await within(panel()).findByText("Microsoft Edge")).toBeTruthy();
     expect(within(panel()).queryByText("Brave")).toBeNull();
+  });
+
+  it("a late repair result cannot replace the registrations after relocking", async () => {
+    const user = userEvent.setup();
+    const { fake } = await open({ canReinstallHost: true });
+    type Registrations = BrowserStatus_Serialize["registrations"];
+    let reply!: (registrations: Registrations) => void;
+    const pending = new Promise<Registrations>((resolve) => (reply = resolve));
+    fake.handlers.browserReinstallHost = () => pending;
+    const reinstall = vi.spyOn(api, "browserReinstallHost");
+    await user.click(await screen.findByRole("button", { name: "Repair" }));
+    const repairing = reinstall.mock.results[0]?.value;
+    reinstall.mockRestore();
+    expect(repairing).toBeDefined();
+    expect(calls(fake, "browserReinstallHost")).toHaveLength(1);
+
+    await act(() => fake.handlers.vaultLock({}));
+    await screen.findByTestId("settings-locked");
+    fake.state.browser = status({ registrations: [{ id: "chrome", display: "Current registration", state: "ok", manifestPath: null, detail: null }] });
+    await act(() => fake.handlers.vaultUnlock({ password: fake.state.masterPassword }));
+    await screen.findByText("Current registration");
+
+    await act(async () => {
+      reply([{ id: "edge", display: "Old registration", state: "ok", manifestPath: null, detail: null }]);
+      await repairing;
+    });
+    expect(browser.status?.registrations.map((item) => item.display)).toEqual(["Current registration"]);
+    expect(screen.queryByText("Old registration")).toBeNull();
+    expect(screen.getByText("Current registration")).toBeTruthy();
   });
 
   it("pairing_store_failure_offers_a_confirmed_reset", async () => {
