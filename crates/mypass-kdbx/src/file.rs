@@ -1,5 +1,5 @@
 //! Atomic vault replacement and a conservative concurrent-change guard.
-use crate::{Database, KdbxError, KdfLimits, Result};
+use crate::{Database, KdbxError, KdfLimits, Result, MAX_VAULT_FILE_BYTES};
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use std::{
@@ -48,8 +48,8 @@ pub trait FileIo: Send + Sync {
     /// Follow the permission and durability policy of [`write_atomic`].
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()>;
     /// Commit bytes checked against the caller's last read. Backends with transaction support
-    /// override this to revalidate inside their write transaction. The default retains the
-    /// best-effort guard used by plain local primary storage.
+    /// override this to revalidate inside their write transaction. The default delegates to the
+    /// backend's atomic write, for callers that already checked the expected content.
     fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
         let _ = expected;
         self.write_atomic(path, bytes)?;
@@ -228,6 +228,19 @@ impl FileIo for PlainFileIo {
     }
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         write_atomic(path, bytes)
+    }
+    fn write_checked(&self, path: &Path, expected: &[u8; 32], bytes: &[u8]) -> Result<SaveOutcome> {
+        match self.replace_if(path, Some(expected), bytes, MAX_VAULT_FILE_BYTES)? {
+            ReplaceOutcome::Replaced => Ok(SaveOutcome::Saved),
+            ReplaceOutcome::Conflict => Ok(SaveOutcome::ChangedOnDisk),
+            ReplaceOutcome::Displaced { kept, leftover, .. } => Err(retained_error(
+                &io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "a concurrent writer changed the vault",
+                ),
+                leftover.as_deref().unwrap_or(&kept),
+            )),
+        }
     }
     fn metadata(&self, path: &Path) -> Result<FileMeta> {
         let meta = fs::metadata(path).map_err(io_error)?;
@@ -485,7 +498,8 @@ impl VaultFile {
     }
     /// Serialize first, then check for external changes immediately before replacement.
     /// A changed file returns [`SaveOutcome::ChangedOnDisk`] without writing anything.
-    /// Best-effort guard, not a cross-process lock: another writer can race the check.
+    /// The production backend revalidates the expected content at replacement and preserves a
+    /// competing version if it is displaced.
     ///
     /// On Unix the replacement is created 0o600 and narrowed to the target's owner
     /// read/write bits; wider modes lose group/other access, and a 0o400 target is
@@ -1908,6 +1922,19 @@ mod tests {
         );
         assert_eq!(fs::read(f.path()).unwrap(), b"external");
         assert_eq!(io.write_calls(), 0);
+    }
+
+    #[test]
+    fn a_checked_primary_write_refuses_a_competing_write_after_the_session_check() {
+        let (_d, f, _) = fixture();
+        assert!(!f.has_changed_on_disk().unwrap());
+        fs::write(f.path(), b"competing writer").unwrap();
+
+        assert_eq!(
+            PlainFileIo.write_checked(f.path(), &f.stamp.sha256, b"ours"),
+            Ok(SaveOutcome::ChangedOnDisk)
+        );
+        assert_eq!(fs::read(f.path()).unwrap(), b"competing writer");
     }
     #[test]
     fn save_writes_and_second_save_is_unchanged() {
