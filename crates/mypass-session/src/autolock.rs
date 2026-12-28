@@ -25,15 +25,16 @@
 //!   activity). The `Never` timeout arms nothing.
 //!
 //! - An automatic lock the session refuses (unsaved edits that cannot be encoded for recovery) is
-//!   retried every 30 s with its own reason until the vault locks. Deliberate activity ends the
-//!   retry and starts a new idle period.
+//!   retried every 30 s with its own reason until the vault locks. `Wake` retries it at once and
+//!   a settings change keeps it. Only deliberate activity ends the retry, also when it happens
+//!   while the lock is being refused, and starts a new idle period.
 //!
 //! Threading: platform event sinks run on the main thread and must never block, but
 //! `VaultSession::lock` waits for an in-flight save. [`AutoLock::event_sink`] (and
 //! [`AutoLock::subscribe`]) therefore only hand the event to the scheduler (a zero-delay job);
 //! [`AutoLock::on_system_event`] is the synchronous form for that job and for tests. The
 //! auto-lock's own mutexes are never held while calling the session; lock order inside is
-//! `tick` then `last_activity`, and the settings lock is taken alone.
+//! `tick` then `last_activity`, and the settings and `refused` locks are taken alone.
 
 use crate::scheduler::{lock, Scheduler, TaskHandle};
 use crate::session::{LockReason, SessionEvent, SessionState, VaultSession};
@@ -58,6 +59,9 @@ struct Inner {
     scheduler: Arc<dyn Scheduler>,
     last_activity: Mutex<Activity>,
     tick: Mutex<Option<TaskHandle>>,
+    /// The automatic lock the session refused, and the last activity before it. It stands only
+    /// while that is still the last activity.
+    refused: Mutex<Option<(LockReason, Activity)>>,
 }
 
 impl Activity {
@@ -96,6 +100,7 @@ impl AutoLock {
             scheduler,
             last_activity: Mutex::new(now),
             tick: Mutex::new(None),
+            refused: Mutex::new(None),
         }));
         let weak = Arc::downgrade(&me.0);
         me.0.session.add_observer(Arc::new(move |e: &SessionEvent| {
@@ -116,9 +121,9 @@ impl AutoLock {
     fn on_session_event(&self, e: &SessionEvent) {
         if let SessionEvent::StateChanged(s) = e {
             if s.state == SessionState::Unlocked {
-                *lock(&self.0.last_activity) = Activity::now(self.0.scheduler.as_ref());
-                self.arm();
+                self.restart_idle();
             } else {
+                *lock(&self.0.refused) = None;
                 self.disarm();
             }
         }
@@ -152,17 +157,21 @@ impl AutoLock {
         }
     }
 
-    /// (Re)arms the idle timer for the time left until the timeout.
-    fn arm(&self) {
-        let Some(timeout) = self.timeout() else {
-            return self.disarm();
-        };
-        let delay = timeout.saturating_sub(self.idle_for());
-        self.arm_job(delay, Self::on_tick);
+    /// The refused automatic lock that is still due.
+    fn refused_lock(&self) -> Option<LockReason> {
+        let refused = *lock(&self.0.refused);
+        let last = *lock(&self.0.last_activity);
+        refused.and_then(|(reason, activity)| (activity == last).then_some(reason))
     }
 
-    /// Replaces the armed job.
-    fn arm_job(&self, delay: Duration, run: impl FnOnce(&Self) + Send + 'static) {
+    /// (Re)arms the timer: for the retry of a refused lock, otherwise for the idle time left
+    /// until the timeout.
+    fn arm(&self) {
+        let delay = match (self.refused_lock(), self.timeout()) {
+            (Some(_), _) => LOCK_RETRY,
+            (None, Some(timeout)) => timeout.saturating_sub(self.idle_for()),
+            (None, None) => return self.disarm(),
+        };
         let mut tick = lock(&self.0.tick);
         if let Some(h) = tick.take() {
             h.cancel();
@@ -170,7 +179,7 @@ impl AutoLock {
         let weak = self.weak();
         let job = Box::new(move || {
             if let Some(inner) = weak.upgrade() {
-                run(&AutoLock(inner));
+                AutoLock(inner).on_tick();
             }
         });
         *tick = Some(self.0.scheduler.schedule(delay, job));
@@ -179,21 +188,19 @@ impl AutoLock {
     /// Locks, and tries again later when the session refuses because it would lose edits.
     fn lock_or_retry(&self, reason: LockReason) {
         let activity = *lock(&self.0.last_activity);
-        if self.0.session.try_lock(reason).is_ok() {
-            return;
+        if self.0.session.try_lock(reason).is_err() {
+            *lock(&self.0.refused) = Some((reason, activity));
+            self.arm();
         }
-        self.arm_job(LOCK_RETRY, move |me| {
-            // A job that was cancelled by activity may still run once.
-            let current = *lock(&me.0.last_activity);
-            if me.0.session.is_unlocked() && current == activity {
-                me.lock_or_retry(reason);
-            }
-        });
     }
 
+    /// Locks when a refused lock is due again or the idle time has run out, otherwise re-arms.
     fn on_tick(&self) {
         if !self.0.session.is_unlocked() {
             return;
+        }
+        if let Some(reason) = self.refused_lock() {
+            return self.lock_or_retry(reason);
         }
         match self.timeout() {
             Some(t) if self.idle_for() >= t => self.lock_or_retry(LockReason::Idle),
@@ -202,13 +209,17 @@ impl AutoLock {
         }
     }
 
-    /// Deliberate user activity: resets the idle time and re-arms the timer. No-op while locked.
-    pub fn record_activity(&self) {
-        if !self.0.session.is_unlocked() {
-            return;
-        }
+    fn restart_idle(&self) {
+        *lock(&self.0.refused) = None;
         *lock(&self.0.last_activity) = Activity::now(self.0.scheduler.as_ref());
         self.arm();
+    }
+
+    /// Deliberate user activity: resets the idle time and re-arms the timer. No-op while locked.
+    pub fn record_activity(&self) {
+        if self.0.session.is_unlocked() {
+            self.restart_idle();
+        }
     }
 
     /// Re-arms the timer with the current `autoLockIdleTimeout` (the idle time so far counts).
@@ -231,17 +242,8 @@ impl AutoLock {
             SystemEvent::ScreenLocked if settings.lock_on_screen_lock => {
                 self.lock_or_retry(LockReason::ScreenLock)
             }
-            SystemEvent::Wake => {
-                if !self.0.session.is_unlocked() {
-                    return;
-                }
-                match self.timeout() {
-                    Some(t) if self.idle_for() >= t => self.lock_or_retry(LockReason::Idle),
-                    // The monotonic timer paused during the sleep: re-arm for the time left.
-                    Some(_) => self.arm(),
-                    None => {}
-                }
-            }
+            // The monotonic timer paused during the sleep: lock now or re-arm for the time left.
+            SystemEvent::Wake => self.on_tick(),
             SystemEvent::Sleep | SystemEvent::ScreenLocked | SystemEvent::ScreenUnlocked => {}
         }
     }
@@ -387,6 +389,84 @@ mod tests {
                 .unwrap();
             f.advance(MIN);
             assert_eq!(f.locked_for(), Some(reason));
+        }
+    }
+
+    fn set_encodable(f: &Fx, encodable: bool) {
+        let created = mypass_kdbx::Timestamp(if encodable { 0 } else { i64::MAX });
+        f.session.touch(|db, _| db.root.created = created).unwrap();
+    }
+
+    fn refused_sleep(f: &Fx) {
+        f.set(SettingsPatch {
+            lock_on_device_sleep: Some(true),
+            ..SettingsPatch::default()
+        });
+        f.session.mutate(|_, _| Ok(())).unwrap();
+        f.session
+            .mutate(|db, _| {
+                db.root.name = "edited".into();
+                Ok(())
+            })
+            .unwrap();
+        set_encodable(f, false);
+        f.auto.on_system_event(SystemEvent::Sleep);
+        assert!(f.session.is_unlocked());
+    }
+
+    #[test]
+    fn waking_and_settings_changes_keep_a_refused_lock_pending() {
+        type Step = fn(&Fx);
+        let steps: [Step; 3] = [
+            |f| f.auto.on_system_event(SystemEvent::Wake),
+            |f| f.auto.settings_changed(),
+            |f| {
+                f.set(SettingsPatch {
+                    auto_lock_idle_timeout: Some(IdleTimeout::Never),
+                    ..SettingsPatch::default()
+                });
+                f.auto.settings_changed();
+            },
+        ];
+        for (i, step) in steps.into_iter().enumerate() {
+            let f = fx();
+            refused_sleep(&f);
+            step(&f);
+            assert!(f.session.is_unlocked(), "step {i}");
+            set_encodable(&f, true);
+            f.advance(30);
+            assert_eq!(f.locked_for(), Some(LockReason::Sleep), "step {i}");
+        }
+    }
+
+    #[test]
+    fn activity_after_or_during_a_refused_lock_starts_a_new_idle_period() {
+        for during in [false, true] {
+            let f = fx();
+            f.advance(1);
+            if during {
+                // The refused save is reported while `try_lock` is still running.
+                let (auto, clock) = (f.auto.clone(), f.clock.clone());
+                let once = std::sync::atomic::AtomicBool::new(false);
+                f.session.add_observer(Arc::new(move |e: &SessionEvent| {
+                    let failed = matches!(e, SessionEvent::SaveChanged(s)
+                        if s.state == crate::session::SaveState::Failed);
+                    if failed && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        clock.set_wall_clock(clock.wall_now() + Duration::from_secs(1));
+                        auto.record_activity();
+                    }
+                }));
+            }
+            refused_sleep(&f);
+            if !during {
+                f.advance(1);
+                f.auto.record_activity();
+            }
+            set_encodable(&f, true);
+            f.advance(MIN);
+            assert!(f.session.is_unlocked(), "during {during}");
+            f.advance(30 * MIN);
+            assert_eq!(f.locked_for(), Some(LockReason::Idle), "during {during}");
         }
     }
 

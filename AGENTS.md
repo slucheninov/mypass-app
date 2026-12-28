@@ -277,7 +277,7 @@ change is done.
   clock set back defeats it); platform event sinks only hand events to the scheduler (`AutoLock::event_sink`),
   because a sink must never block and `lock` waits for an in-flight save.
   A lock the session refuses (edits that cannot be encoded for recovery) is retried every 30 s
-  until it succeeds or the user is active again.
+  until it succeeds or the user is active again. A wake or a settings change keeps the retry.
   `mypass_session::clipboard_service::ClipboardService` always schedules the clear and clears
   only through `clear_if_unchanged`, so a later copy by the user is never wiped.
 - **Platform seam.** Everything OS-specific goes through `mypass_platform::Platform` (trait objects,
