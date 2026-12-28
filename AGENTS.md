@@ -640,66 +640,59 @@ change is done.
     Update and no prompt. Browser internals and a compromised extension context can see captured
     submissions. The existing autofill offer can reveal a site's matching Login before interaction.
 
-- **Automatic one-time codes.** After the user explicitly filled a login with a TOTP secret, MyPass
-  fills the code of the next step without another click. The setting `fillOneTimeCodes` ("Fill
-  one-time codes automatically", default on) is in the extension's autofill options. A failed
-  settings read counts as off. `shared/automatic-code.js` holds both sides, the worker's store and
-  the page's finder and writer. `shared/otp-boxes.js` recognizes and fills codes split over 4 to 8
-  single-character boxes. Boxes need positive evidence (a `one-time-code` token or words that name
-  a one-time code). Card numbers, card codes, dates, postcodes and PINs in boxes are never a code.
+- **Automatic one-time codes.** After a user chooses a Login and MyPass writes its password, the
+  next step can receive its authenticator code. The extension's `fillOneTimeCodes` setting defaults
+  on. A failed settings read disables automatic codes. The worker takes the opaque `totpHandle`
+  out of the bridge reply and waits for the password-write acknowledgement from the intended
+  document. A username-only fill records the selected account for the password picker. The next
+  password fill is the step that can start a code continuation. Choosing the Login from an OTP
+  field's own menu fills that code explicitly and clears the previous continuation.
 
-  A `fillCredential` reply for an https page and a Login with a live TOTP carries `totpHandle`, an
-  opaque reference bound to the bridge instance, the vault incarnation and the entry. The worker
-  takes it out of the reply before anything else sees it and keeps it in memory for that tab. It
-  never keeps the code or the secret, and a worker restart forgets the handle. The wait lasts
-  120 s, enough for a password submit plus a captcha or a slow redirect, while a sign-in left alone
-  is not filled when somebody returns to it. It serves one claim, successful or not. A newer login fill in the tab
-  replaces it. A login chosen in the inline menu of a code field ends it, because that field got its code.
-  Any of these also ends it: an observed lock, a pairing change or refusal, a failed native request, the
-  setting turning off, closing or replacing the tab, and a top-level navigation to plain http or to
-  a host that does not share the last two labels.
+  `shared/automatic-code.js` keeps up to 128 wait records in worker memory for at most 120 seconds.
+  Each belongs to the tab and frame that received the password. A top-level continuation can
+  follow same-site navigation. A subframe continuation requires that same frame and a top
+  document of the same origin. Closing or replacing the tab, an observed lock, unpairing or
+  pairing change, disabling the setting, a newer fill, or a top-level navigation to HTTP or a
+  different site according to the worker's host prefilter ends the wait. Before and after a claim,
+  the worker checks the browser's live tab, frame, document id and URL. Navigating the claiming
+  document while the request is in flight revokes the reply.
 
-  The content script claims a code only in a visible https document that is the top frame or shares
-  the origin of the top document (the worker checks both itself), for the page's only empty field
-  that certainly takes an authenticator code and is really on the page (`isControlOnPage`: shown,
-  at least 2 by 2 px, inside the scrollable area; every box of a split code). A code sent by SMS,
-  email or phone, a backup, recovery, promo or gift code, a masked single field and a field the
-  user edited are left alone, as is a page where the user is typing elsewhere. The finder runs again
-  before the write. The bridge request `getAutomaticTotp` accepts only such a handle, never an entry
-  id. It requires pairing and the same unlocked vault incarnation, and matches the same Login to the
-  full https URL of the asking document through the Public Suffix List. It records no use and does
-  not reset the idle timer, because no user action stands behind it. MyPass never submits the form
-  after an automatic code and never writes the clipboard. Without a certain field, the inline icon
-  and menu work as before.
+  `getAutomaticTotp` consumes a random, bridge-owned grant bound to the paired browser, unlocked
+  vault incarnation, entry and source site. The bridge keeps at most 128 grants and expires them
+  after 120 seconds on either clock. It requires the same registrable site and a live Login
+  matching the destination's full HTTPS URL through the Public Suffix List. A different vault,
+  relock, expired grant or repeated request gets no code. The request records no use and does
+  not reset the idle timer.
 
-  - **Threat model.** This is a secret written without a click, so the click it relies on is the
-    login fill before it. A page can gain at most one current code per explicit login fill, within
-    two minutes, in the same tab, on a site the same Login matches. A code alone does not sign in,
-    and that site already received the password. Another site, tab, foreign frame, vault or plain http
-    page gets nothing.
-  - **Residual risks.**
-    - The page reads the code as soon as it is written, and its own script may submit after the last
-      digit. MyPass cannot prevent that submission.
-    - Any page of a matching site can ask by showing a convincing field, so another host of the same
-      registrable domain (or a compromised page there) can take the code of a login filled on its
-      sibling. An explicit password fill has the same reach.
-    - The on-page check does not see a cover, a `clip-path` or a field far down a long page.
-    - The worker compares only the last two host labels, so a hop between sites that share a public
-      suffix such as `co.uk` does not end the wait. The bridge refuses the code there. A
-      navigation through an off-site identity provider ends the wait and needs a second choice.
-    - The app does not push locks to the extension. A lock and unlock the worker never observed is
-      refused by the bridge through the incarnation. A lock after the bridge answered cannot recall
-      the code.
+  The page looks for one empty authenticator field across the document and its discovered open
+  shadow roots after the filled password step has gone. OTP detection requires positive evidence
+  and excludes recognized SMS, email, backup and other unrelated codes. The field must be shown,
+  at least 2 by 2 px and in the scrollable area. The finder checks visibility, role, identity
+  and trusted edits again before writing. `shared/otp-boxes.js` supports 4 to 8 split boxes. The
+  writer rechecks the widget between digits and follows replacements only inside its original
+  container and form. MyPass leaves submission and the clipboard alone.
 
-- **Address sections and phones.** `shared/form-sections.js` groups the fields of one form into
-  sections: autocomplete `section-*`, `shipping` and `billing` tokens first, then the field's own
-  name and label, then the fieldset legend, group label, heading or container around it, then
-  container boundaries and repetition. A person or address fill writes only the section of the
-  clicked field, checks the section again before every write, and never touches a "billing same as
-  shipping" checkbox. `shared/phone-field.js` pairs a dialling-code control with its number field.
-  It selects the code only when one option matches (the entry's country decides between countries
-  that share +1 or +7) and otherwise leaves it blank. The number field then gets the national part
-  without a trunk 0. A single phone field gets the full number.
+  - **Residual risks.** A hostile page on the matching site can present a convincing code field.
+    Its page script can read and submit the code after the write. A compromised content-script
+    renderer in the eligible document may claim the one current code. The worker's fast site
+    prefilter compares the last two host labels. A navigation through a different registrable
+    site under a shared suffix can preserve the pending wait, although the bridge refuses a
+    claim on that site. The visibility check does not account for every cover or clipping
+    shape. The app does not push desktop locks to the extension, so a lock after the bridge
+    answered can race delivery to the document.
+
+- **Address sections and phones.** `shared/form-sections.js` groups fields by autocomplete
+  section and purpose, their labels and surrounding legends or headings, local containers,
+  then repeated address fields. Both the toolbar and the inline menu fill the chosen section
+  only. The fill rechecks the section before each write and skips the “billing same as shipping”
+  checkbox. A country change can populate region and dialling-code menus before they are filled.
+  `shared/phone-field.js` needs a unique option for the dialling code and uses the entry country
+  to distinguish shared options. A valid +1 territory number works with its specific prefix or
+  the general +1. A conflicting selected code leaves the phone field alone. A blank dial field
+  can receive the separately formatted national number. The national number drops a domestic
+  trunk prefix and preserves significant zeros such as Italy's. A single phone field gets the
+  full stored number.
+
 - **Payment cards.** `mypass_core::card` holds the pure card rules. `extension/shared/payment-card.js`
   mirrors digit normalization, Luhn, the plausible number (12 to 19 digits) and the expiry text
   rules. The brand prefix table lives only in Rust, so every brand the extension shows comes from

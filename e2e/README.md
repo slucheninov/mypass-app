@@ -40,6 +40,9 @@ surfaces as an unexpected pass until its expected failure marker is removed.
   popup. A pipe replaces the Tauri window for pairing display and observes proposal and focus
   requests. Password unlock calls `AppCore::vault_unlock`. Passkey consent uses the actual
   extension sheet with fake device presence.
+- The Docker build refreshes workspace source timestamps before Cargo's cached build.
+  After pairing, the lab checks that the running bridge recognizes both integrated requests
+  before starting any scenario.
 - Playwright drives Chromium in Xvfb. X11 sends the actual toolbar accelerator. DevTools
   reads the geometry of the extension's closed shadow DOM and sends pointer events.
   The save-login case can open the real fallback prompt window for a pending record on Xvfb.
