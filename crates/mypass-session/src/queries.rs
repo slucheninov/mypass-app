@@ -422,7 +422,7 @@ fn subtitle(entry: &Entry) -> String {
                 .collect::<Vec<_>>()
                 .join(" \u{b7} ")
         }
-        EntryType::Card => entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
+        EntryType::Card => public_cardholder(entry).to_owned(),
         // Notes are secrets: nothing of them in a list row.
         EntryType::Notes => String::new(),
         EntryType::Files => format!("{} files", entry.attachments.len()),
@@ -603,6 +603,15 @@ pub fn sidebar(db: &Database) -> Sidebar {
     }
 }
 
+fn public_cardholder(entry: &Entry) -> &str {
+    entry
+        .fields
+        .iter()
+        .find(|field| field.key == CARD_HOLDER)
+        .filter(|field| !field.protected)
+        .map_or("", mypass_kdbx::Field::value)
+}
+
 /// What a row and the detail show of a card: never the full number or the CVV.
 fn card_of(entry: &Entry) -> Option<CardDto> {
     if entry.entry_type() != EntryType::Card {
@@ -614,7 +623,7 @@ fn card_of(entry: &Entry) -> Option<CardDto> {
     // the end of a text is not the end of a card number.
     let digits = card_digits(number);
     Some(CardDto {
-        holder: entry.field(CARD_HOLDER).unwrap_or("").to_owned(),
+        holder: public_cardholder(entry).to_owned(),
         // A number too short to hide anything shows nothing.
         number_last4: digits
             .as_ref()
@@ -1117,6 +1126,23 @@ mod tests {
         assert_eq!((card.brand, card.expires), (None, None));
         assert!(card.has_expiry);
         assert!(!card.has_number && !card.has_cvv);
+    }
+
+    #[test]
+    fn a_protected_cardholder_is_not_in_passive_card_views() {
+        let mut s = sample_database();
+        let entry = s.db.find_entry_mut(s.d).unwrap();
+        entry.set_field(CARD_HOLDER, "protected-cardholder-sentinel", true);
+        let walked = walk(&s.db);
+        let item = walked
+            .items
+            .iter()
+            .find(|item| item.entry.uuid == s.d)
+            .unwrap();
+        let row = summary(item, &Audit::new(&walked.items));
+        assert_eq!(row.subtitle, "");
+        assert_eq!(row.card.unwrap().holder, "");
+        assert_eq!(entry_detail(&s.db, s.d).unwrap().card.unwrap().holder, "");
     }
 
     #[test]
