@@ -340,6 +340,46 @@ function offerFixture({ host = 'example.com', stored = {}, nativeOffer } = {}) {
   };
 }
 
+test('a toolbar fill keeps its original tab through a transient window focus loss', async (t) => {
+  const f = offerFixture();
+  const originalGet = chrome.tabs.get;
+  t.after(() => {
+    chrome.tabs.get = originalGet;
+    f.restore();
+  });
+  const popup = { id: 'mypass', url: chrome.runtime.getURL('popup.html') };
+  const request = { type: 'fillCredential', id: 'ordinary', url: f.sender.url, popupTabId: f.tab.id };
+  f.activate(null);
+  let active = true;
+  chrome.tabs.get = async id => id === f.tab.id ? { ...f.tab, active } : null;
+
+  const reply = await f.invoke(request, popup);
+  await new Promise(setImmediate);
+  assert.equal(reply.type, 'ok');
+  assert.equal(reply.password, undefined);
+  assert.deepEqual(f.native, [{ type: 'fillCredential', id: 'ordinary', url: f.sender.url }]);
+  assert.deepEqual(f.delivered.map(({ tabId, options }) => ({ tabId, options })), [
+    { tabId: f.tab.id, options: { frameId: 0, documentId: 'live-doc' } },
+  ]);
+
+  active = false;
+  assert.equal((await f.invoke(request, popup)).type, 'error');
+  active = true;
+  f.page.url = f.sender.url + '/changed';
+  assert.equal((await f.invoke(request, popup)).type, 'error');
+  assert.equal(f.native.length, 1, 'inactive and navigated targets must be rejected before native fill');
+
+  f.page.url = f.sender.url;
+  f.state.fill = replyToFill => {
+    f.page.documentId = 'replacement';
+    replyToFill({ type: 'credential', username: 'alice', password: 'private' });
+  };
+  await f.invoke(request, popup);
+  await new Promise(setImmediate);
+  assert.equal(f.native.length, 2);
+  assert.equal(f.delivered.length, 1, 'a replacement document must not receive the outstanding fill');
+});
+
 test('offer authorization binds browser sender and the chosen selection before one scoped fill', async (t) => {
   const f = offerFixture();
   t.after(f.restore);

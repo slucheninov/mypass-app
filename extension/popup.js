@@ -687,7 +687,7 @@ if (typeof document !== 'undefined') {
   const hostedCardOptions = document.getElementById('hosted-card-options');
   let hostedCardView = 0;
   let hostedCardPort = null;
-  let hostedCardTabId = null;
+  let currentTabId = null;
   let hostedCardScan = 0;
   let hostedCardCandidate = false;
   let hostedCardActionAllowed = false;
@@ -973,8 +973,8 @@ if (typeof document !== 'undefined') {
   // metadata, so opening the popup sends no discovery messages to page scripts.
   async function refreshHostedCardAction() {
     const scan = ++hostedCardScan;
-    if (hostedCardTabId === null || !chrome.webNavigation?.getAllFrames) return;
-    const frames = await chrome.webNavigation.getAllFrames({ tabId: hostedCardTabId }).catch(() => null);
+    if (currentTabId === null || !chrome.webNavigation?.getAllFrames) return;
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: currentTabId }).catch(() => null);
     if (scan !== hostedCardScan) return;
     const topUrl = frames?.find(frame => frame.frameId === 0)?.url;
     const topOrigin = popupUrlMatch.isHttpsAddressPage(topUrl) ? new URL(topUrl).origin : null;
@@ -984,7 +984,7 @@ if (typeof document !== 'undefined') {
   }
 
   chrome.webNavigation?.onCommitted?.addListener(({ tabId }) => {
-    if (tabId === hostedCardTabId) void refreshHostedCardAction();
+    if (tabId === currentTabId) void refreshHostedCardAction();
   });
 
   function sendHostedCardMessage(port, message) {
@@ -1326,7 +1326,7 @@ if (typeof document !== 'undefined') {
           return;
         }
         chrome.runtime.sendMessage(
-          { type: 'fillCredential', id: credential.id, url },
+          { type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId },
           () => {
             window.close();
           }
@@ -1386,7 +1386,7 @@ if (typeof document !== 'undefined') {
 
   function loadForActiveTab(tab) {
     currentTabUrl = tab && isSiteUrl(tab.url) ? tab.url : null;
-    hostedCardTabId = Number.isInteger(tab?.id) && popupUrlMatch.isHttpsAddressPage(currentTabUrl) ? tab.id : null;
+    currentTabId = Number.isInteger(tab?.id) && popupUrlMatch.isHttpsAddressPage(currentTabUrl) ? tab.id : null;
     hostedCardCandidate = false;
     hostedCardOpen.hidden = true;
     void refreshHostedCardAction();
