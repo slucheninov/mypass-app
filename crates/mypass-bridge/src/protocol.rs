@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The wire `type` of every [`Request`] variant, in declaration order.
-pub const REQUEST_TYPES: [&str; 41] = [
+pub const REQUEST_TYPES: [&str; 42] = [
     "getCredentials",
     "getAutofillOffer",
     "getFavorites",
@@ -1251,8 +1251,8 @@ mod unlock_protocol_tests {
     }
 
     #[test]
-    fn request_types_lists_40_names_ending_with_the_card_requests() {
-        assert_eq!(REQUEST_TYPES.len(), 41);
+    fn request_types_lists_42_names_ending_with_the_card_requests() {
+        assert_eq!(REQUEST_TYPES.len(), 42);
         assert!(REQUEST_TYPES.ends_with(&[
             "unlockWithPassword",
             "unlockWithDevice",

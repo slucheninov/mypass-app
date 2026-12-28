@@ -569,7 +569,7 @@ fn autofill_offer_wire_round_trip_uses_summary_only() {
 #[test]
 fn request_types_are_distinct_and_match_the_tags() {
     let set: BTreeSet<&str> = REQUEST_TYPES.iter().copied().collect();
-    assert_eq!(set.len(), 41);
+    assert_eq!(set.len(), 42);
     assert_eq!(set.len(), variant_count("Request"));
     let tags: BTreeSet<String> = request_cases()
         .iter()
