@@ -24,16 +24,51 @@ const cardNumber = field('pan', 'Card number', 'autocomplete="cc-number" inputmo
 const cardHolder = field('holder', 'Name on card', 'autocomplete="cc-name"');
 const cardExpiry = field('expiry', 'Expiry MM/YY', 'autocomplete="cc-exp" placeholder="MM/YY"');
 const card = form(cardNumber + cardHolder + cardExpiry + cvc, 'Pay now', '/done');
+const boxes = (id, count, limit, attributes = '') => '<div class="split">'
+  + Array.from({ length: count }, (_, i) => `<input id="${id}${i}" maxlength="${limit(i)}" inputmode="numeric" ${attributes}>`).join('') + '</div>';
+const single = () => 1;
+const codeBoxes = '<p>Enter the 6-digit code from your authenticator app</p>' + boxes('digit', 6, single);
+
+// Six boxes as common code widgets build them.
+function codeWidget(kind) {
+  const markup = '<p>Enter your one-time code</p><div class="split" id="boxes"></div>';
+  return html(`Code widget: ${kind}`, form(markup, 'Verify'), `
+    const kind = ${JSON.stringify(kind)};
+    const host = document.querySelector('#boxes');
+    const code = Array(6).fill('');
+    window.events = [];
+    function render(focus) {
+      host.innerHTML = code.map((_, i) => '<input id="digit' + i + '" inputmode="numeric" '
+        + (i === 0 && kind === 'paste' ? 'autocomplete="one-time-code"' : 'maxlength="1"') + '>').join('');
+      host.querySelectorAll('input').forEach((node, i) => { node.value = code[i]; });
+      if (focus !== undefined) host.children[focus]?.focus();
+    }
+    render();
+    host.addEventListener('input', (event) => {
+      const index = Array.from(host.children).indexOf(event.target);
+      window.events.push(index);
+      const typed = event.target.value.replace(/\\D/g, '');
+      if (kind === 'paste' && typed.length > 1) Array.from(typed).slice(0, 6).forEach((digit, i) => { code[index + i] = digit; });
+      else code[index] = typed.slice(-1);
+      if (kind === 'rerender') render(Math.min(index + 1, 5));
+      else {
+        host.querySelectorAll('input').forEach((node, i) => { node.value = code[i]; });
+        host.children[index + 1]?.focus();
+      }
+    });
+  `);
+}
+
 const countries = { US: 'United States', name: 'United States' };
 
-function identity(lang, countryValue = 'US', fullStreet = false, section = '') {
+function identity(lang, countryValue = 'US', fullStreet = false, section = '', tokens = lang === 'en') {
   const names = {
     en: ['First name', 'Last name', 'Full name', 'Company', 'Street address', 'Address line 2', 'City', 'State', 'Postal code', 'Country', 'Phone', 'Email', 'Date of birth'],
     uk: ['\u0406\u043c\u2019\u044f', '\u041f\u0440\u0456\u0437\u0432\u0438\u0449\u0435', '\u041f\u043e\u0432\u043d\u0435 \u0456\u043c\u2019\u044f', '\u041a\u043e\u043c\u043f\u0430\u043d\u0456\u044f', '\u0410\u0434\u0440\u0435\u0441\u0430', 'Address line 2', '\u041c\u0456\u0441\u0442\u043e', 'State', '\u0406\u043d\u0434\u0435\u043a\u0441', '\u041a\u0440\u0430\u0457\u043d\u0430', '\u0422\u0435\u043b\u0435\u0444\u043e\u043d', 'Email', '\u0414\u0430\u0442\u0430 \u043d\u0430\u0440\u043e\u0434\u0436\u0435\u043d\u043d\u044f'],
     ru: ['\u0418\u043c\u044f', '\u0424\u0430\u043c\u0438\u043b\u0438\u044f', '\u041f\u043e\u043b\u043d\u043e\u0435 \u0438\u043c\u044f', '\u041a\u043e\u043c\u043f\u0430\u043d\u0438\u044f', '\u0410\u0434\u0440\u0435\u0441', 'Address line 2', '\u0413\u043e\u0440\u043e\u0434', 'State', '\u0418\u043d\u0434\u0435\u043a\u0441', '\u0421\u0442\u0440\u0430\u043d\u0430', '\u0422\u0435\u043b\u0435\u0444\u043e\u043d', 'Email', '\u0414\u0430\u0442\u0430 \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f'],
     de: ['Vorname', 'Nachname', 'Vollständiger Name', 'Firma', 'Straße', 'Adresszeile 2', 'Ort', 'Bundesland', 'Postleitzahl', 'Land', 'Telefon', 'E-Mail', 'Geburtsdatum'],
   }[lang];
-  const token = (value) => lang === 'en' ? (section ? `${section} ${value}` : value) : '';
+  const token = (value) => tokens ? (section ? `${section} ${value}` : value) : '';
   const id = (value) => section ? `${section}-${value}` : value;
   const input = (key, index, ac, extras = '') =>
     field(id(key), names[index], `autocomplete="${token(ac)}" ${extras}`);
@@ -206,7 +241,21 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/otp-split': return html('Verification', form('<div class="split">' + Array.from({length: 6}, (_, i) =>
       field(`digit${i}`, `Digit ${i + 1}`, `name="otp${i}" maxlength="1" inputmode="numeric" ${i === 0 ? 'autocomplete="one-time-code"' : ''}`)
     ).join('') + '</div>', 'Verify'));
-    case '/otp-next': return html('Sign in before verification', form(login, 'Continue', '/otp-token'));
+    case '/otp-widget': return codeWidget(searchParams.get('kind'));
+    case '/otp-next': return html('Sign in before verification', form(login, 'Continue', searchParams.get('to') || '/otp-token'));
+    case '/otp-boxes': return html('Verification', form(codeBoxes, 'Verify'));
+    case '/otp-same-page': return html('Sign in in one document', `<div id="first">${form(login, 'Continue')}</div><div id="second" hidden>${form(otp, 'Verify')}</div>`,
+      `document.querySelector('form').addEventListener('submit', (event) => {
+        event.preventDefault();
+        document.querySelector('#first').hidden = true;
+        document.querySelector('#second').hidden = false;
+      });`);
+    case '/otp-decoys': return html('Verification among other fields', form(
+      field('backup', 'Backup code', 'name="backup_code" maxlength="8"') + field('promo', 'Promo code', 'name="promo"')
+      + field('zip', 'Postal code', 'name="zip" maxlength="6"') + `<fieldset><legend>PIN</legend>${boxes('pin', 4, single)}</fieldset>`
+      + (searchParams.has('real') ? otp : ''), 'Continue'));
+    case '/otp-sms': return html('Text message', form('<p>We sent a code by SMS to +1 *** 0123</p>' + otp, 'Verify'));
+    case '/otp-offscreen': return html('Verification', form(`<div style="position:absolute;left:-9999px">${otp}</div>`, 'Verify'));
     case '/otp-negative': return html('Payment verification', form(login + otp + cvc + postcode, 'Continue'));
     case '/card': return html('Checkout', card);
     case '/card-select': {
@@ -219,6 +268,13 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/card-split': return html('Checkout with split number', form('<div class="split">' + Array.from({length: 4}, (_, i) =>
       field(`pan${i}`, `Card number ${i + 1}`, 'autocomplete="cc-number" maxlength="4" inputmode="numeric"')
     ).join('') + '</div>' + cardExpiry + cvc, 'Pay now', '/done'));
+    case '/card-amex': return html('Checkout with a 4-6-5 number', form('<p>Card number</p>'
+      + boxes('pan', 3, (i) => [4, 6, 5][i], 'aria-label="Card number"') + cardExpiry + cvc, 'Pay now', '/done'));
+    case '/card-duplicate': return html('Two whole card numbers', form(cardNumber
+      + field('pan2', 'Card number', 'autocomplete="cc-number" inputmode="numeric"') + cardExpiry + cvc, 'Pay now', '/done'));
+    case '/card-gift': return html('Checkout with a gift card', form(field('gift', 'Gift card number', 'name="giftCardNumber" inputmode="numeric"')
+      + field('loyalty', 'Loyalty card number', 'name="loyaltyCardNumber" inputmode="numeric"')
+      + field('pan', 'Card number', 'name="cardNumber" inputmode="numeric"') + cardHolder + cardExpiry + cvc, 'Pay now', '/done'));
     case '/card-mask': return html('Checkout with input masks', card, `
       document.querySelector('#pan').oninput = (e) => {
         e.target.value = (e.target.value.replace(/\\D/g,'').match(/.{1,4}/g) || []).join(' ');
@@ -232,13 +288,26 @@ function fixture({ pathname, searchParams, hostname }) {
       const lang = searchParams.get('lang') || 'en';
       return html('Identity checkout', form(identity(lang, searchParams.get('country'), searchParams.has('street')), 'Continue'), '', lang);
     }
-    case '/phone-split': return html('Split phone', form(field('given', 'First name', 'autocomplete="given-name"')
-      + select('dial', 'Dialing code', 'tel-country-code', '+1', '+1 United States')
-      + field('phone', 'National number', 'type="tel" autocomplete="tel-national"'), 'Continue'));
-    case '/identity-sections': return html('Shipping and billing', form(
-      `<fieldset><legend>Shipping</legend>${identity('en', 'US', false, 'shipping')}</fieldset>`
-      + `<fieldset><legend>Billing</legend>${identity('en', 'US', false, 'billing')}</fieldset>`
-    , 'Continue'));
+    case '/phone-split': {
+      const dial = {
+        codes: select('dial', 'Dialing code', 'tel-country-code', '+1', '+1 United States'),
+        // The shared +1 is told apart by the country of the entry only.
+        countries: `<label>Dialing code<select id="dial" autocomplete="tel-country-code"><option value="">Choose</option>${
+          [['CA', 'Canada (+1)'], ['US', 'United States (+1)'], ['DE', 'Germany (+49)'], ['AT', 'Austria (+43)']]
+            .map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>`,
+        missing: select('dial', 'Dialing code', 'tel-country-code', '+44', 'United Kingdom (+44)'),
+      }[searchParams.get('dial') || 'codes'];
+      return html('Split phone', form(field('given', 'First name', 'autocomplete="given-name"')
+        + dial + field('phone', 'National number', 'type="tel" autocomplete="tel-national"'), 'Continue'));
+    }
+    case '/identity-sections': {
+      const labelled = searchParams.has('labels');
+      const group = (name, legend) => `<fieldset><legend>${legend}</legend>${identity('en', 'US', false, name, !labelled)}</fieldset>`;
+      const shipping = group('shipping', 'Shipping address');
+      const billing = group('billing', 'Billing address');
+      const same = '<label><input type="checkbox" id="same">Billing address same as shipping</label>';
+      return html('Shipping and billing', form(searchParams.has('billing-first') ? billing + same + shipping : shipping + same + billing, 'Continue'));
+    }
     case '/passkey': return passkeyPage();
     case '/done': return html('Submitted', '<p id="submitted">Local form received</p>');
     default: return html(hostname, '<p>Local lab</p>');

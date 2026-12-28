@@ -18,6 +18,8 @@ counter.writeBigUInt64BE(1_700_000_000n / 30n);
 const digest = createHmac('sha1', '12345678901234567890').update(counter).digest();
 const otp = String((digest.readUInt32BE(digest.at(-1) & 15) & 0x7fff_ffff) % 1_000_000).padStart(6, '0');
 
+const digits = Object.fromEntries([...otp].map((digit, i) => [`digit${i}`, digit]));
+
 export class Observation extends Error {}
 
 async function values(scope, expected) {
@@ -468,36 +470,155 @@ export function scenarios(browser, bridge, artifact) {
   test('otp-split', 'TOTP distributed across six boxes', async () => {
     await go('/otp-split', 'otp.test');
     await inline('digit0');
-    return values(page, Object.fromEntries([...otp].map((digit, i) => [`digit${i}`, digit])));
-  }, gap(/digit0=.*expected.*digit1=/, 'Discovery and fill target one OTP element.'));
-  test('otp-followup', 'TOTP page following password sign-in', async () => {
-    await go('/otp-next', 'otp.test');
+    return values(page, digits);
+  });
+  for (const [kind, name] of [['advance', 'moves the focus itself'], ['paste', 'takes a paste in its first box'], ['rerender', 'replaces its boxes on every input']]) {
+    test(`otp-split-${kind}`, `Split code in a widget that ${name}`, async () => {
+      await go(`/otp-widget?kind=${kind}`, 'otp.test');
+      await inline('digit0');
+      await values(page, digits);
+      const events = await page.evaluate(() => window.events);
+      assert.deepEqual(Array.from(new Set(events)), [0, 1, 2, 3, 4, 5], 'one input event per box, in order');
+      return 'Each box received its own digit and input event';
+    });
+  }
+
+  // Fills the login by two explicit choices and submits it. The next document is `to`.
+  async function signIn(to) {
+    await go(`/otp-next?to=${encodeURIComponent(to)}`, 'otp.test');
     await inline('user');
     await inline('pass');
     await values(page, credentials);
+  }
+  async function submitTo(to) {
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await page.waitForURL('**/otp-token');
+    await page.waitForURL(`**${to}`);
+  }
+  async function staysEmpty(...ids) {
+    await sleep(1300);
+    const filled = [];
+    for (const id of ids) if (await page.locator('#' + id).inputValue() !== '') filled.push(id);
+    assert.deepEqual(filled, [], 'fields that had to stay empty');
+  }
+  async function setting(fillOneTimeCodes) {
+    await browser.worker.evaluate(async (value) => {
+      const { mypassAutofillSettings: stored } = await chrome.storage.local.get('mypassAutofillSettings');
+      await chrome.storage.local.set({ mypassAutofillSettings: { ...stored, fillOneTimeCodes: value } });
+    }, fillOneTimeCodes);
+  }
+
+  test('otp-followup', 'With automatic codes off, a second choice fills the next page', async () => {
+    await setting(false);
+    try {
+      await signIn('/otp-token');
+      await submitTo('/otp-token');
+      await staysEmpty('otp');
+      await inline('otp');
+      return await values(page, { otp });
+    } finally { await setting(true); }
+  });
+  test('otp-automatic', 'Automatic code on the page after the password, once', async () => {
+    await signIn('/otp-token');
+    await page.evaluate(() => navigator.clipboard.writeText('untouched'));
+    await submitTo('/otp-token');
+    await values(page, { otp });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'untouched');
+    assert.match(page.url(), /otp-token$/, 'the code form was not submitted');
+    await page.reload();
+    await staysEmpty('otp');
+    return 'The code arrived without a second choice, was not submitted, and a reload got none';
+  });
+  test('otp-automatic-after-choice', 'A code chosen by hand is the only one', async () => {
+    await go('/otp-token', 'otp.test');
     await inline('otp');
+    await values(page, { otp });
+    await go('/otp-label', 'otp.test');
+    await staysEmpty('otp');
+    return 'The next page with a code field stayed empty';
+  });
+  test('otp-automatic-same-page', 'Automatic code on a step of the same document', async () => {
+    await go('/otp-same-page', 'otp.test');
+    await inline('user');
+    await inline('pass');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
     return values(page, { otp });
   });
-  test('otp-automatic', 'Automatic OTP fill or copy after password step', async () => {
-    await go('/otp-next', 'otp.test');
-    await page.locator('#user').focus();
-    await page.evaluate(() => navigator.clipboard.writeText(''));
-    await inline('user');
-    await inline('pass');
-    await values(page, credentials);
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await page.waitForURL('**/otp-token');
+  test('otp-automatic-split', 'Automatic code in six boxes', async () => {
+    await signIn('/otp-boxes');
+    await submitTo('/otp-boxes');
+    return values(page, digits);
+  });
+  test('otp-automatic-subdomain', 'Automatic code on another host of the site', async () => {
+    await signIn('/otp-token');
+    await go('/otp-token', 'login.otp.test');
+    return values(page, { otp });
+  });
+  test('otp-automatic-wrong-site', 'No code on another site, nor after coming back', async () => {
+    await signIn('/otp-token');
+    await go('/otp-token', 'unrelated.test');
+    await staysEmpty('otp');
+    await go('/otp-token', 'otp.test');
+    await staysEmpty('otp');
+    await signIn('/otp-token');
+    await go('/otp-token', 'otp.test', true);
+    await staysEmpty('otp');
+    return 'Another site and plain HTTP got no code and ended the wait';
+  });
+  test('otp-automatic-other-tab', 'No code in another tab', async () => {
+    await signIn('/otp-token');
+    const other = await browser.context.newPage();
     try {
-      await until('automatic fill or copy', async () =>
-        await page.locator('#otp').inputValue() === otp || await page.evaluate(() => navigator.clipboard.readText()) === otp, 1900);
-    } catch (error) {
-      if (!error.message.startsWith('Timed out')) throw error;
-      throw new Observation('The OTP field and clipboard stayed empty after successful password fill and navigation');
+      await other.goto('https://otp.test:8443/otp-token');
+      await other.bringToFront();
+      await sleep(1300);
+      assert.equal(await other.locator('#otp').inputValue(), '');
+    } finally { await other.close(); }
+    await page.bringToFront();
+    await submitTo('/otp-token');
+    await values(page, { otp });
+    return 'The other tab stayed empty and the tab of the login got its code';
+  });
+  test('otp-automatic-expired', 'No code after the two-minute window', async () => {
+    await signIn('/otp-token');
+    await browser.worker.evaluate(() => { globalThis.labNow = Date.now; Date.now = () => globalThis.labNow.call(Date) + 120_000; });
+    try {
+      await submitTo('/otp-token');
+      await staysEmpty('otp');
+    } finally { await browser.worker.evaluate(() => { Date.now = globalThis.labNow; }); }
+    return 'Two minutes later by the clock of the worker the field stayed empty';
+  });
+  test('otp-automatic-locked', 'No code when the vault locked between the steps', async () => {
+    await signIn('/otp-token');
+    await bridge.command('lock');
+    try {
+      await submitTo('/otp-token');
+      await staysEmpty('otp');
+    } finally { await bridge.command('unlock'); }
+    await page.reload();
+    await staysEmpty('otp');
+    await signIn('/otp-token');
+    await bridge.command('lock');
+    await bridge.command('unlock');
+    await submitTo('/otp-token');
+    await staysEmpty('otp');
+    return 'A lock ended the wait, also when the vault was unlocked again before the next page';
+  });
+  test('otp-automatic-decoys', 'Automatic code goes only into a certain code field', async () => {
+    const decoys = ['backup', 'promo', 'zip', 'pin0', 'pin1', 'pin2', 'pin3'];
+    await signIn('/otp-decoys');
+    await submitTo('/otp-decoys');
+    await staysEmpty(...decoys);
+    for (const path of ['/otp-sms', '/otp-offscreen']) {
+      await signIn(path);
+      await submitTo(path);
+      await staysEmpty('otp');
     }
-    return 'The expected OTP arrived without picking the Login a second time';
-  }, gap(/The OTP field and clipboard stayed empty/, 'The tab does not carry a selected Login forward to auto-fill or copy TOTP after navigation.'));
+    await signIn('/otp-decoys?real');
+    await submitTo('/otp-decoys?real');
+    await values(page, { otp });
+    await staysEmpty(...decoys);
+    return 'Backup, promo, postcode, PIN, SMS and off-screen fields stayed empty';
+  });
   test('otp-manual-copy', 'Manual TOTP copy from toolbar', async () => {
     await go('/otp-token', 'otp.test');
     const popup = await browser.popup();
@@ -530,7 +651,33 @@ export function scenarios(browser, bridge, artifact) {
     await go('/card-split', 'checkout.test');
     await inline('pan0', /1111/);
     return values(page, { pan0: '4111', pan1: '1111', pan2: '1111', pan3: '1111' });
-  }, gap(/No inline icon appeared at #pan0/, 'Checkout grouping requires a unique number field.'));
+  });
+  test('card-split-amex', 'Fifteen-digit number across 4-6-5 fields', async () => {
+    await go('/card-amex', 'checkout.test');
+    await inline('pan0', /0005/);
+    return values(page, { pan0: '3782', pan1: '822463', pan2: '10005', expiry: '01/35' });
+  });
+  test('card-split-mismatch', 'A sixteen-digit card leaves 4-6-5 fields alone', async () => {
+    await go('/card-amex', 'checkout.test');
+    await inline('pan0', /1111/);
+    await sleep(700);
+    return values(page, { pan0: '', pan1: '', pan2: '' });
+  });
+  test('card-duplicate', 'Two whole number fields form no checkout', async () => {
+    await go('/card-duplicate', 'checkout.test');
+    try {
+      await openInline('pan');
+    } catch (error) {
+      if (!(error instanceof Observation)) throw error;
+      return 'No icon appeared, so no card can go into an unknown field';
+    }
+    throw new Error('An icon appeared beside one of two card number fields');
+  });
+  test('card-gift', 'Gift and loyalty numbers beside the payment card', async () => {
+    await go('/card-gift', 'checkout.test');
+    await inline('pan', /1111/);
+    return values(page, { ...card, gift: '', loyalty: '' });
+  });
   test('card-mask', 'Card and expiry input masks', async () => {
     await go('/card-mask', 'checkout.test');
     await inline('pan', /1111/);
@@ -560,6 +707,22 @@ export function scenarios(browser, bridge, artifact) {
     await values(page, { ...card, pan: '5555555555554444', cvc: '' });
     return 'Saved card reappeared and filled its details. CVC stayed empty on the captured card';
   });
+  test('card-save-split', 'Save a new card typed into four fields', async () => {
+    await go('/card-split', 'payment.test');
+    for (const [index, value] of ['4012', '8888', '8888', '1881'].entries()) await page.locator('#pan' + index).fill(value);
+    await page.locator('#expiry').fill('01/35');
+    await page.getByRole('button', { name: 'Pay now', exact: true }).click();
+    await page.waitForURL('**/done');
+    await until('save-card sheet', async () =>
+      (await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save'));
+    await sleep(700);
+    await shadowClick(browser, 'page-sheet', /^Save$/);
+    await until('successful save-card acknowledgement', async () =>
+      !(await closedButtons(browser.pageCdp, 'page-sheet')).some(button => button.label === 'Save'));
+    await go('/card', 'payment.test');
+    await inline('pan', /1881/);
+    return values(page, { pan: '4012888888881881', expiry: '01/35' });
+  });
   test('card-cross-origin-frame', 'Card fill in a cross-origin processor iframe', async () => {
     await go('/card-frame', 'checkout.test');
     const frame = page.frameLocator('iframe');
@@ -586,14 +749,41 @@ export function scenarios(browser, bridge, artifact) {
     await go('/phone-split', 'identity.test');
     await inline('given', /Lab person/);
     return values(page, {given: 'Alice', dial: '+1', phone: '2025550123'});
-  }, gap(/dial="", expected.*phone=/, 'A preselected dialing code can be respected. The identity fill does not select a country-code value.'));
-  test('identity-sections', 'One form keeps shipping and billing separate', async () => {
-    await go('/identity-sections', 'identity.test');
-    await inline('shipping-given', /Lab person/);
-    return values(page, {
-      'shipping-given': 'Alice', 'shipping-line1': '12 Example Lane', 'billing-given': '', 'billing-line1': '',
+  });
+  test('identity-phone-countries', 'Dialing code chosen by country, also for a shared code', async () => {
+    await go('/phone-split?dial=countries', 'identity.test');
+    await inline('given', /Lab person/);
+    await values(page, {given: 'Alice', dial: 'US', phone: '2025550123'});
+    await go('/phone-split?dial=countries', 'identity.test');
+    await inline('given', /Lab Berlin/);
+    return values(page, {given: 'Erika', dial: 'DE', phone: '30 1234567'});
+  });
+  test('identity-phone-missing', 'A dialing code that is not offered stays blank', async () => {
+    await go('/phone-split?dial=missing', 'identity.test');
+    await inline('given', /Lab Berlin/);
+    return values(page, {given: 'Erika', dial: '', phone: '30 1234567'});
+  });
+  const sections = {
+    '': 'tokens', '?billing-first': 'tokens, billing first', '?labels': 'legends only', '?labels&billing-first': 'legends only, billing first',
+  };
+  for (const [query, name] of Object.entries(sections)) {
+    test(`identity-sections${query.replace(/\W+/g, '-')}`, `Shipping and billing stay apart (${name})`, async () => {
+      const filled = (section, given, line1, zip) =>
+        ({ [`${section}-given`]: given, [`${section}-line1`]: line1, [`${section}-zip`]: zip });
+      await go('/identity-sections' + query, 'identity.test');
+      await inline('shipping-given', /Lab person/);
+      await values(page, { ...filled('shipping', 'Alice', '12 Example Lane', '90210'), ...filled('billing', '', '', '') });
+      await inline('billing-given', /Lab Berlin/);
+      await values(page, { ...filled('shipping', 'Alice', '12 Example Lane', '90210'), ...filled('billing', 'Erika', 'Musterweg 7', '10115') });
+      assert.equal(await page.locator('#same').isChecked(), false);
+      return 'Each choice filled its own section and the checkbox stayed as it was';
     });
-  }, gap(/billing-given=.*billing-line1=/, 'The inline identity fill groups by form owner and fills both sections.'));
+  }
+  test('identity-german', 'German address with labels only', async () => {
+    await go('/identity?lang=de', 'identity.test');
+    await inline('given', /Lab Berlin/);
+    return values(page, { given: 'Erika', family: 'Muster', line1: 'Musterweg 7', city: 'Berlin', zip: '10115', country: '', region: '' });
+  });
   for (const lang of ['uk', 'ru', 'de']) {
     test(`identity-labels-${lang}`, `Identity hints from ${lang} labels without autocomplete`, async () => {
       await go(`/identity?lang=${lang}`, 'identity.test');

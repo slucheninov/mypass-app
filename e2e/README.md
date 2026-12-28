@@ -46,6 +46,9 @@ surfaces as an unexpected pass until its expected failure marker is removed.
   Ordinary login saves and updates signal the toolbar badge. The lab checks that the worker
   has created prompt metadata and opens the extension's real prompt UI. Some toolbar actions are
   retried on this display and the result records the retry.
+- The expired-window case moves `Date.now` of the extension's service worker forward by two
+  minutes. Every other automatic-code case runs in real time. The absence of a fill is checked
+  after 1.3 s, longer than the longest wait of the page script.
 - The controlled-input fixture models framework value tracking and a re-render explicitly.
   Fixture WebAuthn assertions are checked with the registered public key and RP ID hash.
   Platform-native unlock, real biometrics, and the final Tauri save-proposal review are

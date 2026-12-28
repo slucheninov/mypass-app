@@ -50,23 +50,46 @@ failure in the suite.
 | `login-page-unlock` | Pass | Inline Unlock opened the toolbar password prompt. The lab unlocked the vault there. |
 | `otp-single` | Pass | Inline fill wrote the expected code to the field recognized by its name and label. |
 | `otp-token` | Pass | Inline fill wrote the expected code to the one-time-code field. |
-| `otp-split` | Fail | The first box received the entire six-digit code. The other five stayed empty. |
-| `otp-followup` | Pass | A second explicit action filled the expected code on the next document. |
-| `otp-automatic` | Fail | The OTP field and clipboard stayed empty after successful password fill and navigation. |
+| `otp-split` | Pass | Each of the six boxes received its digit. |
+| `otp-split-advance` | Pass | The widget moved the focus itself. Each box received one digit and its own input event. |
+| `otp-split-paste` | Pass | The first box, which also takes a pasted code, received only its digit. |
+| `otp-split-rerender` | Pass | The code survived a widget that replaces all boxes on every input. |
+| `otp-followup` | Pass | With automatic codes off the next page stayed empty until a second explicit choice. |
+| `otp-automatic` | Pass | The code arrived on the next page once, unsubmitted, with the clipboard untouched. A reload got none. |
+| `otp-automatic-after-choice` | Pass | A code chosen by hand did not lead to another one on the next page. |
+| `otp-automatic-same-page` | Pass | The code step of the same document was filled. |
+| `otp-automatic-split` | Pass | Six boxes on the next page received the code. |
+| `otp-automatic-subdomain` | Pass | Another host of the site received the code. |
+| `otp-automatic-wrong-site` | Pass | Another site and plain HTTP got none and ended the wait. |
+| `otp-automatic-other-tab` | Pass | Another tab got none. The tab of the login got its code. |
+| `otp-automatic-expired` | Pass | Two minutes later the field stayed empty. |
+| `otp-automatic-locked` | Pass | A lock between the steps ended the wait, also after unlocking again. |
+| `otp-automatic-decoys` | Pass | Backup, promo, postcode, PIN, SMS and off-screen fields stayed empty beside or instead of the code field. |
 | `otp-manual-copy` | Pass | Clipboard contained the independent fixture code. |
 | `otp-negative` | Pass | The OTP target filled. CVC, postcode and login fields stayed empty. |
 | `card-basic` | Pass | Verified pan, holder, expiry, cvc. |
 | `card-select-01-35` | Pass | Selected month 01 and two-digit year 35. |
 | `card-select-1-2035` | Pass | Selected month 1 and four-digit year 2035. |
 | `card-select-jan-2035` | Pass | Selected January by label and year 2035. |
-| `card-split` | Fail | No inline icon appeared on the first of four four-digit PAN inputs. |
+| `card-split` | Pass | Four fields received four digits each. |
+| `card-split-amex` | Pass | A fifteen-digit number filled fields of 4, 6 and 5 digits. |
+| `card-split-mismatch` | Pass | A sixteen-digit number left the 4-6-5 fields empty. |
+| `card-duplicate` | Pass | Two whole number fields got no icon. |
+| `card-gift` | Pass | The payment card filled. Gift and loyalty numbers stayed empty. |
 | `card-mask` | Pass | The page reformatted the number and expiry after fill. The masked values survived. |
 | `card-save` | Pass | Saved card reappeared and filled its details. CVC stayed empty on the captured card. |
+| `card-save-split` | Pass | A number typed into four fields was saved whole and filled again. |
 | `card-cross-origin-frame` | Fail | No card icon or fill appeared in the embedded processor form. |
 | `identity-basic` | Pass | Filled given, family and full names, organization, both address lines, city, state select, postcode, ISO country select, whole phone, email and birthday. |
 | `identity-multiline` | Pass | One textarea received both street lines. The country select matched United States. |
-| `identity-phone-split` | Fail | Dial-code select stayed blank. The national field received the full international number. |
-| `identity-sections` | Fail | Selecting Shipping filled both Shipping and Billing. |
+| `identity-phone-split` | Pass | The select took +1 and the paired field the national number. |
+| `identity-phone-countries` | Pass | The shared +1 selected United States over Canada. The German number selected Germany and lost its trunk 0. |
+| `identity-phone-missing` | Pass | A code that is not offered left the select blank and the national number in the field. |
+| `identity-sections` | Pass | Shipping and then billing filled apart, each from its own entry. The same-address checkbox stayed clear. |
+| `identity-sections-billing-first` | Pass | The same with billing before shipping. |
+| `identity-sections-labels` | Pass | The same with fieldset legends as the only evidence. |
+| `identity-sections-labels-billing-first` | Pass | The same with legends only and billing first. |
+| `identity-german` | Pass | A German address filled German labels. Selects without a matching option stayed blank. |
 | `identity-labels-uk` | Pass | Filled given name, family name, city and phone from Ukrainian labels without tokens. |
 | `identity-labels-ru` | Pass | Filled given name, family name, city and phone from Russian labels without tokens. |
 | `identity-labels-de` | Pass | Filled given name, family name, city and phone from German labels without tokens. |
@@ -80,24 +103,21 @@ failure in the suite.
 
 ## Baseline gap ranking
 
-The login follow-up closed baseline gaps 2, 6, 7, 10 and 11. The ranking preserves the
-original observations and sizing. Competitor docs establish supported workflows. They do
-not establish exact support for split controls, frame origins, shadow roots or address sections.
+The follow-ups closed baseline gaps for login, separate address sections, split and automatic
+one-time codes, split card numbers, and dialling-code selects. The ranking preserves the
+original observations and sizing. Competitor docs establish supported workflows. Exact support
+for split controls, frame origins, shadow roots and address sections was not established.
 
 | Rank | User effect and MyPass source | Competitor behavior | Suggested change | Size |
 | --- | --- | --- | --- | --- |
-| 1 | Shipping fill also writes into Billing in a shared form. Inline discovery groups by native form owner. [registration-form.js:350](../extension/shared/registration-form.js#L350) [registration-form.js:697](../extension/shared/registration-form.js#L697) | 1Password offers explicitly selected Identity fills. Safari can fill a contact card. Neither source details this fixture. [1Password cards and addresses][one-address] [Safari AutoFill settings][apple-contact] | Keep the clicked section and purpose from autocomplete or fieldset grouping through snapshot and revalidation. | M |
-| 2 | A changed password for an existing Login produces no update prompt in the ordinary sign-in flow. The submit listener requires zero matching credentials. [content.js:2994](../extension/content.js#L2994) | 1Password documents updating an existing Login from the browser prompt. [1Password multi-page login][one-multipage] | Offer a review action for a changed password, identify the account or prompt for a selection, and commit only after confirmation. | L |
-| 3 | TOTP can require a second selection after password fill, and a split entry receives the full code in its first box. [form-detection.js:188](../extension/shared/form-detection.js#L188) [content.js:3233](../extension/content.js#L3233) | 1Password documents automatic OTP fill and optional clipboard copy. Apple Passwords documents suggestions and manual copy. Split-box behavior is undocumented in those sources. [1Password TOTP][one-otp] [Apple Passwords verification codes][apple-otp] | Recognize tightly grouped single-digit OTP controls. Carry the chosen account through a short same-site continuation and gate writes on a recognized OTP target. | L |
-| 4 | Conditional passkey suggestions are unavailable while the request proxy is attached. Explicit create/get ceremonies work. [background.js:736](../extension/background.js#L736) | Apple provides native passkey AutoFill. 1Password documents an explicit passkey prompt and a way to hand off to the built-in manager or a security key. Chromium explicitly disables conditional mediation under its proxy. [Apple Passwords][apple-passkeys] [1Password passkeys][one-passkeys] [Chromium proxy implementation][chromium-conditional] | Document the explicit-mode limitation. Evaluate browser-supported provider integration and a user-controlled native-provider handoff. | L |
-| 5 | No card picker appears inside a cross-origin processor frame. This follows the documented top-frame policy. [content.js:108](../extension/content.js#L108) [background.js:1668](../extension/background.js#L1668) | 1Password and Safari document card filling. Their documentation does not establish support for this frame layout. [1Password cards and addresses][one-address] [Safari AutoFill settings][apple-contact] | Design a user-approved frame fill that shows the recipient origin and scopes the write to the selected frame and document. | L |
-| 6 | Open shadow-root login inputs get no inline icon. Discovery searches the document and does not traverse its shadow roots. [form-detection.js:311](../extension/shared/form-detection.js#L311) | 1Password and Safari document form fill. Their public guides do not specify shadow-root behavior. [1Password login fill][one-login] [Safari password AutoFill][apple-login] | Traverse open roots and keep field targeting, mutation observation and placement scoped to the discovered root. | M |
-| 7 | One inline Login selection fills only the clicked field. Bulk toolbar fill works. [content.js:169](../extension/content.js#L169) | 1Password documents signing in after one selection, including across username-first pages. [1Password login fill][one-login] [1Password multi-page login][one-multipage] | Consider an explicit whole-form action beside the existing field action, with revalidation of the selected form before any writes. | M |
-| 8 | Split PAN controls yield no picker when a payment form has four number controls. [card-form.js:203](../extension/shared/card-form.js#L203) | 1Password and Safari document card fill. Their public guides do not detail split PAN handling. [1Password cards and addresses][one-address] [Safari AutoFill settings][apple-contact] | Recognize a single contiguous split-number group and distribute validated digits across its controls. | M |
-| 9 | When a phone dial-code select starts blank, the selector stays blank and the national field gets the international number. [registration-form.js:65](../extension/shared/registration-form.js#L65) [registration-form.js:728](../extension/shared/registration-form.js#L728) | 1Password Identity and Safari Contacts support phone fill generally. These guides do not describe empty dialing-code selects. [1Password cards and addresses][one-address] [Safari AutoFill settings][apple-contact] | Support `tel-country-code` when a unique prefix option matches, then write the national part to its paired field. | M |
-| 10 | Inline Unlock asks the desktop app to focus. The browser password form is available from the toolbar, and the lab did not exercise the native window. [content.js:2943](../extension/content.js#L2943) [session_ops.rs:298](../crates/mypass-bridge/src/handlers/session_ops.rs#L298) | 1Password documents unlock in its browser extension, with platform authentication available for paired desktop installs. [1Password browser unlock][one-browser] | Open the authenticated toolbar unlock from the inline control when available and retain the desktop focus route as a fallback. | M |
-| 11 | The save-password prompt has Save and Not now plus a global toggle. It lacks per-site Never. The proactive sign-in sheet has a working site exception. [prompt-card.js:204](../extension/shared/prompt-card.js#L204) | 1Password documents hiding prompts on specific pages via its context menu. [1Password browser controls][one-browser] | Add a per-host save exception and a way to clear it using the existing browser settings surfaces. | S |
-| 12 | MyPass has no context-menu entry point. This is a source finding. [manifest.json:15](../extension/manifest.json#L15) | 1Password documents context-menu Save Login and Hide on this page. Its cited guides do not establish a right-click fill action. [1Password multi-page login][one-multipage] [1Password browser controls][one-browser] | If needed, add an origin-scoped context menu that opens the existing picker or save UI. | S |
+| 1 | A changed password for an existing Login produces no update prompt in the ordinary sign-in flow. The submit listener requires zero matching credentials. [content.js:2994](../extension/content.js#L2994) | 1Password documents updating an existing Login from the browser prompt. [1Password multi-page login][one-multipage] | Offer a review action for a changed password, identify the account or prompt for a selection, and commit only after confirmation. | L |
+| 2 | Conditional passkey suggestions are unavailable while the request proxy is attached. Explicit create/get ceremonies work. [background.js:736](../extension/background.js#L736) | Apple provides native passkey AutoFill. 1Password documents an explicit passkey prompt and a way to hand off to the built-in manager or a security key. Chromium explicitly disables conditional mediation under its proxy. [Apple Passwords][apple-passkeys] [1Password passkeys][one-passkeys] [Chromium proxy implementation][chromium-conditional] | Document the explicit-mode limitation. Evaluate browser-supported provider integration and a user-controlled native-provider handoff. | L |
+| 3 | No card picker appears inside a cross-origin processor frame. This follows the documented top-frame policy. [content.js:108](../extension/content.js#L108) [background.js:1668](../extension/background.js#L1668) | 1Password and Safari document card filling. Their documentation does not establish support for this frame layout. [1Password cards and addresses][one-address] [Safari AutoFill settings][apple-contact] | Design a user-approved frame fill that shows the recipient origin and scopes the write to the selected frame and document. | L |
+| 4 | Open shadow-root login inputs get no inline icon. Discovery searches the document and does not traverse its shadow roots. [form-detection.js:311](../extension/shared/form-detection.js#L311) | 1Password and Safari document form fill. Their public guides do not specify shadow-root behavior. [1Password login fill][one-login] [Safari password AutoFill][apple-login] | Traverse open roots and keep field targeting, mutation observation and placement scoped to the discovered root. | M |
+| 5 | One inline Login selection fills only the clicked field. Bulk toolbar fill works. [content.js:169](../extension/content.js#L169) | 1Password documents signing in after one selection, including across username-first pages. [1Password login fill][one-login] [1Password multi-page login][one-multipage] | Consider an explicit whole-form action beside the existing field action, with revalidation of the selected form before any writes. | M |
+| 6 | Inline Unlock asks the desktop app to focus. The browser password form is available from the toolbar, and the lab did not exercise the native window. [content.js:2943](../extension/content.js#L2943) [session_ops.rs:298](../crates/mypass-bridge/src/handlers/session_ops.rs#L298) | 1Password documents unlock in its browser extension, with platform authentication available for paired desktop installs. [1Password browser unlock][one-browser] | Open the authenticated toolbar unlock from the inline control when available and retain the desktop focus route as a fallback. | M |
+| 7 | The save-password prompt has Save and Not now plus a global toggle. It lacks per-site Never. The proactive sign-in sheet has a working site exception. [prompt-card.js:204](../extension/shared/prompt-card.js#L204) | 1Password documents hiding prompts on specific pages via its context menu. [1Password browser controls][one-browser] | Add a per-host save exception and a way to clear it using the existing browser settings surfaces. | S |
+| 8 | MyPass has no context-menu entry point. This is a source finding. [manifest.json:15](../extension/manifest.json#L15) | 1Password documents context-menu Save Login and Hide on this page. Its cited guides do not establish a right-click fill action. [1Password multi-page login][one-multipage] [1Password browser controls][one-browser] | If needed, add an origin-scoped context menu that opens the existing picker or save UI. | S |
 
 [one-address]: https://support.1password.com/credit-card-address-filling/
 [one-browser]: https://support.1password.com/getting-started-browser/

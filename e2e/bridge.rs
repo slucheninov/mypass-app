@@ -111,52 +111,90 @@ fn seed_vault() -> Result<Database, Box<dyn std::error::Error>> {
         db.add_entry(root, entry, now)?;
     }
 
-    let mut card = Entry::new(now);
-    card.set_field("Title", "Lab card", false);
-    card.set_field("MyPass.EntryType", "Card", false);
-    card.set_field("MyPass.CardNumber", "4111111111111111", true);
-    card.set_field("MyPass.CardholderName", "Alice Example", false);
-    card.set_field("MyPass.ExpiryDate", "01/35", false);
-    card.set_field("MyPass.CVV", "123", true);
-    db.add_entry(root, card, now)?;
-
-    let mut address = Entry::new(now);
-    address.set_field("Title", "Lab address", false);
-    address.set_field("MyPass.EntryType", "Address", false);
-    for (field, value) in [
-        ("fullName", "Alice Example"),
-        ("givenName", "Alice"),
-        ("familyName", "Example"),
-        ("organization", "Example Company"),
-        ("addressLine1", "12 Example Lane"),
-        ("addressLine2", "Unit 3"),
-        ("city", "Example City"),
-        ("region", "California"),
-        ("postalCode", "90210"),
-        ("countryCode", "US"),
-        ("countryName", "United States"),
-        ("phone", "+12025550123"),
-        ("email", "alice@example.test"),
+    for (title, number, holder, cvv) in [
+        ("Lab card", "4111111111111111", "Alice Example", "123"),
+        ("Lab Amex", "378282246310005", "Alice Example", "1234"),
     ] {
+        let mut card = Entry::new(now);
+        card.set_field("Title", title, false);
+        card.set_field("MyPass.EntryType", "Card", false);
+        card.set_field("MyPass.CardNumber", number, true);
+        card.set_field("MyPass.CardholderName", holder, false);
+        card.set_field("MyPass.ExpiryDate", "01/35", false);
+        card.set_field("MyPass.CVV", cvv, true);
+        db.add_entry(root, card, now)?;
+    }
+
+    add_identity(
+        &mut db,
+        "Lab person",
+        "1990-03-14",
+        &[
+            ("fullName", "Alice Example"),
+            ("givenName", "Alice"),
+            ("familyName", "Example"),
+            ("organization", "Example Company"),
+            ("addressLine1", "12 Example Lane"),
+            ("addressLine2", "Unit 3"),
+            ("city", "Example City"),
+            ("region", "California"),
+            ("postalCode", "90210"),
+            ("countryCode", "US"),
+            ("countryName", "United States"),
+            ("phone", "+12025550123"),
+            ("email", "alice@example.test"),
+        ],
+    )?;
+    add_identity(
+        &mut db,
+        "Lab Berlin",
+        "1985-11-02",
+        &[
+            ("fullName", "Erika Muster"),
+            ("givenName", "Erika"),
+            ("familyName", "Muster"),
+            ("addressLine1", "Musterweg 7"),
+            ("city", "Berlin"),
+            ("postalCode", "10115"),
+            ("countryCode", "DE"),
+            ("countryName", "Germany"),
+            ("phone", "+49 (0)30 1234567"),
+            ("email", "erika@example.test"),
+        ],
+    )?;
+    Ok(db)
+}
+
+/// A Person and the Address it links to.
+fn add_identity(
+    db: &mut Database,
+    title: &str,
+    birth_date: &str,
+    fields: &[(&str, &str)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let now = Timestamp::now();
+    let root = db.root_id();
+    let mut address = Entry::new(now);
+    address.set_field("Title", &format!("{title} address"), false);
+    address.set_field("MyPass.EntryType", "Address", false);
+    for (field, value) in fields {
         address.set_field(&format!("MyPass.Address.{field}"), value, true);
     }
     let address_id = address.uuid;
     db.add_entry(root, address, now)?;
 
     let mut person = Entry::new(now);
-    person.set_field("Title", "Lab person", false);
+    person.set_field("Title", title, false);
     person.set_field("MyPass.EntryType", "Person", false);
-    for (field, value) in [
-        ("givenName", "Alice"),
-        ("familyName", "Example"),
-        ("email", "alice@example.test"),
-        ("birthDate", "1990-03-14"),
-        ("addressIds", &address_id.to_string()),
-    ] {
-        person.set_field(&format!("MyPass.Person.{field}"), value, true);
+    for (field, value) in fields {
+        if ["givenName", "familyName", "email"].contains(field) {
+            person.set_field(&format!("MyPass.Person.{field}"), value, true);
+        }
     }
+    person.set_field("MyPass.Person.birthDate", birth_date, true);
+    person.set_field("MyPass.Person.addressIds", &address_id.to_string(), true);
     db.add_entry(root, person, now)?;
-    Ok(db)
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
