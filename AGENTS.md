@@ -392,7 +392,8 @@ change is done.
   stacked when the pane is too narrow for two columns (a container query). `entry_duplicate_differences` names
   the withheld fields that differ and answers only for a live duplicate pair; it never returns a value. A value
   is read with `entry_reveal` after a click and dropped on hide, lock, a hidden window, a minute without focus
-  and when the pair changes.
+  and when the pair changes. Merging needs a finished comparison and is bound to what the screen showed: both
+  entries, their revisions and groups, and the same unlocked session. Any change in between refuses the merge.
   Shared primitives live in `src/lib/ui` (`Card`, `FieldRow`, `PaneHeader`, `EmptyState`, `Banner` and the
   controls); colours, radii and spacing come only from the tokens in `src/app.css`.
   The editors, settings panes, unlock screens, dialogs and the tray panel are built from the same primitives.
