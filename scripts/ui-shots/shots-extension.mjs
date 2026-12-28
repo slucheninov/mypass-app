@@ -92,14 +92,14 @@ const focusRow = async (page) => {
     throw new Error("Copy action did not become visible on keyboard focus");
   }
 };
-const hosted = (topHost, recipients, cards = CARDS.cards) => ({
+const hosted = (topHost, recipients, cards = CARDS.cards, via = []) => ({
   tabUrl: `https://${topHost}/checkout`,
   frames: [{ frameId: 0, url: `https://${topHost}/checkout` }, ...recipients.map((recipient, i) => ({
     frameId: i + 1, url: `https://${recipient}/pay`,
   }))],
   replies: { ...READY, prepareHostedCard: {
     type: "hostedCardChoices", topHost, cards, token: "lab-approval",
-    groups: recipients.map((recipient, i) => ({ id: `group-${i}`, recipient, via: [], kinds: ["number", "expiry", "cvc"], frames: recipients.length > 1 ? 1 : 3 })),
+    groups: recipients.map((recipient, i) => ({ id: `group-${i}`, recipient, via, kinds: ["number", "expiry", "cvc"], frames: recipients.length > 1 ? 1 : 3 })),
   } },
 });
 const hostedApproval = async (page) => {
@@ -184,6 +184,11 @@ const englishShots = [
   { name: "ext-popup-hosted-approval-long", page: "popup.html", size: POPUP, ...hosted(LONG_SHOP, [LONG_PROCESSOR], [
     { ...CARDS.cards[0], holder: LONG_USER }, ...CARDS.cards.slice(1),
   ]), run: hostedApproval },
+  { name: "ext-popup-hosted-via", page: "popup.html", size: POPUP,
+    ...hosted(LONG_SHOP, [LONG_PROCESSOR], CARDS.cards, ["checkout.widgets.example", "frames.long-checkout-name-for-international-orders.example:7443"]), run: async (page) => {
+      await hostedApproval(page);
+      if (await page.locator("#hosted-card-hosts .hosted-card-via").count() !== 2) throw new Error("The approval does not name every intermediate frame");
+    } },
   { name: "ext-popup-hosted-narrow", page: "popup.html", size: { width: 180, height: 480 },
     ...hosted(LONG_SHOP, [LONG_PROCESSOR]), run: hostedApproval },
   { name: "ext-popup-hosted-recipients", page: "popup.html", size: POPUP, ...hosted(LONG_SHOP, [LONG_PROCESSOR, "backup.processor.example"]), run: async (page) => {

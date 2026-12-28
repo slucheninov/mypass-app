@@ -162,6 +162,7 @@ export const appShots = [
     { name: `lang-${lang}-security`, at: `lang=${lang}`, run: security("reused") },
     { name: `lang-${lang}-security-820x520`, at: `lang=${lang}`, size: MIN, run: narrow("insecureUrl") },
     { name: `lang-${lang}-duplicates`, at: `lang=${lang}`, size: SMALL, run: security("duplicates") },
+    { name: `lang-${lang}-duplicates-merge-confirm`, at: `lang=${lang}`, run: async (page) => { await security("duplicates")(page); await page.locator(".finish .btn").click(); await page.getByRole("dialog").waitFor(); } },
   ]),
 
   // Editors.
