@@ -70,9 +70,21 @@ const enterPassword = async (page) => {
 };
 const focusRow = async (page) => {
   if (await page.locator(":focus").getAttribute("id") !== "vault-search") throw new Error("Vault search did not get focus");
-  for (let n = 0; n < 4; n++) await page.keyboard.press("Tab");
+  const list = page.locator("#list");
+  const rows = list.locator(".entry-row");
+  const heights = await rows.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+  if (heights.some((height) => height < 52 || height > 56 || height !== heights[0])) {
+    throw new Error("The normal popup rows are not uniformly compact");
+  }
+  const fill = rows.first().locator(".row-primary");
+  const before = await fill.boundingBox();
+  for (let n = 0; n < 6 && !(await page.locator(".row-primary:focus-visible").count()); n++) {
+    await page.keyboard.press("Tab");
+  }
   if (!(await page.locator(".row-primary:focus-visible").count())) throw new Error("Could not reach Fill from the keyboard");
   await page.keyboard.press("Tab");
+  const after = await fill.boundingBox();
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("Copy controls moved the Fill button");
   const copy = page.locator(".row-copy:focus-visible");
   if (!(await copy.count()) || await copy.evaluate((node) => getComputedStyle(node).opacity) !== "1") {
     throw new Error("Copy action did not become visible on keyboard focus");
@@ -100,7 +112,7 @@ const hostedApproval = async (page) => {
     throw new Error("The focused choice does not describe the page and recipient");
   }
   for (const [selector, port] of [[".hosted-card-top", ":8443"], [".hosted-card-destination", ":9443"]]) {
-    const text = await hosts.locator(selector).textContent();
+    const text = await hosts.locator(selector + " .hosted-card-host-value").textContent();
     if (!text.endsWith(port)) throw new Error("Checkout approval did not display the full host");
   }
 };

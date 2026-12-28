@@ -126,3 +126,21 @@ test('the username copy control keeps the popup open and never sends a fill', as
   assert.equal(popup.sent.at(-1).type, 'fillCredential');
   assert.equal(popup.closed(), 1);
 });
+
+test('the Fill button keeps the tab captured when the toolbar popup opened', async () => {
+  const openingTab = { id: 17, url: 'https://example.com/sign-in' };
+  let activeTab = openingTab;
+  const popup = openPopup({
+    getActiveTab: () => activeTab,
+    reply(message) { return message.type === 'getCredentials' ? result([login]) : {}; },
+  });
+  await popup.advance(0);
+  activeTab = { id: 39, url: openingTab.url };
+  const [row] = popup.el('list').children;
+  const fill = row.children.find((child) => child.className === 'credential-actions').children[0];
+  assert.match(fill.getAttribute('aria-label'), /^Fill: Studio/);
+  fill.events.click[0]({ isTrusted: true, stopPropagation() {} });
+  assert.deepEqual(popup.sent.at(-1), {
+    type: 'fillCredential', id: login.id, url: openingTab.url, popupTabId: openingTab.id,
+  });
+});

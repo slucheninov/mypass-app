@@ -863,11 +863,11 @@ export function scenarios(browser, bridge, artifact) {
   async function hostedCardPopup({ pickRecipient = false, split = false } = {}) {
     const popup = await browser.popup();
     await popup.click('#hosted-card-open');
-    if (pickRecipient) await popup.click('.hosted-card-recipient', 'Recipient: processor.test:8443');
+    if (pickRecipient) await popup.click('.hosted-card-recipient', 'processor.test:8443');
     await popup.locate('.hosted-card-choice', '1111');
     const text = await popup.evaluate("document.getElementById('hosted-card-panel').innerText");
-    assert.ok(text.includes('Top page: checkout.test:8443'));
-    assert.ok(text.includes('Recipient: processor.test:8443'));
+    assert.match(text, /Top page\s+checkout\.test:8443/);
+    assert.match(text, /Recipient\s+processor\.test:8443/);
     if (split) assert.ok(text.includes('3 frames from the same origin'));
     return popup;
   }

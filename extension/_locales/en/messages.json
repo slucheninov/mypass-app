@@ -1349,21 +1349,14 @@
   "hostedCardChoose": {
     "message": "Choose a card to send to this recipient."
   },
+  "hostedCardChooseRecipient": {
+    "message": "Choose the payment recipient."
+  },
   "hostedCardTop": {
-    "message": "Top page: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Top page"
   },
   "hostedCardRecipient": {
-    "message": "Recipient: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Recipient"
   },
   "hostedCardFields": {
     "message": "Fields: $FIELDS$",

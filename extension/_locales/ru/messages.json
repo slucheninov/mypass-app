@@ -1344,21 +1344,14 @@
   "hostedCardChoose": {
     "message": "Выберите карту для отправки этому получателю."
   },
+  "hostedCardChooseRecipient": {
+    "message": "Выберите получателя платежа."
+  },
   "hostedCardTop": {
-    "message": "Основная страница: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Основная страница"
   },
   "hostedCardRecipient": {
-    "message": "Получатель: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Получатель"
   },
   "hostedCardFields": {
     "message": "Поля: $FIELDS$",

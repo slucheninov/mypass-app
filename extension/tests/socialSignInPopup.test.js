@@ -29,7 +29,9 @@ const actions = (popup) => popup.sent.filter((message) => message.type === 'actO
 const row = (popup) => popup.el('site-social-sign-in');
 const text = (popup) => popup.el('site-social-sign-in-text').textContent;
 const picker = (popup) => popup.el('site-social-sign-in-picker');
-const markIn = (element) => element.children.find((child) => child.className === 'credential-indicators')
+const markIn = (element) => element.children.find((child) => child.className === 'credential-text')
+  ?.children.find((child) => child.className === 'credential-heading')
+  ?.children.find((child) => child.className === 'credential-indicators')
   ?.children.find((child) => child.class === 'social-sign-in-mark');
 
 test('the confirmed row has the existing wording and a provider mark', async () => {
@@ -182,7 +184,7 @@ test('stale lookup and action callbacks cannot take over search', async () => {
     await popup.advance(0);
     const assertMarks = () => {
       const [x, invalid, absent] = popup.el('list').children.map(markIn);
-      assert.equal(x.style.backgroundColor, '#000000');
+      assert.equal(x.style.backgroundColor, '', 'the row glyph is neutral');
       assert.equal(x['aria-label'], 'Sign in with X');
       assert.equal(invalid, undefined);
       assert.equal(absent, undefined);

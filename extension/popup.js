@@ -314,6 +314,10 @@ function shouldShowTotpCircle(hasTotp) {
 
 /// Shared by the ordinary credential list and the passkey picker rows, so the two
 /// surfaces that can name "this entry has a passkey" always agree on markup/class.
+const PASSKEY_GLYPH = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor"'
+  + ' stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.75" cy="5.25" r="3"/>'
+  + '<path d="M8.6 7.4 3 13v-2m2 0h2"/></svg>';
+
 function buildPasskeyBadgeElement() {
   const badge = document.createElement('span');
   badge.className = 'passkey-badge';
@@ -470,6 +474,11 @@ function buildTotpCircleElement(credential, url) {
   label.id = 'totp-value-' + ++totpLabelSequence;
   circle.setAttribute('aria-describedby', label.id);
   circle.appendChild(label);
+  const idle = document.createElement('span');
+  idle.className = 'totp-circle-idle';
+  idle.textContent = i18n.t('code');
+  idle.setAttribute('aria-hidden', 'true');
+  circle.appendChild(idle);
 
   createTotpCircleController(circle, requestTotp, { textEl: label });
 
@@ -1029,10 +1038,24 @@ if (typeof document !== 'undefined') {
   }
 
   function hostedCardText(parent, text, className = '') {
-    const line = document.createElement('p');
+    const line = document.createElement('span');
     line.className = className;
     line.textContent = text;
     parent.appendChild(line);
+  }
+
+  function appendHostedCardHost(parent, label, host, className) {
+    const row = document.createElement('span');
+    row.className = className;
+    const caption = document.createElement('span');
+    caption.className = 'hosted-card-host-label';
+    caption.textContent = label;
+    const value = document.createElement('bdi');
+    value.className = 'hosted-card-host-value';
+    value.textContent = host;
+    row.appendChild(caption);
+    row.appendChild(value);
+    parent.appendChild(row);
   }
 
   function hostedCardFields(group) {
@@ -1049,8 +1072,8 @@ if (typeof document !== 'undefined') {
     const hosts = document.createElement('div');
     hosts.className = 'hosted-card-hosts';
     hosts.id = 'hosted-card-hosts';
-    hostedCardText(hosts, i18n.t('hostedCardTop', context.topHost), 'hosted-card-top');
-    hostedCardText(hosts, i18n.t('hostedCardRecipient', group.recipient), 'hosted-card-destination');
+    appendHostedCardHost(hosts, i18n.t('hostedCardTop'), context.topHost, 'hosted-card-top');
+    appendHostedCardHost(hosts, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
     hostedCardOptions.appendChild(hosts);
     hostedCardText(hostedCardOptions, i18n.t('hostedCardFields', hostedCardFields(group)));
     if (group.frames > 1) hostedCardText(hostedCardOptions, i18n.t('hostedCardSplit', group.frames));
@@ -1118,12 +1141,14 @@ if (typeof document !== 'undefined') {
     } else if (result.groups.length === 1) {
       renderHostedCardRows(view, result, result.groups[0]);
     } else {
-      hostedCardStatus.textContent = i18n.t('hostedCardTop', result.topHost);
-      hostedCardStatus.className = 'panel-helper hosted-card-top';
+      hostedCardStatus.textContent = i18n.t('hostedCardChooseRecipient');
+      appendHostedCardHost(hostedCardOptions, i18n.t('hostedCardTop'), result.topHost, 'hosted-card-top');
       for (const group of result.groups) {
-        const label = [i18n.t('hostedCardRecipient', group.recipient), hostedCardFields(group)].join(' · ');
-        hostedCardOptions.appendChild(hostedCardButton('btn-secondary address-fill-option hosted-card-recipient',
-          label, () => renderHostedCardRows(view, result, group)));
+        const recipient = hostedCardButton('btn-secondary address-fill-option hosted-card-recipient', '',
+          () => renderHostedCardRows(view, result, group));
+        appendHostedCardHost(recipient, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
+        hostedCardText(recipient, hostedCardFields(group), 'hosted-card-host-label');
+        hostedCardOptions.appendChild(recipient);
       }
     }
   });
@@ -1332,20 +1357,45 @@ if (typeof document !== 'undefined') {
       const textCol = document.createElement('div');
       textCol.className = 'credential-text';
 
+      const heading = document.createElement('div');
+      heading.className = 'credential-heading';
       const title = document.createElement('div');
       title.className = 'credential-title';
       title.textContent = credential.title;
-      textCol.appendChild(title);
+      title.title = credential.title;
+      heading.appendChild(title);
 
+      const indicators = document.createElement('span');
+      indicators.className = 'credential-indicators';
+      const mark = providerMark(credential.signInProvider);
+      if (mark) {
+        mark.title = mark.getAttribute('aria-label');
+        mark.style.backgroundColor = '';
+        if (credential.signInProvider === 'passkey') mark.innerHTML = PASSKEY_GLYPH;
+        indicators.appendChild(mark);
+      }
+      if (credential.hasPasskey && credential.signInProvider !== 'passkey') {
+        const badge = buildPasskeyBadgeElement();
+        badge.innerHTML = PASSKEY_GLYPH;
+        badge.title = i18n.t('passkeyBadge');
+        badge.setAttribute('role', 'img');
+        badge.setAttribute('aria-label', badge.title);
+        indicators.appendChild(badge);
+      }
+      if (indicators.children.length) heading.appendChild(indicators);
+      textCol.appendChild(heading);
+
+      const subline = document.createElement('div');
+      subline.className = 'credential-subline';
       if (credential.username) {
         const username = document.createElement('div');
         username.className = 'credential-username';
         username.textContent = credential.username;
-        textCol.appendChild(username);
+        username.title = credential.username;
+        subline.appendChild(username);
       }
 
       item.appendChild(textCol);
-      const mark = providerMark(credential.signInProvider);
 
       const identity = credential.entryType === 'Address' || credential.entryType === 'Person';
       const activate = (event) => {
@@ -1406,12 +1456,8 @@ if (typeof document !== 'undefined') {
       }
       if (actions.children.length) item.appendChild(actions);
 
-      const indicators = document.createElement('div');
-      indicators.className = 'credential-indicators';
-      if (mark) indicators.appendChild(mark);
-      if (credential.hasPasskey) indicators.appendChild(buildPasskeyBadgeElement());
-      if (hasCode) indicators.appendChild(buildTotpCircleElement(credential, totpUrl));
-      if (indicators.children.length) item.appendChild(indicators);
+      if (hasCode) subline.appendChild(buildTotpCircleElement(credential, totpUrl));
+      if (subline.children.length) textCol.appendChild(subline);
       listEl.appendChild(item);
     });
   };

@@ -189,6 +189,7 @@ console.log('totpCircle.test.js: totpRingDashOffset OK');
   const labelChild = el.children.find((child) => child.className === 'totp-circle-label');
   assert.ok(labelChild, 'buildTotpCircleElement must append a separate label element for the digits');
   assert.equal(el['aria-describedby'], labelChild.id);
+  assert.equal(el.children.find((child) => child.className === 'totp-circle-idle').textContent, 'Code');
 
   // buildTotpCircleElement also registers this circle with the shared ticker;
   // the fake element here has no classList, so sweep it out immediately

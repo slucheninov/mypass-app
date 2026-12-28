@@ -1344,21 +1344,14 @@
   "hostedCardChoose": {
     "message": "Wähle eine Karte für diesen Empfänger aus."
   },
+  "hostedCardChooseRecipient": {
+    "message": "Wähle den Zahlungsempfänger aus."
+  },
   "hostedCardTop": {
-    "message": "Hauptseite: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Hauptseite"
   },
   "hostedCardRecipient": {
-    "message": "Empfänger: $HOST$",
-    "placeholders": {
-      "host": {
-        "content": "$1"
-      }
-    }
+    "message": "Empfänger"
   },
   "hostedCardFields": {
     "message": "Felder: $FIELDS$",

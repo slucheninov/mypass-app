@@ -500,14 +500,13 @@ renderCredentials(
   'https://example.com'
 );
 const [listRowWithPasskey, listRowWithoutPasskey] = elements['list'].children;
-assert.ok(
-  listRowWithPasskey.children.find((c) => c.className === 'credential-indicators').children.some((c) => c.className === 'passkey-badge'),
-  'a list row for an entry with a passkey must show the badge'
-);
-assert.ok(
-  !listRowWithoutPasskey.children.some((c) => c.className === 'credential-indicators'),
-  'a list row for an entry without a passkey must not show the badge'
-);
+const inlineMarks = row => row.children.find((node) => node.className === 'credential-text')
+  .children.find((node) => node.className === 'credential-heading')
+  .children.find((node) => node.className === 'credential-indicators')?.children ?? [];
+assert.ok(inlineMarks(listRowWithPasskey).some((c) => c.className === 'passkey-badge' && c.title === 'Passkey'),
+  'a list row for an entry with a passkey shows a named glyph beside its title');
+assert.ok(!inlineMarks(listRowWithoutPasskey).some((c) => c.className === 'passkey-badge'),
+  'a list row for an entry without a passkey must not show the glyph');
 console.log('passkeyPopup.test.js: ordinary credential list shows the passkey badge OK');
 
 console.log('passkeyPopup.test.js OK');
