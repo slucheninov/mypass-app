@@ -489,6 +489,81 @@ mod tests {
         assert_eq!(f.locked_for(), Some(LockReason::Sleep));
     }
 
+    fn add_entry(session: &VaultSession, title: &str) {
+        session
+            .mutate(|db, now| {
+                let mut entry = mypass_kdbx::Entry::new(now);
+                entry.set_field("Title", title, false);
+                let root = db.root_id();
+                db.add_entry(root, entry, now)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn entry_count(session: &VaultSession) -> usize {
+        session.with_db(|db| db.root.entries.len()).unwrap()
+    }
+
+    #[test]
+    fn cancelled_unlock_keeps_the_unsaved_edits_of_the_last_lock() {
+        let f = fx();
+        add_entry(&f.session, "kept");
+        let failing = Arc::new(mypass_kdbx::test_util::FailingFileIo::new(Arc::new(
+            PlainFileIo,
+        )));
+        failing.fail_write_atomic(std::io::ErrorKind::PermissionDenied);
+        f.session.set_file_io(failing);
+        f.session.lock(LockReason::Manual);
+        f.queue_event_during_password_attempt(SystemEvent::Sleep);
+        assert_eq!(f.session.unlock(pw()), Err(SessionError::Locked));
+        f.advance(0);
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+        assert_eq!(entry_count(&f.session), 1);
+    }
+
+    #[test]
+    fn cancelled_create_keeps_a_vault_edited_meanwhile_and_the_written_file() {
+        let f = fx();
+        let current = f.session.vault_path().unwrap();
+        let new = f._dir.path().join("new.kdbx");
+        let (session, sink) = (f.session.clone(), f.auto.event_sink());
+        f.session
+            .set_file_io(Arc::new(VaultReadHook::new(true, move || {
+                add_entry(&session, "late");
+                sink(SystemEvent::Sleep);
+            })));
+        assert_eq!(
+            f.session
+                .create_vault_with(&new, pw(), fast_database("New")),
+            Err(SessionError::Locked)
+        );
+        f.advance(0);
+        assert_eq!(f.session.vault_path(), Some(current));
+        assert_eq!(f.locked_for(), Some(LockReason::Sleep));
+        assert!(VaultFile::open(&new, &pw()).is_ok());
+        assert_eq!(f.session.unlock(pw()), Ok(()));
+        assert_eq!(entry_count(&f.session), 1);
+    }
+
+    #[test]
+    fn event_sink_never_waits_for_the_session_or_the_settings() {
+        let f = fx();
+        let sink = f.auto.event_sink();
+        let (done, delivered) = std::sync::mpsc::channel();
+        f.session
+            .with_db(|_| {
+                let _settings = f.settings.current();
+                std::thread::spawn(move || {
+                    sink(SystemEvent::Sleep);
+                    sink(SystemEvent::ScreenLocked);
+                    let _ = done.send(());
+                });
+                assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(()));
+            })
+            .unwrap();
+    }
+
     #[test]
     fn password_unlock_ignores_events_when_the_matching_setting_is_off() {
         for (event, sleep, screen) in [
