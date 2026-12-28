@@ -166,6 +166,10 @@ const mypassHostedCardWorker = (() => {
       return { type: 'hostedCardChoices', token: record.token, topHost: new URL(top.origin).host,
         groups: record.groups.map(({ id, targets: group }) => ({
           id, recipient: new URL(group[0].chain[0].origin).host, frames: group.length,
+          // The same recipient inside another site's frame may be charging for that site.
+          via: [...new Set(group[0].chain.slice(1, -1).map(({ origin }) => origin))]
+            .filter(origin => origin !== top.origin && origin !== group[0].chain[0].origin)
+            .map(origin => new URL(origin).host),
           kinds: group.flatMap(({ kinds }) => kinds),
         })), cards: reply.cards };
     }

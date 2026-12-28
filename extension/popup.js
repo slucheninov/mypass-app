@@ -1058,6 +1058,11 @@ if (typeof document !== 'undefined') {
     parent.appendChild(row);
   }
 
+  function appendHostedCardRecipient(parent, group) {
+    appendHostedCardHost(parent, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
+    for (const host of group.via) appendHostedCardHost(parent, i18n.t('hostedCardVia'), host, 'hosted-card-via');
+  }
+
   function hostedCardFields(group) {
     const labels = {
       number: i18n.t('hostedCardNumber'), holder: i18n.t('hostedCardHolder'),
@@ -1073,7 +1078,7 @@ if (typeof document !== 'undefined') {
     hosts.className = 'hosted-card-hosts';
     hosts.id = 'hosted-card-hosts';
     appendHostedCardHost(hosts, i18n.t('hostedCardTop'), context.topHost, 'hosted-card-top');
-    appendHostedCardHost(hosts, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
+    appendHostedCardRecipient(hosts, group);
     hostedCardOptions.appendChild(hosts);
     hostedCardText(hostedCardOptions, i18n.t('hostedCardFields', hostedCardFields(group)));
     if (group.frames > 1) hostedCardText(hostedCardOptions, i18n.t('hostedCardSplit', group.frames));
@@ -1146,7 +1151,7 @@ if (typeof document !== 'undefined') {
       for (const group of result.groups) {
         const recipient = hostedCardButton('btn-secondary address-fill-option hosted-card-recipient', '',
           () => renderHostedCardRows(view, result, group));
-        appendHostedCardHost(recipient, i18n.t('hostedCardRecipient'), group.recipient, 'hosted-card-destination');
+        appendHostedCardRecipient(recipient, group);
         hostedCardText(recipient, hostedCardFields(group), 'hosted-card-host-label');
         hostedCardOptions.appendChild(recipient);
       }

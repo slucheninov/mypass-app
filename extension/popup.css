@@ -338,7 +338,7 @@ button.credential-row { width: 100%; border: 0; background: transparent; text-al
   border-radius: var(--radius-card);
   background: var(--canvas);
 }
-.hosted-card-top, .hosted-card-recipient, .hosted-card-destination {
+.hosted-card-top, .hosted-card-recipient, .hosted-card-destination, .hosted-card-via {
   overflow-wrap: anywhere;
   word-break: normal;
   unicode-bidi: isolate;

@@ -1358,6 +1358,9 @@
   "hostedCardRecipient": {
     "message": "Recipient"
   },
+  "hostedCardVia": {
+    "message": "Inside a frame from"
+  },
   "hostedCardFields": {
     "message": "Fields: $FIELDS$",
     "placeholders": {

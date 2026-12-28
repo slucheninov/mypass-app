@@ -1353,6 +1353,9 @@
   "hostedCardRecipient": {
     "message": "Отримувач"
   },
+  "hostedCardVia": {
+    "message": "Усередині фрейму з"
+  },
   "hostedCardFields": {
     "message": "Поля: $FIELDS$",
     "placeholders": {

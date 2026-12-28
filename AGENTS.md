@@ -860,7 +860,8 @@ change is done.
   **Hosted-frame fill (pending owner acceptance).** In the toolbar popup, **Fill card in payment
   frame** appears when the active HTTPS tab has another HTTPS origin in a frame. The popup names
   the top page and the intended recipient separately,
-  including nondefault ports, before the trusted card choice. It lists cards only in extension UI.
+  including nondefault ports, before the trusted card choice. It also names every other origin
+  whose frame holds the recipient. It lists cards only in extension UI.
   The discovery message contains only frame routing, a short-lived ticket and its deadline.
   It is sent before reading card authorization and is the same at every vault state. Discovery
   uses the existing all-frame content script, tab and webNavigation access. It refuses non-HTTPS

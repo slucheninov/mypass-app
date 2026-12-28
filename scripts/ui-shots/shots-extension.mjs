@@ -99,7 +99,7 @@ const hosted = (topHost, recipients, cards = CARDS.cards) => ({
   }))],
   replies: { ...READY, prepareHostedCard: {
     type: "hostedCardChoices", topHost, cards, token: "lab-approval",
-    groups: recipients.map((recipient, i) => ({ id: `group-${i}`, recipient, kinds: ["number", "expiry", "cvc"], frames: recipients.length > 1 ? 1 : 3 })),
+    groups: recipients.map((recipient, i) => ({ id: `group-${i}`, recipient, via: [], kinds: ["number", "expiry", "cvc"], frames: recipients.length > 1 ? 1 : 3 })),
   } },
 });
 const hostedApproval = async (page) => {

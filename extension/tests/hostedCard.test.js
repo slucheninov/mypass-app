@@ -177,6 +177,17 @@ test('a split choice uses the exact origin and one parent document, with values 
   ]);
 });
 
+test('a recipient nested in a third-party frame names every origin between it and the top page', async () => {
+  const run = lab();
+  run.state.docs.push(documentAt(5, other, 0), documentAt(6, processor, 5),
+    documentAt(7, shop, 0), documentAt(8, processor, 7), documentAt(9, processor, 8));
+  Object.assign(run.state.kinds, { 6: ['number', 'cvc'], 8: ['number', 'cvc'], 9: ['number', 'cvc'] });
+  const { groups } = await run.start();
+  assert.deepEqual(groups.map(({ recipient, via }) => [recipient, via]), [
+    ['processor.test', []], ['processor.test', ['other.test']], ['processor.test', []], ['processor.test', []],
+  ]);
+});
+
 test('a CVC frame receives no message carrying values for a card without a stored CVC', async () => {
   const run = lab();
   run.state.docs.push(documentAt(2, processor, 0));

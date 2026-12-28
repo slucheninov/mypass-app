@@ -881,6 +881,13 @@ export function scenarios(browser, bridge, artifact) {
     await popup.click('.hosted-card-choice', '1111');
     return values(frame, card);
   });
+  test('card-cross-origin-frame-nested', 'The approval names a merchant frame around the processor', async () => {
+    await go('/card-frame-nested', 'checkout.test');
+    const popup = await hostedCardPopup();
+    const text = await popup.evaluate("document.getElementById('hosted-card-hosts').innerText");
+    assert.match(text, /Inside a frame from\s+other-processor\.test:8443/);
+    return 'Verified the intermediate merchant host beside the recipient';
+  });
   test('card-cross-origin-frame-split', 'Split same-origin siblings receive one field each', async () => {
     await go('/card-frame-split', 'checkout.test');
     const popup = await hostedCardPopup({ split: true });
