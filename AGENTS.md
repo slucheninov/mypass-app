@@ -857,8 +857,8 @@ change is done.
   Otherwise it writes a root Card entry titled `Brand •••• last4` (or `Card •••• last4`) with
   number, holder and expiry and no CVV. Never for this site adds the registrable site, which
   covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
-  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
-  prompt, offer and card exceptions** clears the list together with the sign-in prompt and
+  sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in,
+  autofill, password save and card exceptions** clears the list together with the sign-in prompt and
   autofill offer and login save exceptions.
 
   **Hosted-frame fill (pending owner acceptance).** In the toolbar popup, **Fill card in payment
