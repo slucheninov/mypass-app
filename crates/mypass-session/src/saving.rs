@@ -873,7 +873,7 @@ impl VaultSession {
     /// Writes the kept edits to `<backups>/<vault_id>/unsaved-<secs>[-<n>].kdbx` and lets them
     /// go from memory. Returns the copy's path.
     ///
-    /// The bytes go through the `FileIo` seam to a temporary dot-file, which is then hard-linked
+    /// The bytes go through the `FileIo` seam to a file in a private working directory, then linked
     /// to the first free final name: a hard link fails with `AlreadyExists` instead of replacing
     /// a file, so an existing copy (or anything else of that name) is never overwritten. A file
     /// system without hard links refuses the copy (and so the switch); the edits stay kept.
@@ -892,21 +892,32 @@ impl VaultSession {
         };
         let folder = self.0.backups.ensure_folder(&vault_id)?;
         let secs = self.now().0.max(0);
-        let temp = folder.join(format!(".{UNSAVED_COPY_PREFIX}{secs}.tmp"));
-        self.0.io.write_atomic(&temp, &bytes)?;
-        let linked = (0..=MAX_UNSAVED_SUFFIX)
-            .map(|n| match n {
-                0 => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}.kdbx")),
-                n => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}-{n}.kdbx")),
-            })
-            .find_map(|path| match std::fs::hard_link(&temp, &path) {
-                Ok(()) => Some(Ok(path)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
-                Err(e) => Some(Err(SessionError::Io(e.to_string()))),
-            })
-            .unwrap_or(Err(SessionError::AlreadyExists));
-        // The temporary name is ours alone; a leftover is harmless and overwritten next time.
+        let work = folder.join(format!(
+            ".{UNSAVED_COPY_PREFIX}{}.tmp",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work).map_err(|error| SessionError::Io(error.to_string()))?;
+        let temp = work.join("vault.kdbx");
+        let linked = self
+            .0
+            .io
+            .write_atomic(&temp, &bytes)
+            .map_err(SessionError::from)
+            .and_then(|()| {
+                (0..=MAX_UNSAVED_SUFFIX)
+                    .map(|n| match n {
+                        0 => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}.kdbx")),
+                        n => folder.join(format!("{UNSAVED_COPY_PREFIX}{secs}-{n}.kdbx")),
+                    })
+                    .find_map(|path| match std::fs::hard_link(&temp, &path) {
+                        Ok(()) => Some(Ok(path)),
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                        Err(e) => Some(Err(SessionError::Io(e.to_string()))),
+                    })
+                    .unwrap_or(Err(SessionError::AlreadyExists))
+            });
         let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_dir(&work);
         let path = linked?;
         let mut inner = lock(&self.0.inner);
         if inner.pending_bytes.as_ref() == Some(&bytes) {
@@ -2421,6 +2432,20 @@ mod tests {
             leftovers.is_empty(),
             "no temporary file left: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn unsaved_copy_does_not_replace_another_operations_temporary_file() {
+        let (f, _) = lock_with_kept_edits_and_external_change();
+        let vault_id = f.session.vault_id().unwrap();
+        let folder = f.session.0.backups.ensure_folder(&vault_id).unwrap();
+        let secs = f.session.now().0;
+        let other_temp = folder.join(format!(".{UNSAVED_COPY_PREFIX}{secs}.tmp"));
+        fs::write(&other_temp, b"other recovery in progress").unwrap();
+
+        let written = f.session.keep_unsaved_copy().unwrap();
+        assert_eq!(disk_titles(&written, "pw"), v(&["A", "first"]));
+        assert_eq!(fs::read(other_temp).unwrap(), b"other recovery in progress");
     }
 
     #[test]
