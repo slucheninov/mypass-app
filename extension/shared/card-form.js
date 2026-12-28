@@ -528,8 +528,13 @@ var mypassCardForm = (() => {
   function capture(group) {
     if (!group) return null;
     const controls = Object.fromEntries(group.fields.map(({ node, kind }) => [kind, node]));
-    const number = paymentCard.cardDigits(numberText(group.fields.find(({ kind }) => kind === 'number')));
+    const field = group.fields.find(({ kind }) => kind === 'number');
+    const number = paymentCard.cardDigits(numberText(field));
     if (!paymentCard.isPlausibleCardNumber(number)) return null;
+    if (field.parts) {
+      const expected = paymentCard.splitDigits(number, field.parts.map(maxLength));
+      if (!expected || field.parts.some((box, index) => paymentCard.cardDigits(box.value) !== expected[index])) return null;
+    }
     let expiry = paymentCard.parseExpiry(controls.expiry?.value);
     if (!expiry) {
       const month = readPart(controls.expMonth, 'expMonth');

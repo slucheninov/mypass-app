@@ -767,6 +767,15 @@ test('a run whose boxes mean something else is not a split number', () => {
   }
 });
 
+test('split card capture requires each interior box to be complete', () => {
+  const doc = parseHtml(`<form><div>${splitBoxes([4, 4, 4, 4], () => 'autocomplete="cc-number"')}</div></form>`);
+  const pieces = ['378', '2822', '4631', '0005'];
+  pieces.forEach((value, index) => { doc.getElementById('p' + index).value = value; });
+  const [group] = cardForm.find(doc);
+  assert.ok(group?.fields[0].parts);
+  assert.equal(cardForm.capture(group), null);
+});
+
 test('a replaced box ends a split fill', () => {
   const doc = parseHtml(`<form><div>${splitBoxes([4, 4, 4, 4], () => 'autocomplete="cc-number"')}</div></form>`);
   const chosen = cardForm.selectionFor(doc, doc.getElementById('p0'));
