@@ -271,14 +271,29 @@ impl Drop for InFlight<'_> {
         let session = self.session;
         let mut inner = lock(&session.0.inner);
         self.restore(&mut inner);
-        // Unwinding from a bug: keep the edits on the slow retry timer, not the 1 s debounce.
-        if inner.save_job.is_none() {
-            if inner.db.is_some() && inner.is_dirty() {
-                session.schedule_job(&mut inner, PENDING_RETRY, false);
-            } else if inner.db.is_none() && inner.pending_bytes.is_some() {
-                session.schedule_job(&mut inner, PENDING_RETRY, true);
-            }
+        if inner.save_job.is_some() {
+            return;
         }
+        // Unwinding from a bug: keep the edits on the slow retry timer, not the 1 s debounce.
+        let panicking = std::thread::panicking();
+        let mut out = Outbox::default();
+        if inner.db.is_some() && inner.is_dirty() {
+            let delay = if panicking {
+                PENDING_RETRY
+            } else {
+                // The operation gave up without writing (a failed open of another vault): an
+                // edit made meanwhile was not announced and its autosave found the slot taken.
+                if inner.save == SaveStatus::idle() {
+                    out.save = inner.set_save(SaveStatus::pending());
+                }
+                AUTOSAVE_DEBOUNCE
+            };
+            session.schedule_job(&mut inner, delay, false);
+        } else if inner.db.is_none() && inner.pending_bytes.is_some() {
+            session.schedule_job(&mut inner, PENDING_RETRY, true);
+        }
+        drop(inner);
+        session.emit(out);
     }
 }
 
@@ -1156,6 +1171,7 @@ mod tests {
         #[default]
         Write,
         Metadata,
+        Read,
     }
 
     /// Test-only IO that blocks the next call of the armed kind after `arm` until `release`.
@@ -1215,6 +1231,7 @@ mod tests {
 
     impl FileIo for GateIo {
         fn read(&self, path: &Path) -> mypass_kdbx::Result<Vec<u8>> {
+            self.pass(GateOp::Read);
             PlainFileIo.read(path)
         }
         fn write_atomic(&self, path: &Path, bytes: &[u8]) -> mypass_kdbx::Result<()> {
@@ -1596,6 +1613,28 @@ mod tests {
             crate::vault_files::VaultFileStatus::Connected { .. }
         ));
         assert_eq!(f.disk(), v(&["Mine", "first"]));
+    }
+
+    /// Opening another vault holds the write slot during its read and KDF. An edit made then must
+    /// show as unsaved and reach disk on the ordinary debounce when that open fails.
+    #[test]
+    fn an_edit_during_a_failed_open_is_saved_on_the_normal_debounce() {
+        let io = Arc::new(GateIo::default());
+        let f = setup_with(io.clone(), false);
+        let other = another_vault(&f);
+        io.arm_on(GateOp::Read);
+        let opening = f.session.clone();
+        let open = std::thread::spawn(move || opening.open_vault(&other, pw("wrong")));
+        io.wait_entered();
+        f.add("meanwhile").unwrap();
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first"]), "the write slot is taken");
+        io.release();
+        assert_eq!(open.join().unwrap(), Err(SessionError::WrongPassword));
+        assert_eq!(f.state(), SaveState::Pending);
+        f.clock.advance(AUTOSAVE_DEBOUNCE);
+        assert_eq!(f.disk(), v(&["first", "meanwhile"]));
+        assert_eq!(f.state(), SaveState::Idle);
     }
 
     #[test]
