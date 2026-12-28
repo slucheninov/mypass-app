@@ -328,7 +328,7 @@ function fixture({ pathname, searchParams, hostname }) {
     case '/card-frame': return html('Embedded checkout',
       '<iframe title="Local payment frame" width="520" height="420" src="https://processor.test:8443/card"></iframe>');
     case '/card-frame-nested': return html('Payment frame of another merchant',
-      '<iframe title="Merchant" width="560" height="620" src="https://other-processor.test:8443/card-frame"></iframe>');
+      '<iframe title="Merchant" width="640" height="400" src="https://other-processor.test:8443/card-frame-split"></iframe>');
     case '/card-frame-split': return html('Split embedded checkout', ['pan', 'expiry', 'cvc'].map(fieldName =>
       `<iframe title="${fieldName}" style="display:block;width:520px;height:120px"
         src="https://processor.test:8443/card-hosted-field?kind=${fieldName}"></iframe>`).join('')
