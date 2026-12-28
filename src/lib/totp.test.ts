@@ -101,6 +101,39 @@ describe("createLiveCodes", () => {
     visibility.mockRestore();
   });
 
+  it("reissues_a_pending_request_after_the_window_becomes_visible", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    let answer!: (codes: TotpDto[]) => void;
+    const fetch = vi.fn().mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockResolvedValue([dto("222222", 1_030_000)]);
+    const codes = createLiveCodes(fetch);
+    const stop = codes.watch("a");
+    try {
+      await flush();
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flush();
+      expect(codes.get("a")?.code).toBe("222222");
+      answer([dto("111111", 1_030_000)]);
+      await flush();
+      expect(codes.get("a")?.code).toBe("222222");
+    } finally {
+      stop();
+      visibility.mockRestore();
+    }
+  });
+
+  it("does_not_return_an_expired_code_when_its_timer_has_not_run", async () => {
+    const codes = createLiveCodes(() => Promise.resolve([dto("111111", 1_002_000)]));
+    const stop = codes.watch("a");
+    await flush();
+    expect(codes.get("a")?.code).toBe("111111");
+    vi.setSystemTime(1_002_000);
+    expect(codes.get("a")).toBeNull();
+    stop();
+  });
+
   it("a_failure_is_reported_once", async () => {
     const onerror = vi.fn();
     const codes = createLiveCodes(() => Promise.reject(new Error("no")), onerror);

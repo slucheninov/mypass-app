@@ -26,7 +26,7 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
   const watched = new Map<string, number>();
   /** `code` is null while an answer that came too late waits for its retry. */
   const live = new SvelteMap<string, { code: string | null; until: number; period: number }>();
-  const pending = new Set<string>();
+  const pending = new Map<string, symbol>();
   let now = $state(Date.now());
   let timer: ReturnType<typeof setTimeout> | null = null;
   let asking = false;
@@ -56,7 +56,10 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
     if (live.size === 0) return;
     const at = Date.now();
     // The next moment a countdown changes; the last one is the expiry.
-    const next = Math.min(...[...live.values()].map(({ until }) => (until > at ? (until - at) % 1000 || 1000 : 1)));
+    let next = 1000;
+    for (const { until } of live.values()) {
+      next = Math.min(next, until > at ? (until - at) % 1000 || 1000 : 1);
+    }
     timer = setTimeout(tick, next);
   }
 
@@ -64,7 +67,8 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
   async function request() {
     const ids = [...watched.keys()].filter((id) => !live.has(id) && !pending.has(id));
     if (ids.length === 0 || hidden()) return;
-    for (const id of ids) pending.add(id);
+    const requestId = Symbol();
+    for (const id of ids) pending.set(id, requestId);
     const unchanged = lockGuard();
     let answers: (TotpDto | null)[] = [];
     let failure: { error: unknown } | null = null;
@@ -73,16 +77,17 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
     } catch (error) {
       failure = { error };
     }
-    for (const id of ids) pending.delete(id);
+    const current = new Set(ids.filter((id) => pending.get(id) === requestId));
+    for (const id of current) pending.delete(id);
     if (!unchanged() || hidden()) return;
     if (failure) {
-      if (ids.some((id) => watched.has(id))) onerror?.(failure.error);
+      if (current.size > 0) onerror?.(failure.error);
       return;
     }
     now = Date.now();
     ids.forEach((id, index) => {
       const answer = answers[index];
-      if (!answer || !watched.has(id)) return;
+      if (!answer || !current.has(id)) return;
       const { code, period } = answer;
       const expiresAt = answer.expiresAt ?? 0;
       // A clock set back must not stretch a code beyond its own period.
@@ -106,6 +111,7 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
     if (hidden()) {
       stopTimer();
       live.clear();
+      pending.clear();
     } else requestSoon();
   }
 
@@ -125,6 +131,7 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
       }
       watched.delete(id);
       live.delete(id);
+      pending.delete(id);
       if (watched.size > 0) return;
       stopTimer();
       document.removeEventListener("visibilitychange", onvisibility);
@@ -154,7 +161,8 @@ export function createLiveCodes(fetch: (ids: string[]) => Promise<(TotpDto | nul
     get(id: string): LiveCode | null {
       const entry = live.get(id);
       if (!entry || entry.code === null) return null;
-      return { code: entry.code, period: entry.period, remaining: Math.max(0, Math.ceil((entry.until - now) / 1000)) };
+      const remaining = Math.ceil((entry.until - Math.max(now, Date.now())) / 1000);
+      return remaining > 0 ? { code: entry.code, period: entry.period, remaining } : null;
     },
     /** An action: watches `id` while the element is on screen. */
     whileVisible(node: Element, id: string) {
