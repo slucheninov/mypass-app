@@ -3435,6 +3435,57 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), b"old");
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn primary_replacement_matches_previous_macos_file_metadata_policy() {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+
+        for mode in ["previous", "guarded", "fallback"] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("vault");
+            let alias = d.path().join("alias");
+            fs::write(&path, b"old").unwrap();
+            std::os::unix::fs::symlink("vault", &alias).unwrap();
+            assert!(Command::new("/usr/bin/xattr")
+                .args(["-w", "com.mypass.test", "synthetic tag"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            match mode {
+                "previous" => write_atomic(&alias, b"new").unwrap(),
+                "guarded" => assert_eq!(
+                    PlainFileIo.write_checked(&alias, &hash(b"old"), b"new"),
+                    Ok(SaveOutcome::Saved),
+                ),
+                "fallback" => {
+                    let mut race = Race::new(false);
+                    race.primary_fallback = true;
+                    race.link = unsupported_link();
+                    assert_eq!(
+                        race.run(&alias, Some(b"old"), b"new"),
+                        Ok(ReplaceOutcome::Replaced)
+                    );
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(fs::read_link(&alias).unwrap(), Path::new("vault"));
+            assert_eq!(fs::read(&alias).unwrap(), b"new");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o400,
+                "{mode}"
+            );
+            let attributes = Command::new("/usr/bin/xattr").arg(&path).output().unwrap();
+            assert!(attributes.status.success());
+            assert!(
+                !String::from_utf8_lossy(&attributes.stdout).contains("com.mypass.test"),
+                "{mode}"
+            );
+        }
+    }
     #[test]
     fn a_writer_during_a_move_aside_retry_is_moved_aside_not_overwritten() {
         // The move aside hits a sharing violation; a writer replaces the file while we wait.
