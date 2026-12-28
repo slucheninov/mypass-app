@@ -138,6 +138,11 @@ test('codes several countries share go by the country of the entry', () => {
   assert.deepEqual(fill('+1 202 555 0100', 'DE', 'Germany'), ['', '202 555 0100'], 'no unique match leaves the menu blank');
 });
 
+test('a sole option labelled for another country sharing the number code is not selected', () => {
+  const menu = dialMenu([['', '-'], ['RU', 'Russia (+7)']]);
+  assert.deepEqual(phoneFill(phoneForm(menu), { phone: '8 701 555 0100', countryCode: 'KZ' }), ['', '701 555 0100']);
+});
+
 test('a trunk zero is neither doubled nor lost where it belongs to the number', () => {
   const menu = dialMenu([['', '-'], ['+49', '+49'], ['+39', '+39']]);
   const number = (phone, countryCode = 'DE') => phoneFill(phoneForm(menu), { ...german, phone, countryCode, countryName: '' })[1];

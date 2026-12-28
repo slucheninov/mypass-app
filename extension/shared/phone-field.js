@@ -201,6 +201,12 @@ var mypassPhoneField = (() => {
         .reduce((best, code) => (code.length > best.length ? code : best), '');
       matches = longest ? options.filter((_, index) => codes[index] === longest) : [];
       if (matches.length > 1) matches = byCountry(matches);
+      else if (matches.length === 1 && phone.country) {
+        const otherCountries = (COUNTRIES[longest] || []).filter((country) => country !== phone.country);
+        if (!byCountry(matches).length && otherCountries.some((country) => countryOptions(matches, country, '').length)) {
+          matches = [];
+        }
+      }
     } else {
       // Bare numbers may be row ids: a named country is the better evidence.
       matches = byCountry(options);
