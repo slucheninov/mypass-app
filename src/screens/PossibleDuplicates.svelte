@@ -116,7 +116,7 @@
 
     add("username", t("Username"), keeper.username !== donor.username, (d) => text(d.username));
     add("password", t("Password"), differences.password, (d) => (d.hasPassword ? { secret: { kind: "password" } } : null));
-    add("websites", t("Websites"), !sameList(keeper.urls, donor.urls), (d) => text(d.urls.join("\n")));
+    add("websites", t("Websites"), keeper.url !== donor.url || !sameList(keeper.urls, donor.urls), (d) => text(d.urls.join("\n")));
     add("totp", t("Verification Code"), differences.totp, (d) => (d.totpPeriod === null ? null : { text: t("Set up") }));
     add("passkey", t("Passkey"), differences.passkey, (d) =>
       d.passkey ? { text: d.passkey.usable ? [d.passkey.relyingParty, d.passkey.username].filter(Boolean).join("\n") : t("Damaged passkey") } : null,

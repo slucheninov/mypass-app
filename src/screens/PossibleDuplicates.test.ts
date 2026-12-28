@@ -455,6 +455,17 @@ describe("comparison", () => {
     await expectNoAxeViolations(screen.getByRole("region", { name: "Possible duplicates" }));
   });
 
+  it("marks a different primary website even when both logins list the same addresses", async () => {
+    const fake = pairBackend();
+    const first = "https://shop.example.com";
+    const other = "https://example.com";
+    fake.state.entries.find(({ model }) => model.id === "k")!.model.urls = [first, other];
+    fake.state.entries.find(({ model }) => model.id === "d")!.model.urls = [other, first];
+    await openSecurity(fake);
+    await screen.findByTestId("difference-count");
+    expect(within(field("Websites")).getByText("Different")).toBeTruthy();
+  });
+
   it("shows_both_passwords_only_after_a_click_each_and_no_secret_before", async () => {
     const fake = pairBackend();
     await openSecurity(fake);
