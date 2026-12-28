@@ -20,6 +20,21 @@ var mypassCardForm = (() => {
     // "Credit card type" or "Credit card brand" names the card's kind, not its number.
     ['number', words('card ?numbers?|cc ?num(?:ber)?|(?:credit|debit) ?card(?: number)?(?! (?:type|brand)(?: |$))|kartennummer|номер картки|номер карты')],
   ];
+  // A gift, loyalty or membership card is not the payment card, whatever its label shares with one.
+  // Its fields stay protected from login and identity writes and take no part in a checkout group.
+  const OTHER_CARD_HINT = words([
+    'gift ?cards?', 'gift ?certificate', 'e ?gift', 'store credit', 'voucher(?: card)?',
+    'loyalty(?: ?card)?', 'rewards?(?: ?card)?', 'bonus(?: ?card)?', 'member(?:ship)?(?: ?card)?', 'club ?card', 'points card', 'library card',
+    'geschenk ?karten?(?: ?nummer)?', 'gutschein(?: ?karten?)?(?: ?nummer)?', 'kunden ?karten?(?: ?nummer)?',
+    'treue ?karten?(?: ?nummer)?', 'bonus ?karten?(?: ?nummer)?', 'vorteils ?karten?(?: ?nummer)?', 'mitglieds ?karten?(?: ?nummer)?', 'payback',
+    'подарунков(?:а|ої) карт(?:ка|ки)', 'бонусн(?:а|ої) карт(?:ка|ки)', 'дисконтн(?:а|ої) карт(?:ка|ки)', 'карт(?:ка|ки) лояльності',
+    'подарочн(?:ая|ой) карт(?:а|ы)', 'бонусн(?:ая|ой) карт(?:а|ы)', 'дисконтн(?:ая|ой) карт(?:а|ы)', 'карт(?:а|ы) лояльности',
+  ].join('|'));
+  // The box lengths of a card number shown as separate boxes: 4-4-4-4 and the Amex 4-6-5.
+  const SPLIT_SHAPES = [[4, 4, 4, 4], [4, 6, 5]];
+  const SPLIT_BOX_DEPTH = 3;
+  // What a box may be called besides a card number: "Digits 5 to 8", "Part 2", "Block 3 von 4".
+  const SPLIT_BOX_LABEL = /^(?:(?:digits?|numbers?|part|block|group|segment|box|field|first|second|third|fourth|next|last|four|six|five|to|of|ziffern?|teil|feld|bis|von|цифри|цифры|частина|часть|\d+) ?)+$/;
   // "CVV (3 digits)" names a card code as clearly as "CVV". "CID" alone can name a customer.
   const CVC_WORD = words('cvc2?|cvv2?|csc');
   const CVC_HINT = /(?:^| )(?:cvc2?|cvv2?|csc|security code|sicherheitscode|код безпеки|код безопасности)(?: |$)|^cid$/;
@@ -67,6 +82,7 @@ var mypassCardForm = (() => {
     if (cc) return { node, kind: AUTOCOMPLETE_KINDS[cc] || 'card', explicit: true };
 
     const labels = formDetection.controlLabelHints(node);
+    if (isOtherCard(node, labels)) return { node, kind: 'card', otherCard: true };
     const labelKind = hintedKind(labels, CARD_HINTS) || (labels.some((label) => CVC_WORD.test(label)) ? 'cvc' : null);
     if (labelKind) {
       if (labelKind === 'cvc' && node.type === 'password') return { node, kind: labelKind };
@@ -91,6 +107,80 @@ var mypassCardForm = (() => {
       return { node, nearbyKind: 'cvc' };
     }
     return null;
+  }
+
+  function groupLabels(node) {
+    const fieldset = node.closest?.('fieldset');
+    const legend = fieldset && Array.from(fieldset.children).find((child) => child.tagName === 'LEGEND');
+    return [legend?.textContent, node.closest?.('[role="group"]')?.getAttribute('aria-label')].map(plain).filter(Boolean);
+  }
+
+  function plain(text) {
+    return String(text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+
+  // Its own label or name says so, or its group is named for that card and for no payment card.
+  function isOtherCard(node, labels) {
+    if (formDetection.controlHints(node, labels).some((hint) => OTHER_CARD_HINT.test(hint))) return true;
+    return hintedKind(labels, CARD_HINTS) !== null && groupLabels(node).some((label) =>
+      OTHER_CARD_HINT.test(label) && !words('card|karte|картка|карта').test(label.replace(OTHER_CARD_HINT, ' ')));
+  }
+
+  // Merges the boxes of a split card number into the evidence of the first one, whose `parts` are
+  // all of them in order. The boxes follow each other in the document with nothing in between, have
+  // exactly the lengths of a known shape, and a label or token names them a card number.
+  function mergeSplitNumbers(evidence, controls) {
+    const known = new Map(evidence.map((field) => [field.node, field]));
+    const shown = controls.filter((node) => node.type !== 'hidden' && formDetection.isControlShown(node));
+    const isBox = (node) => node && isNumberControl(node) && Number.isFinite(maxLength(node));
+    const mayBePart = (node) => {
+      const field = known.get(node);
+      if (field) return field.kind === 'number';
+      return !autocompleteTokens(node).some((token) => NON_CARD_TOKENS.has(token))
+        && !formDetection.addressFieldHint(node) && !formDetection.isSensitiveFieldHint(node)
+        && formDetection.controlLabelHints(node).every((label) => SPLIT_BOX_LABEL.test(label));
+    };
+    const merged = new Map();
+    const dropped = new Set();
+    for (let index = 0; index < shown.length; index += 1) {
+      const shape = SPLIT_SHAPES.find((lengths) => lengths.every((length, offset) => {
+        const node = shown[index + offset];
+        return isBox(node) && maxLength(node) === length && node.form === shown[index].form && mayBePart(node);
+      }));
+      if (!shape) continue;
+      const parts = shown.slice(index, index + shape.length);
+      const container = commonContainer(parts);
+      // A fifth number box, before or after, makes the run something else.
+      const neighbours = [shown[index - 1], shown[index + shape.length]];
+      if (!container || neighbours.some((node) => known.get(node)?.kind === 'number' && node.form === parts[0].form)
+        || !(parts.some((node) => known.has(node)) || namesCardNumber(container))) continue;
+      merged.set(parts[0], { node: parts[0], kind: 'number', parts,
+        ...(parts.some((node) => known.get(node)?.explicit) ? { explicit: true } : {}) });
+      parts.slice(1).forEach((node) => dropped.add(node));
+      index += shape.length - 1;
+    }
+    if (!merged.size) return evidence;
+    return controls.flatMap((node) =>
+      merged.has(node) ? [merged.get(node)] : dropped.has(node) || !known.has(node) ? [] : [known.get(node)]);
+  }
+
+  function commonContainer(nodes) {
+    let container = nodes[0].parentElement;
+    while (container && !nodes.every((node) => formDetection.nodeContains(container, node))) container = container.parentElement;
+    return container && nodes.every((node) => {
+      let depth = 0;
+      for (let parent = node.parentElement; parent !== container; parent = parent.parentElement) depth += 1;
+      return depth <= SPLIT_BOX_DEPTH;
+    }) ? container : null;
+  }
+
+  // The text that names a run of unlabelled boxes: its group label or the short text right before it.
+  function namesCardNumber(container) {
+    const before = container.previousElementSibling;
+    const nearby = before && !before.querySelector?.('input, select, textarea')
+      && !['INPUT', 'SELECT', 'TEXTAREA'].includes(before.tagName) ? before.textContent : '';
+    return [plain(container.getAttribute('aria-label')), ...groupLabels(container), plain(nearby)]
+      .some((label) => label.length <= 60 && hintedKind([label], CARD_HINTS) === 'number' && !OTHER_CARD_HINT.test(label));
   }
 
   // The group of a bare Month or Year is its fieldset or role=group, otherwise the smallest
@@ -136,7 +226,7 @@ var mypassCardForm = (() => {
     if (!evidence.some(({ loginConflictKind }) => loginConflictKind)) return evidence;
     // Two conflicting labels cannot corroborate each other. Only count an independently
     // classified, displayed card control, including an explicit cc-* token on a masked input.
-    const hasCardPeer = evidence.some(({ node, kind }) => kind && (kind !== 'number' || isNumberControl(node))
+    const hasCardPeer = evidence.some(({ node, kind, otherCard }) => kind && !otherCard && (kind !== 'number' || isNumberControl(node))
       && !['hidden', 'radio', 'checkbox'].includes(node.type) && formDetection.isControlShown(node));
     if (!hasCardPeer) return evidence;
     return evidence.map((field) => field.loginConflictKind ? { ...field, kind: field.loginConflictKind } : field);
@@ -147,7 +237,8 @@ var mypassCardForm = (() => {
   // holds independent checkout evidence: a cc-* peer, an expiry (a bare Month and Year pair
   // included) or a card code.
   function demoteLoginNumbers(evidence, controls) {
-    if (!evidence?.some(({ kind, explicit }) => kind === 'number' && !explicit)) return;
+    const isLoginNumber = ({ kind, explicit, otherCard }) => otherCard || (kind === 'number' && !explicit);
+    if (!evidence?.some(isLoginNumber)) return;
     const cardControls = new Set(evidence.filter(({ kind, nearbyKind, loginConflictKind }) =>
       kind || nearbyKind || loginConflictKind).map(({ node }) => node));
     const loginPassword = controls.some((control) => control.tagName === 'INPUT' && control.type === 'password'
@@ -157,13 +248,15 @@ var mypassCardForm = (() => {
       || evidence.some(({ kind, explicit, nearbyKind }) => explicit
         || ['expiry', 'expMonth', 'expYear', 'cvc'].includes(kind) || ['expiry', 'cvc'].includes(nearbyKind))) return;
     for (const field of evidence) {
-      if (field.kind === 'number' && !field.explicit) field.kind = null;
+      if (isLoginNumber(field)) field.kind = null;
     }
   }
 
   function checkoutFields(evidence, cardNodes, { isVisible, stopAtMultipleNumbers = false } = {}) {
     const candidates = resolveCardLabels(evidence);
-    const fillable = (node, kind) => fieldKind(node, kind) && (!isVisible || isVisible(node));
+    const boxes = new Map(candidates.filter(({ parts }) => parts).map(({ node, parts }) => [node, parts]));
+    const fillable = (node, kind) => (boxes.get(node) || [node]).every((box) =>
+      fieldKind(box, kind) && (!isVisible || isVisible(box)));
     // A displayed but disabled number can still identify a checkout's masked CVC.
     const numbers = candidates.filter(({ node, kind }) => kind === 'number' && isNumberControl(node)
       && formDetection.isControlShown(node));
@@ -188,14 +281,14 @@ var mypassCardForm = (() => {
     const ambiguousDate = (node, role) => DATE_KINDS.includes(role) && (covers(explicit, role)
       || (!!section && !formDetection.nodeContains(section, node) && covers(inSection, role)));
     const fields = [];
-    for (const { node, kind, nearbyKind } of candidates) {
+    for (const { node, kind, nearbyKind, parts } of candidates) {
       // A masked code is still sensitive beside a disabled number. Bare date parts need a
       // visible checkout anchor so they stay available to ordinary sign-up forms.
       const numberSupportsHint = writableNumbers.length > 0 || (numbers.length > 0 && ['cvc', 'expiry'].includes(nearbyKind));
       const role = kind || (numberSupportsHint && !ambiguousDate(node, nearbyKind) ? nearbyKind : null);
       if (!role) continue;
-      cardNodes.add(node);
-      if (fillable(node, role)) fields.push({ node, kind: role });
+      for (const box of parts || [node]) cardNodes.add(box);
+      if (fillable(node, role)) fields.push({ node, kind: role, ...(parts && { parts }) });
     }
     return fields;
   }
@@ -223,12 +316,11 @@ var mypassCardForm = (() => {
     const forms = new Map();
     const loose = new Map();
     const looseNumbers = [];
-    const evidence = [];
     const looseReach = new Map();
-    for (const node of doc?.querySelectorAll?.('input, select, textarea') || []) {
-      const field = cardEvidence(node);
-      if (!field) continue;
-      evidence.push(field);
+    const controls = Array.from(doc?.querySelectorAll?.('input, select, textarea') || []);
+    const evidence = mergeSplitNumbers(controls.map(cardEvidence).filter(Boolean), controls);
+    for (const field of evidence) {
+      const { node } = field;
       if (node.form) {
         addField(forms, node.form, field);
       } else {
@@ -247,7 +339,7 @@ var mypassCardForm = (() => {
     }
     for (const field of evidence) {
       const { node } = field;
-      if (field.kind) cardNodes.add(node);
+      if (field.kind) for (const box of field.parts || [node]) cardNodes.add(box);
       const numberHint = field.kind === 'number' || field.loginConflictKind === 'number';
       if (!node.form && numberHint && fieldKind(node, 'number') && (!isVisible || isVisible(node))) looseNumbers.push(node);
     }
@@ -274,7 +366,8 @@ var mypassCardForm = (() => {
       }
       const accepted = fields && groupFields(fields);
       if (accepted) {
-        const container = ancestors.find((parent) => accepted.every(({ node: field }) => formDetection.nodeContains(parent, field)));
+        const container = ancestors.find((parent) => accepted.every(({ node: field, parts }) =>
+          (parts || [field]).every((box) => formDetection.nodeContains(parent, box))));
         groups.push({ container, formElement: null, fields: accepted });
       }
     }
@@ -389,20 +482,35 @@ var mypassCardForm = (() => {
     return value.length <= limit ? value : null;
   }
 
+  function sameParts(left, right) {
+    return (left || []).length === (right || []).length && (left || []).every((node, index) => node === right[index]);
+  }
+
+  // The digits as the page holds them, joined over the boxes of a split number.
+  function numberText(field) {
+    return (field?.parts || (field ? [field.node] : [])).map((node) => String(node.value || '')).join('');
+  }
+
   function fillSelection(doc, selection, card, setValue, { stillCurrent } = {}) {
     if (!selection || !card) return 0;
     const values = { number: paymentCard.cardDigits(card.number), holder: card.holder, cvc: card.cvv };
     let written = 0;
-    for (const { node, kind } of selection.controls) {
+    const targets = selection.controls.flatMap((control) => {
+      if (!control.parts) return [control];
+      const pieces = paymentCard.splitDigits(values.number, control.parts.map(maxLength));
+      return pieces ? control.parts.map((box, index) => ({ ...control, box, piece: pieces[index] })) : [];
+    });
+    for (const { node, kind, parts, box = node, piece } of targets) {
       if (stillCurrent && !stillCurrent()) break;
       // Each write can fire page handlers, so re-check the anchor and each target before writing.
       const current = groupFor(doc, selection.anchor);
       if (!current || current.formElement !== selection.formElement || current.container !== selection.container
         || numberTarget(current) !== selection.anchor) break;
-      if (!current.fields.some((field) => field.node === node && field.kind === kind) || !acceptsCardWrite(node, kind)) continue;
-      const value = Object.hasOwn(values, kind) ? values[kind] : expiryValueFor(node, kind, card);
-      if (typeof value !== 'string' || !value || value.length > maxLength(node) || value === node.value) continue;
-      setValue(node, value);
+      if (!current.fields.some((field) => field.node === node && field.kind === kind && sameParts(field.parts, parts))
+        || !acceptsCardWrite(box, kind)) continue;
+      const value = piece ?? (Object.hasOwn(values, kind) ? values[kind] : expiryValueFor(node, kind, card));
+      if (typeof value !== 'string' || !value || value.length > maxLength(box) || value === box.value) continue;
+      setValue(box, value);
       written += 1;
     }
     return written;
@@ -420,7 +528,7 @@ var mypassCardForm = (() => {
   function capture(group) {
     if (!group) return null;
     const controls = Object.fromEntries(group.fields.map(({ node, kind }) => [kind, node]));
-    const number = paymentCard.cardDigits(controls.number?.value);
+    const number = paymentCard.cardDigits(numberText(group.fields.find(({ kind }) => kind === 'number')));
     if (!paymentCard.isPlausibleCardNumber(number)) return null;
     let expiry = paymentCard.parseExpiry(controls.expiry?.value);
     if (!expiry) {
@@ -455,13 +563,13 @@ var mypassCardForm = (() => {
   // The offer already has the browser-associated controls and needs no document-wide scan.
   function formCardFieldNodes(controls) {
     const cardNodes = new Set();
-    const evidence = controls.map(cardEvidence).filter(Boolean);
+    const evidence = mergeSplitNumbers(controls.map(cardEvidence).filter(Boolean), controls);
     demoteLoginNumbers(evidence, controls);
     checkoutFields(evidence, cardNodes);
     return cardNodes;
   }
 
-  return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, fillSelection, capture, payControl, isPayControl,
+  return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, numberText, fillSelection, capture, payControl, isPayControl,
     formCardFieldNodes };
 })();
 

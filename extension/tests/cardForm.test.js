@@ -49,9 +49,10 @@ test('a form without a card number field is not a checkout group', () => {
   assert.deepEqual(cardForm.find(checkout(`${HOLDER}${CVC}<input type="email">`)), []);
 });
 
-test('split or duplicated number fields are not a checkout group', () => {
-  const split = '<label>Card number<input maxlength="4"></label>'.repeat(4);
-  for (const doc of [checkout(split), checkout(NUMBER.repeat(2)), parseHtml(`<div>${split}</div>`)]) {
+test('duplicated number fields are not a checkout group', () => {
+  const five = '<label>Card number<input maxlength="4"></label>'.repeat(5);
+  const wide = '<label>Card number<input maxlength="19"></label>'.repeat(4);
+  for (const doc of [checkout(five), checkout(wide), checkout(NUMBER.repeat(2)), parseHtml(`<div>${wide}</div>`)]) {
     assert.deepEqual(cardForm.find(doc), []);
     for (const node of doc.querySelectorAll('input')) assert.equal(cardForm.selectionFor(doc, node), null);
   }
@@ -714,4 +715,97 @@ test('a card fill skips a target the page marks as a login field during the fill
   assert.deepEqual(written, ['number', 'holder']);
   assert.equal(count, 2);
   assert.equal(doc.getElementById('cvc').value, '');
+});
+
+const splitBoxes = (lengths, attrs = () => '') =>
+  lengths.map((length, i) => `<input id="p${i}" maxlength="${length}" ${attrs(i)}>`).join('');
+const splitValues = (doc) => doc.querySelectorAll('input').filter((node) => /^p/.test(node.id)).map((node) => node.value);
+
+test('a 4-4-4-4 or 4-6-5 run is one card number, filled and captured as a whole', () => {
+  const amex = { ...CARD, number: '378282246310005', cvv: '1234' };
+  for (const [lengths, card, expected] of [
+    [[4, 4, 4, 4], CARD, ['4242', '4242', '4242', '4242']],
+    [[4, 4, 4, 4], amex, ['3782', '8224', '6310', '005']],
+    [[4, 6, 5], amex, ['3782', '822463', '10005']],
+  ]) {
+    for (const markup of [
+      `<form><div>${splitBoxes(lengths, () => 'autocomplete="cc-number"')}</div>${CVC}</form>`,
+      `<form><label>Card number</label><div>${splitBoxes(lengths)}</div>${CVC}</form>`,
+      `<form><fieldset><legend>Kartennummer</legend>${splitBoxes(lengths, (i) => `aria-label="Teil ${i + 1} von ${lengths.length}"`)}</fieldset>${CVC}</form>`,
+      `<div><div>${splitBoxes(lengths, (i) => i ? '' : 'aria-label="Card number"')}</div><div>${CVC}</div></div>`,
+    ]) {
+      const doc = parseHtml(markup);
+      const { groups, cardNodes } = cardForm.inspect(doc);
+      assert.equal(groups.length, 1, markup);
+      assert.deepEqual(kinds(groups[0]), ['number', 'cvc'], markup);
+      const first = doc.getElementById('p0');
+      assert.equal(cardForm.numberTarget(groups[0]), first);
+      for (const node of doc.querySelectorAll('input')) assert.ok(cardNodes.has(node));
+      const chosen = cardForm.selectionFor(doc, first);
+      cardForm.fillSelection(doc, chosen, card, setValue);
+      assert.deepEqual(splitValues(doc), expected, markup);
+      assert.equal(cardForm.capture(cardForm.find(doc)[0]).number, card.number);
+      assert.equal(cardForm.numberText(cardForm.find(doc)[0].fields[0]), card.number);
+    }
+  }
+});
+
+test('a split number is not filled with digits that do not fit its boxes', () => {
+  const doc = parseHtml(`<form><div>${splitBoxes([4, 6, 5], () => 'autocomplete="cc-number"')}</div></form>`);
+  assert.equal(cardForm.fillSelection(doc, cardForm.selectionFor(doc, doc.getElementById('p0')), CARD, setValue), 0);
+});
+
+test('a run whose boxes mean something else is not a split number', () => {
+  for (const markup of [
+    `<form><label>Card number<input maxlength="4"></label><label>PIN<input maxlength="4"></label><label>Year<input maxlength="4"></label><label>Zip<input maxlength="4"></label></form>`,
+    `<form><label>Gift card number</label><div>${splitBoxes([4, 4, 4, 4])}</div></form>`,
+    `<form><div>${splitBoxes([4, 4, 4, 4])}</div></form>`,
+    `<form><label>Card number</label><div>${splitBoxes([4, 4, 4])}</div></form>`,
+  ]) {
+    const doc = parseHtml(markup);
+    assert.ok(cardForm.find(doc).every((group) => !group.fields.some(({ parts }) => parts)), markup);
+  }
+});
+
+test('a replaced box ends a split fill', () => {
+  const doc = parseHtml(`<form><div>${splitBoxes([4, 4, 4, 4], () => 'autocomplete="cc-number"')}</div></form>`);
+  const chosen = cardForm.selectionFor(doc, doc.getElementById('p0'));
+  const written = cardForm.fillSelection(doc, chosen, CARD, (node, value) => {
+    node.value = value;
+    if (node.id === 'p1') doc.getElementById('p3').setAttribute('autocomplete', 'cc-csc');
+  });
+  assert.equal(written, 2);
+});
+
+test('a gift or loyalty card number leaves the real card group alone and stays protected', () => {
+  for (const other of [
+    '<label>Gift card number<input id="other"></label><label>Gift card PIN<input></label>',
+    '<label>Gift card security code<input id="other"></label>',
+    '<label>Loyalty card number<input id="other"></label>',
+    '<label>Kundenkartennummer<input id="other"></label>',
+    '<label>Nummer der Geschenkkarte<input id="other"></label>',
+    '<label>Номер картки лояльності<input id="other"></label>',
+    '<label>Номер подарочной карты<input id="other"></label>',
+    '<label>Card number<input id="other" name="giftCardNumber"></label>',
+    '<fieldset><legend>Gift card</legend><label>Card number<input id="other"></label></fieldset>',
+  ]) {
+    for (const own of [`${NUMBER}${CVC}`, '<label>Card number<input id="number"></label><label>CVC<input id="cvc"></label>']) {
+      const doc = checkout(other + own);
+      const { groups, cardNodes } = cardForm.inspect(doc);
+      assert.equal(groups.length, 1, other);
+      assert.deepEqual(groups[0].fields.map(({ node }) => node.id), ['number', 'cvc'], other);
+      assert.ok(cardNodes.has(doc.getElementById('other')), other);
+      fill(doc);
+      assert.equal(doc.getElementById('other').value, '');
+    }
+  }
+  assert.deepEqual(cardForm.find(checkout('<label>Gift card number<input></label>')), []);
+  // Two unqualified numbers stay ambiguous.
+  assert.deepEqual(cardForm.find(checkout(`${NUMBER}<label>Card number<input></label>`)), []);
+});
+
+test('a loyalty card number beside a password is still that login', () => {
+  const doc = withLayout(checkout('<label>Loyalty card number<input id="login" type="text"></label><input type="password">'));
+  assert.equal(cardForm.inspect(doc).cardNodes.size, 0);
+  assert.equal(login.findFillableFields(doc).find(({ kind }) => kind === 'username').input.id, 'login');
 });
