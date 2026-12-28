@@ -95,8 +95,6 @@ var mypassCardSaveSheet = (function () {
       state.shell = shell;
       const { dialog, heading, header, element, summaryLabel, button } = shell;
       dialog.setAttribute('tabindex', '-1');
-      dialog.appendChild(heading);
-      header.appendChild(element('strong', t('extName')));
       heading.textContent = t('cardSaveTitle');
       const close = button(header, '×', () => void act('close'), { className: 'close' });
       close.setAttribute('aria-label', t('dismiss'));
@@ -115,7 +113,7 @@ var mypassCardSaveSheet = (function () {
       actions.setAttribute('class', 'actions');
       button(actions, t('save'), () => void act('save'), { className: 'primary', needsVisibility: true, canActivate });
       button(actions, t('cardSaveNotNow'), () => void act('notNow'));
-      button(actions, t('cardSaveNever'), () => void act('never'), { needsVisibility: true, canActivate });
+      button(actions, t('neverForThisSite'), () => void act('never'), { needsVisibility: true, canActivate });
       dialog.appendChild(actions);
       active = state;
       if (shell.start()) return true;

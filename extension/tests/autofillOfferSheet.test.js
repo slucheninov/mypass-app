@@ -100,7 +100,7 @@ test('trusted close and Escape dismiss without the guard or consuming page Escap
 test('persistent dismissal uses the shared visibility, frame and geometry checks', () => {
   const h = harness();
   h.controller.show(model);
-  const never = h.button('autofillOfferNever');
+  const never = h.button('neverForThisSite');
   h.elapsed(499);
   click(never);
   assert.deepEqual(h.sent, []);
@@ -164,7 +164,7 @@ test('a failed exception write leaves a localized status and only Close', async 
   const h = harness({ send: () => new Promise((resolve) => { complete = resolve; }) });
   h.controller.show(model);
   h.elapsed(500);
-  click(h.button('autofillOfferNever'));
+  click(h.button('neverForThisSite'));
   assert.equal(h.button('autofillOfferSignIn').disabled, true);
   click(h.button('autofillOfferSignIn'));
   complete({ type: 'autofillOfferNeverFailed', details: 'private storage error' });

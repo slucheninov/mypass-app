@@ -223,7 +223,7 @@ var mypassPromptCard = (function () {
     notNowBtn.addEventListener('click', function () { answer('dismiss'); });
     row.appendChild(notNowBtn);
     if (isLogin) {
-      neverBtn = el(doc, 'button', 'btn-secondary', i18n.t('promptNeverSaveSite'));
+      neverBtn = el(doc, 'button', 'btn-secondary', i18n.t('neverForThisSite'));
       neverBtn.type = 'button';
       neverBtn.addEventListener('click', function (event) { if (event.isTrusted) answer('never'); });
       row.appendChild(neverBtn);

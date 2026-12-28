@@ -1668,13 +1668,23 @@
   // the login once the user submits it (nothing is sent before). One at a time, bottom right, in a
   // closed shadow root so the page cannot read or restyle it, gone after a few seconds or on its
   // close button. `options.text` and `options.closeLabel` are the localized strings.
+  const design = typeof require === 'function' ? require('./shared/design.js') : mypassDesign;
   const SAVE_HINT_MS = 6000;
-  const SAVE_HINT_STYLE = ':host{all:initial}'
-    + '.hint{display:flex;align-items:center;gap:8px;max-width:320px;padding:10px 12px;border-radius:10px;'
-    + 'background:#1c1c1e;color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
-    + 'box-shadow:0 6px 24px rgba(0,0,0,.25)}'
-    + '.close{all:unset;cursor:pointer;padding:0 4px;font-size:16px;line-height:1;color:#c7c7cc}'
-    + '.close:focus-visible{outline:2px solid #0a84ff;border-radius:4px}';
+  const SAVE_HINT_STYLE = design.tokens('.hint') + `
+    :host { all: initial; }
+    .hint {
+      display: flex; align-items: center; gap: var(--space-4); max-width: 320px;
+      padding: var(--space-4) var(--space-5); border-radius: var(--radius-card);
+      background: var(--popover); color: var(--text); box-shadow: var(--shadow);
+      border: var(--sep); font: var(--font-size-md)/var(--line-height) var(--font);
+      overflow-wrap: anywhere;
+    }
+    .close {
+      border: 0; background: transparent; cursor: pointer; padding: var(--space-2);
+      color: var(--text-2); font: inherit;
+    }
+    .close:focus-visible { outline: 2px solid var(--accent); border-radius: var(--radius); }
+  `;
 
   function showSaveHintToast(doc, options) {
     const opts = options || {};
@@ -1703,105 +1713,125 @@
     return host;
   }
 
-  // Built from DOM nodes rather than an innerHTML string: sites that enforce the
-  // require-trusted-types-for 'script' CSP directive throw on any innerHTML assignment,
-  // and those are exactly the sites this feature most needs to work on.
+  const { keyGlyph: buildKeyGlyph, KEY_ICON_PATH_D } = design;
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  // Upright green key silhouette from icons/icon128.png, retaining the round head,
-  // high-set hole, and right-facing teeth at small sizes. A DOM-built path works with
-  // Trusted Types and does not expose a chrome-extension asset URL to the page.
-  const KEY_ICON_PATH_D =
-    'M20 60.5a30 30 0 1 1 24 0V66l6 7-7 7 7 8-7 7 7 9-15 17q-3 3-6 0l-7-7q-2-2-2-6Z' +
-    'M32 13a8 8 0 1 0 0 16a8 8 0 1 0 0-16Z';
 
-  function buildKeyGlyph(doc) {
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 64 128');
-    svg.setAttribute('width', '12');
-    svg.setAttribute('height', '24');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = doc.createElementNS(SVG_NS, 'path');
-    path.setAttribute('fill', 'currentColor');
-    path.setAttribute('fill-rule', 'evenodd');
-    path.setAttribute('d', KEY_ICON_PATH_D);
-    svg.appendChild(path);
-    return svg;
-  }
+  const ICON_HOST_STYLE = design.tokens('button') + `
+    :host { all: initial; }
+    button {
+      all: unset;
+      box-sizing: border-box;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      border-radius: var(--radius);
+      color: var(--accent);
+    }
+    svg { display: block; flex: none; max-height: calc(100% - 4px); pointer-events: none; }
+    button:hover, button:focus-visible { background: var(--selected-tint); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @media (forced-colors: active) {
+      button { color: ButtonText; }
+      button:hover { color: HighlightText; background: Highlight; }
+      button:focus-visible { outline-color: Highlight; }
+    }
+  `;
 
-  const ICON_HOST_STYLE =
-    ':host{all:initial}' +
-    'button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;' +
-    'justify-content:center;width:100%;height:100%;border-radius:6px;color:#73b359;}' +
-    'svg{display:block;flex:none;max-height:calc(100% - 4px);pointer-events:none;}' +
-    'button:hover{background:rgba(115,179,89,0.14);}' +
-    'button:focus-visible{outline:2px solid #007aff;outline-offset:1px;background:rgba(115,179,89,0.14);}' +
-    '@media(prefers-color-scheme:dark){button:hover{background:rgba(115,179,89,0.24);}}' +
-    '@media(forced-colors:active){button{color:ButtonText;}' +
-    'button:hover{color:HighlightText;background:Highlight;}button:focus-visible{outline-color:Highlight;}}';
-
-  // The panel is a list surface, not a 20x20 glyph button, so it needs its own stylesheet:
-  // handing it ICON_HOST_STYLE rendered every row as a 20x20 box with overflowing text on a
-  // fully transparent host. Deliberately the same restrained language as popup.html — system
-  // font, #fff on a #d2d2d7 hairline, 8px radius, #f5f5f7 hover, #007aff for the one action.
-  const PANEL_HOST_STYLE =
-    ':host{all:initial}' +
-    '.panel{box-sizing:border-box;min-width:220px;max-width:320px;padding:4px;' +
-    'background:#ffffff;color:#1d1d1f;border:1px solid #d2d2d7;border-radius:8px;' +
-    'box-shadow:0 4px 16px rgba(0,0,0,0.18);' +
-    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;" +
-    'line-height:1.35;max-height:var(--mypass-panel-max-height,70vh);overflow-y:auto;}' +
-    // A card row's summary is CSS generated content (buildPanelContent).
-    '[data-label]::before{content:attr(data-label);}' +
-    '.row{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;' +
-    'width:100%;padding:7px 10px;border-radius:6px;cursor:pointer;text-align:left;' +
-    'color:#1d1d1f;overflow:hidden;}' +
-    '.row:hover,.row:focus-visible{background:#f5f5f7;}' +
-    '.avatar{flex-shrink:0;width:28px;height:28px;border-radius:7px;' +
-    'display:flex;align-items:center;justify-content:center;}' +
-    '.avatar span{color:#ffffff;font-size:13px;font-weight:600;line-height:1;}' +
-    '.entry-text{min-width:0;flex:1 1 auto;overflow:hidden;}' +
-    '.entry-title{font-size:13px;font-weight:600;line-height:1.3;' +
-    'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-    '.entry-username{font-size:11px;color:#6e6e73;line-height:1.25;margin-top:1px;' +
-    'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-    '.social-sign-in-mark{flex:none;width:18px;height:18px;border-radius:5px;display:inline-flex;' +
-    'align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;}' +
-    '.ring{flex-shrink:0;width:18px;height:18px;}' +
-    '.row-wrap{display:flex;align-items:center;gap:2px;}' +
-    '.row-wrap .row{flex:1 1 auto;min-width:0;}' +
-    '.row-more{all:unset;box-sizing:border-box;flex-shrink:0;padding:4px 8px;border-radius:6px;' +
-    'cursor:pointer;color:#007aff;font-size:11px;white-space:nowrap;}' +
-    '.row-more:hover,.row-more:focus-visible{background:#f5f5f7;}' +
-    '.section{padding:6px 10px 2px;color:#6e6e73;font-size:11px;font-weight:600;}' +
-    '.ring svg{display:block;width:100%;height:100%;}' +
-    '.ring-track{stroke:#d2d2d7;}' +
-    '.message{padding:7px 10px;color:#6e6e73;}' +
-    '.settings-row{margin-top:2px;border-top:1px solid #e5e5ea;border-radius:0 0 6px 6px;' +
-    'color:#6e6e73;font-size:12px;}' +
-    '.unlock{all:unset;box-sizing:border-box;display:block;width:100%;margin-top:2px;' +
-    'padding:7px 10px;border-radius:6px;cursor:pointer;text-align:center;' +
-    'background:#007aff;color:#ffffff;}' +
-    '.unlock:hover,.unlock:focus-visible{background:#0069db;}' +
-    // Dark surface for dark-themed sites. Light values above stay the default — this block
-    // only redefines colours, never layout, so the avatar, ring, row layout, and ellipsis
-    // behaviour are all untouched. `.avatar span` and `.unlock` keep their fixed white text
-    // since both sit on their own coloured backgrounds (the avatar's per-entry colour, the
-    // blue unlock button) that do not change between themes.
-    '@media (prefers-color-scheme: dark){' +
-    '.panel{background:#1e1e20;color:#f5f5f7;border-color:#3a3a3c;' +
-    'box-shadow:0 4px 16px rgba(0,0,0,0.5);}' +
-    '.row{color:#f5f5f7;}' +
-    '.row:hover,.row:focus-visible{background:#2c2c2e;}' +
-    '.row-more{color:#0a84ff;}' +
-    '.row-more:hover,.row-more:focus-visible{background:#2c2c2e;}' +
-    '.section{color:#98989d;}' +
-    '.entry-username{color:#98989d;}' +
-    '.message{color:#98989d;}' +
-    '.settings-row{border-top-color:#3a3a3c;color:#98989d;}' +
-    '.ring-track{stroke:#555558;}' +
-    // Slightly brighter green so the 2FA ring stays legible against the dark panel surface.
-    '.ring-arc{stroke:#30d158;}' +
-    '}';
+  const PANEL_HOST_STYLE = `
+    :host { all: initial; }
+    .panel {
+      box-sizing: border-box;
+      min-width: min(220px, calc(100vw - 16px));
+      max-width: min(320px, calc(100vw - 16px));
+      padding: var(--space-2);
+      background: var(--popover);
+      color: var(--text);
+      border: var(--sep);
+      border-radius: var(--radius-sheet);
+      box-shadow: var(--shadow);
+      font: var(--font-size-md)/var(--line-height) var(--font);
+      max-height: var(--mypass-panel-max-height, 70vh);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    ${design.BRAND_CSS}
+    .mypass-brand {
+      padding: var(--space-2) var(--space-4) var(--space-3);
+      margin-bottom: var(--space-2);
+      border-bottom: var(--sep);
+    }
+    [data-label]::before { content: attr(data-label); }
+    .row {
+      all: unset;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: var(--space-4);
+      width: 100%;
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-row);
+      cursor: pointer;
+      text-align: start;
+      color: var(--text);
+    }
+    .row:hover, .row-more:hover { background: var(--hover); }
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .avatar {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius);
+    }
+    .avatar span { color: white; font-weight: 600; line-height: 1; }
+    .entry-text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .entry-title { font-weight: 600; }
+    .entry-title, .entry-username { unicode-bidi: plaintext; }
+    .entry-username { color: var(--text-2); font-size: var(--font-size-sm); }
+    .social-sign-in-mark {
+      display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px;
+      border-radius: 5px; font-size: var(--font-size-xs); font-weight: 700; color: white;
+    }
+    .ring { flex: none; width: 18px; height: 18px; }
+    .ring svg { display: block; width: 100%; height: 100%; }
+    .ring-track { stroke: var(--control-border); }
+    .ring-arc { stroke: var(--accent); }
+    .row-wrap { display: flex; align-items: center; gap: var(--space-2); }
+    .row-wrap .row { flex: 1; min-width: 0; }
+    .row-more {
+      padding: var(--space-2);
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--accent);
+      cursor: pointer;
+      font: var(--font-size-xs)/var(--line-height) var(--font);
+      overflow-wrap: anywhere;
+    }
+    .section, .message { color: var(--text-2); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+    .section { font-size: var(--font-size-xs); font-weight: 600; }
+    .settings-row { color: var(--text-2); font-size: var(--font-size-sm); border-top: var(--sep); }
+    .unlock {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: var(--field-height);
+      padding: var(--space-2) var(--space-4);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      background: var(--accent);
+      color: var(--accent-text);
+      cursor: pointer;
+      font: 600 var(--font-size-md)/var(--line-height) var(--font);
+    }
+    .unlock:hover { box-shadow: inset 0 0 0 1px currentColor; }
+  ` + design.tokens('.panel');
 
   // The shared scaffolding behind both surfaces: a light-DOM host carrying our marker,
   // an isolating closed shadow root, and the layout styles marked important so a page
@@ -2207,6 +2237,7 @@
     const root = doc.createElement('div');
     // Layout rules live in PANEL_HOST_STYLE inside the panel's closed shadow root.
     root.setAttribute('class', 'panel');
+    root.appendChild(design.brand(doc, i18n.t('extName')));
     const rows = [];
     // Every ring's <circle> element, so the caller (togglePanel) can animate them on a single
     // shared ticker while the panel is open — buildPanelContent itself stays a pure, timer-free

@@ -67,15 +67,16 @@ global.chrome = {
 };
 require('../popup.js');
 const selectAddresses = () => elements['category-menu'].children.find((child) => child.textContent.replace('✓ ', '') === 'People and addresses').listeners.click[0]();
-const click = (element, trusted = true) => element.listeners.click[0]({ isTrusted: trusted });
+const click = (element, trusted = true) => element.listeners.click[0]({ isTrusted: trusted, stopPropagation() {} });
 const row = () => elements.list.children[0];
 const chooser = () => elements.list.children[0].children;
 const buttons = () => chooser().filter((item) => item.type === 'button');
 selectAddresses();
 assert.equal(sent.at(-1).type, 'getIdentityList');
-assert.equal(row().role, 'button');
-assert.equal(row().tabIndex, 0);
-click(row(), false);
+const primary = () => row().children.find((child) => child.className === 'credential-actions').children[0];
+assert.equal(primary().type, 'button');
+assert.match(primary()['aria-label'], /Fill/);
+click(primary(), false);
 assert.equal(sent.at(-1).type, 'getIdentityList', 'synthetic address click cannot start fill');
 click(row());
 assert.equal(sent.at(-1).type, 'prepareAddressFill', 'choosing address only inspects form');
@@ -91,7 +92,7 @@ assert.equal(closed, 0, 'show acknowledgement and keep popup open');
 
 selectAddresses();
 scanResponse = { ...scanResponse, forms: forms.map((form, index) => ({ ...form, focused: index === 1 })) };
-row().listeners.keydown[0]({ isTrusted: true, key: 'Enter', preventDefault() {} });
+click(primary()); // Native button activation handles Enter.
 assert.equal(buttons().length, 2, 'unique focused group selected for confirmation');
 assert.ok(buttons()[0].textContent.includes('billing'));
 fillResponse = { type: 'error', code: 'address_page_changed' };

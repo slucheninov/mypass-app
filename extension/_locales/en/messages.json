@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Search vault"
+  },
+  "scopeWholeVault": {
+    "message": "Whole vault"
+  },
+  "addLogin": {
+    "message": "Add login"
+  },
+  "fill": {
+    "message": "Fill"
+  },
+  "openSite": {
+    "message": "Open site"
+  },
+  "openAndFill": {
+    "message": "Open and fill"
+  },
+  "copyUsername": {
+    "message": "Copy username"
+  },
+  "showVerificationCode": {
+    "message": "Show verification code"
+  },
+  "copyVerificationCode": {
+    "message": "Copy verification code"
+  },
+  "copyFailed": {
+    "message": "Couldn’t copy to clipboard."
+  },
+  "select": {
+    "message": "Select"
+  },
+  "neverForThisSite": {
+    "message": "Never for this site"
+  },
   "extName": {
     "message": "MyPass",
     "description": "Extension name; the product name is never translated."
@@ -173,9 +209,6 @@
   "emptyListTitle": {
     "message": "No saved logins for this site"
   },
-  "listHeader": {
-    "message": "Select an entry to autofill:"
-  },
   "noFavorites": {
     "message": "No favorites"
   },
@@ -234,9 +267,6 @@
   },
   "passkeyBadge": {
     "message": "Passkey"
-  },
-  "totpCircleLabel": {
-    "message": "Reveal or copy verification code"
   },
   "openedInMyPass": {
     "message": "Opened in MyPass"
@@ -467,9 +497,6 @@
   },
   "autofillOfferSignIn": {
     "message": "Sign in"
-  },
-  "autofillOfferNever": {
-    "message": "Don’t offer on this site"
   },
   "autofillOfferNeverFailed": {
     "message": "Couldn’t save the exception for this site."
@@ -1054,9 +1081,6 @@
   "updatePassword": {
     "message": "Update password"
   },
-  "promptNeverSaveSite": {
-    "message": "Never for this site"
-  },
   "loginSavePassword": {
     "message": "Save password"
   },
@@ -1172,9 +1196,6 @@
   },
   "cardSaveNotNow": {
     "message": "Not now"
-  },
-  "cardSaveNever": {
-    "message": "Never for this site"
   },
   "cardSaveSaved": {
     "message": "Card saved to MyPass"
@@ -1294,9 +1315,6 @@
     },
   "socialSignInNotNow": {
     "message": "Not now"
-  },
-  "socialSignInNever": {
-    "message": "Never on this site"
   },
   "socialSignInActionFailed": {
     "message": "Could not update this sign-in prompt."

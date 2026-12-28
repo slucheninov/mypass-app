@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Im Tresor suchen"
+  },
+  "scopeWholeVault": {
+    "message": "Gesamter Tresor"
+  },
+  "addLogin": {
+    "message": "Login hinzufügen"
+  },
+  "fill": {
+    "message": "Ausfüllen"
+  },
+  "openSite": {
+    "message": "Website öffnen"
+  },
+  "openAndFill": {
+    "message": "Öffnen und ausfüllen"
+  },
+  "copyUsername": {
+    "message": "Benutzernamen kopieren"
+  },
+  "showVerificationCode": {
+    "message": "Bestätigungscode anzeigen"
+  },
+  "copyVerificationCode": {
+    "message": "Bestätigungscode kopieren"
+  },
+  "copyFailed": {
+    "message": "Kopieren in die Zwischenablage fehlgeschlagen."
+  },
+  "select": {
+    "message": "Auswählen"
+  },
+  "neverForThisSite": {
+    "message": "Nie für diese Website"
+  },
   "extName": {
     "message": "MyPass"
   },
@@ -169,9 +205,6 @@
   "emptyListTitle": {
     "message": "Keine gespeicherten Zugangsdaten für diese Website"
   },
-  "listHeader": {
-    "message": "Wähle einen Eintrag zum Ausfüllen:"
-  },
   "noFavorites": {
     "message": "Keine Favoriten"
   },
@@ -230,9 +263,6 @@
   },
   "passkeyBadge": {
     "message": "Passkey"
-  },
-  "totpCircleLabel": {
-    "message": "Bestätigungscode anzeigen oder kopieren"
   },
   "openedInMyPass": {
     "message": "In MyPass geöffnet"
@@ -463,9 +493,6 @@
   },
   "autofillOfferSignIn": {
     "message": "Anmelden"
-  },
-  "autofillOfferNever": {
-    "message": "Auf dieser Website nicht anbieten"
   },
   "autofillOfferNeverFailed": {
     "message": "Die Ausnahme für diese Website konnte nicht gespeichert werden."
@@ -1050,9 +1077,6 @@
   "updatePassword": {
     "message": "Passwort aktualisieren"
   },
-  "promptNeverSaveSite": {
-    "message": "Nie für diese Website"
-  },
   "loginSavePassword": {
     "message": "Passwort speichern"
   },
@@ -1167,9 +1191,6 @@
   },
   "cardSaveNotNow": {
     "message": "Nicht jetzt"
-  },
-  "cardSaveNever": {
-    "message": "Nie für diese Website"
   },
   "cardSaveSaved": {
     "message": "Karte in MyPass gespeichert"
@@ -1289,9 +1310,6 @@
     },
   "socialSignInNotNow": {
     "message": "Jetzt nicht"
-  },
-  "socialSignInNever": {
-    "message": "Nie auf dieser Website"
   },
   "socialSignInActionFailed": {
     "message": "Diese Anmeldeabfrage konnte nicht aktualisiert werden."

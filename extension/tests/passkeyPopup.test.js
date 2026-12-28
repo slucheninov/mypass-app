@@ -501,11 +501,11 @@ renderCredentials(
 );
 const [listRowWithPasskey, listRowWithoutPasskey] = elements['list'].children;
 assert.ok(
-  listRowWithPasskey.children.some((c) => c.className === 'passkey-badge'),
+  listRowWithPasskey.children.find((c) => c.className === 'credential-indicators').children.some((c) => c.className === 'passkey-badge'),
   'a list row for an entry with a passkey must show the badge'
 );
 assert.ok(
-  !listRowWithoutPasskey.children.some((c) => c.className === 'passkey-badge'),
+  !listRowWithoutPasskey.children.some((c) => c.className === 'credential-indicators'),
   'a list row for an entry without a passkey must not show the badge'
 );
 console.log('passkeyPopup.test.js: ordinary credential list shows the passkey badge OK');

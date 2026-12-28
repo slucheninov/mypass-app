@@ -71,7 +71,6 @@ function sendPopupMessage(message) {
 }
 
 const EMPTY_LIST_TITLE_TEXT = i18n.t('emptyListTitle');
-const LIST_HEADER_TEXT = i18n.t('listHeader');
 const FAVORITES_HEADER_TEXT = i18n.t('categoryFavorites');
 const NO_FAVORITES_TEXT = i18n.t('noFavorites');
 const NO_ITEMS_TEXT = i18n.t('noItems');
@@ -423,7 +422,7 @@ function buildTotpRingSvg() {
   ringCircle.setAttribute('cy', '16');
   ringCircle.setAttribute('r', '14');
   ringCircle.setAttribute('fill', 'none');
-  ringCircle.setAttribute('stroke', '#34c759');
+  ringCircle.setAttribute('stroke', 'currentColor');
   ringCircle.setAttribute('stroke-width', '2');
   ringCircle.setAttribute('stroke-linecap', 'round');
   ringCircle.setAttribute('transform', 'rotate(-90 16 16)');
@@ -431,15 +430,26 @@ function buildTotpRingSvg() {
   const initialFraction = totpRemainingFraction(Date.now(), TOTP_RING_PERIOD_SECONDS);
   ringCircle.style.strokeDashoffset = String(totpRingDashOffset(initialFraction, TOTP_RING_CIRCUMFERENCE));
 
+  const track = document.createElementNS(SVG_NS, 'circle');
+  track.setAttribute('cx', '16');
+  track.setAttribute('cy', '16');
+  track.setAttribute('r', '14');
+  track.setAttribute('fill', 'none');
+  track.setAttribute('class', 'totp-track');
+  track.setAttribute('stroke-width', '2');
+  ring.appendChild(track);
   ring.appendChild(ringCircle);
   return { ring, ringCircle };
 }
 
+let totpLabelSequence = 0;
+
 function buildTotpCircleElement(credential, url) {
-  const circle = document.createElement('div');
+  const circle = document.createElement('button');
+  circle.type = 'button';
   circle.className = 'totp-circle';
-  circle.setAttribute('role', 'button');
-  circle.setAttribute('aria-label', i18n.t('totpCircleLabel'));
+  circle.setAttribute('aria-label', i18n.t('showVerificationCode'));
+  circle.title = i18n.t('showVerificationCode');
 
   const requestTotp = () => new Promise((resolve, reject) => {
     chrome.runtime.sendMessage({ type: 'getTotp', id: credential.id, url }, (response) => {
@@ -451,15 +461,14 @@ function buildTotpCircleElement(credential, url) {
     });
   });
 
-  // The ring lives underneath as its own SVG (pointer-events: none, so it never
-  // intercepts clicks) and the digits/"Copied" text live in a sibling label span
-  // above it — kept separate so revealing/hiding the code (which replaces
-  // textContent) never wipes out the ring.
+  // The digits sit beside the ring. Updating the label leaves the ring in place.
   const { ring, ringCircle } = buildTotpRingSvg();
   circle.appendChild(ring);
 
   const label = document.createElement('span');
   label.className = 'totp-circle-label';
+  label.id = 'totp-value-' + ++totpLabelSequence;
+  circle.setAttribute('aria-describedby', label.id);
   circle.appendChild(label);
 
   createTotpCircleController(circle, requestTotp, { textEl: label });
@@ -601,11 +610,13 @@ if (typeof document !== 'undefined') {
 
   const emptyPanel = document.getElementById('empty-panel');
   const emptyTitleEl = document.getElementById('empty-title');
+  const emptyAddLogin = document.getElementById('empty-add-login');
+  const browseScope = document.getElementById('browse-scope');
+  const copyStatus = document.getElementById('copy-status');
   emptyTitleEl.textContent = EMPTY_LIST_TITLE_TEXT;
 
   const listPanel = document.getElementById('list-panel');
   const listHeaderEl = document.getElementById('list-header');
-  listHeaderEl.textContent = LIST_HEADER_TEXT;
   const listEl = document.getElementById('list');
   const socialRow = document.getElementById('site-social-sign-in');
   const socialMark = document.getElementById('site-social-sign-in-mark');
@@ -851,15 +862,19 @@ if (typeof document !== 'undefined') {
     document.getElementById('site-passkey-hint').hidden = true;
     hideSocialSignIn();
     const browse = name === 'credential-list' || name === 'empty';
+    const enteringBrowse = browse && browserChrome.hidden;
     browserChrome.hidden = !browse;
     vaultSearch.hidden = !browse;
+    if (enteringBrowse) vaultSearch.focus?.({ preventScroll: true });
+    emptyAddLogin.hidden = true;
     addEntryBtn.hidden = !browse;
     moreMenuBtn.hidden = !browse;
     categoryWrap.hidden = !browse;
     if (!browse) {
       closeHeaderMenus();
       lockErrorEl.hidden = true;
-      categoryMenu.hidden = true;
+      closeCategoryMenu();
+      browseScope.textContent = '';
     }
     switch (name) {
       case 'hosted-card':
@@ -1013,8 +1028,9 @@ if (typeof document !== 'undefined') {
     return button;
   }
 
-  function hostedCardText(parent, text) {
+  function hostedCardText(parent, text, className = '') {
     const line = document.createElement('p');
+    line.className = className;
     line.textContent = text;
     parent.appendChild(line);
   }
@@ -1030,14 +1046,19 @@ if (typeof document !== 'undefined') {
 
   function renderHostedCardRows(view, context, group) {
     hostedCardOptions.replaceChildren();
-    hostedCardText(hostedCardOptions, i18n.t('hostedCardTop', context.topHost));
-    hostedCardText(hostedCardOptions, i18n.t('hostedCardRecipient', group.recipient));
+    const hosts = document.createElement('div');
+    hosts.className = 'hosted-card-hosts';
+    hosts.id = 'hosted-card-hosts';
+    hostedCardText(hosts, i18n.t('hostedCardTop', context.topHost), 'hosted-card-top');
+    hostedCardText(hosts, i18n.t('hostedCardRecipient', group.recipient), 'hosted-card-destination');
+    hostedCardOptions.appendChild(hosts);
     hostedCardText(hostedCardOptions, i18n.t('hostedCardFields', hostedCardFields(group)));
     if (group.frames > 1) hostedCardText(hostedCardOptions, i18n.t('hostedCardSplit', group.frames));
+    hostedCardStatus.className = 'panel-helper';
     hostedCardStatus.textContent = i18n.t('hostedCardChoose');
     const buttons = context.cards.map(card => {
-      const label = [card.brand, '•••• ' + card.last4, card.holder].filter(Boolean).join(' ');
-      return hostedCardButton('btn-secondary address-fill-option hosted-card-choice', label, async () => {
+      const cardTitle = [card.brand, '•••• ' + card.last4].join(' ');
+      const button = hostedCardButton('credential-row hosted-card-choice', '', async () => {
         for (const button of buttons) button.disabled = true;
         hostedCardStatus.textContent = i18n.t('hostedCardChecking');
         const result = await sendHostedCardMessage(hostedCardPort, {
@@ -1048,6 +1069,26 @@ if (typeof document !== 'undefined') {
         hostedCardStatus.textContent = result?.type === 'hostedCardFilled'
           ? i18n.t('hostedCardFilled') : hostedCardFailure(result);
       });
+      const tile = buildLetterAvatarElement(card.brand);
+      tile.setAttribute('aria-hidden', 'true');
+      button.appendChild(tile);
+      const text = document.createElement('span');
+      text.className = 'credential-text';
+      for (const [value, className] of [[cardTitle, 'credential-title'], [card.holder, 'credential-username']]) {
+        if (!value) continue;
+        const line = document.createElement('span');
+        line.className = className;
+        line.textContent = value;
+        text.appendChild(line);
+      }
+      button.appendChild(text);
+      const fill = document.createElement('span');
+      fill.className = 'btn-primary';
+      fill.textContent = i18n.t('fill');
+      button.appendChild(fill);
+      button.setAttribute('aria-label', [fill.textContent, cardTitle, card.holder].filter(Boolean).join(': '));
+      button.setAttribute('aria-describedby', hosts.id);
+      return button;
     });
     buttons.forEach(button => hostedCardOptions.appendChild(button));
     buttons[0]?.focus?.();
@@ -1078,6 +1119,7 @@ if (typeof document !== 'undefined') {
       renderHostedCardRows(view, result, result.groups[0]);
     } else {
       hostedCardStatus.textContent = i18n.t('hostedCardTop', result.topHost);
+      hostedCardStatus.className = 'panel-helper hosted-card-top';
       for (const group of result.groups) {
         const label = [i18n.t('hostedCardRecipient', group.recipient), hostedCardFields(group)].join(' · ');
         hostedCardOptions.appendChild(hostedCardButton('btn-secondary address-fill-option hosted-card-recipient',
@@ -1114,6 +1156,7 @@ if (typeof document !== 'undefined') {
     const requestId = ++browseRequestId;
     listEl.innerHTML = '';
     listHeaderEl.textContent = i18n.t('addressChecking');
+    listHeaderEl.hidden = false;
     const chooser = document.createElement('li');
     chooser.className = 'address-fill-chooser';
     listEl.appendChild(chooser);
@@ -1249,13 +1292,39 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  function rowCopyButton(label, title, read, code = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'row-copy';
+    button.title = label;
+    button.setAttribute('aria-label', [label, title].filter(Boolean).join(': '));
+    button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">'
+      + (code ? '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.5V8l2.5 1.5"/>'
+        : '<rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5V3.75A1.5 1.5 0 0 0 9.25 2.25h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5H5"/>')
+      + '</svg>';
+    button.addEventListener('click', async event => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      try {
+        const value = await read();
+        if (!value) throw new Error('Nothing to copy');
+        await navigator.clipboard.writeText(value);
+        copyStatus.textContent = i18n.t('copied');
+      } catch {
+        copyStatus.textContent = i18n.t('copyFailed');
+      }
+    });
+    return button;
+  }
+
   renderCredentials = function (credentials, url, options) {
     listOwnedByTotpPicker = false;
+    copyStatus.textContent = '';
     const openSavedUrl = !!(options && options.openSavedUrl);
     listEl.innerHTML = '';
     credentials.forEach((credential) => {
       const item = document.createElement('li');
-      item.className = 'credential-row' + (options && options.identifierOffer ? ' credential-row-unsaved' : '');
+      item.className = 'credential-row entry-row' + (options && options.identifierOffer ? ' credential-row-unsaved' : '');
 
       item.appendChild(buildLetterAvatarElement(credential.title));
 
@@ -1276,33 +1345,43 @@ if (typeof document !== 'undefined') {
 
       item.appendChild(textCol);
       const mark = providerMark(credential.signInProvider);
-      if (mark) item.appendChild(mark);
 
       const identity = credential.entryType === 'Address' || credential.entryType === 'Person';
-      if (identity) {
-        item.tabIndex = 0;
-        item.setAttribute('role', 'button');
-        item.setAttribute('aria-label', i18n.t(credential.entryType === 'Person' ? 'personFillAria' : 'addressFillAria',
-          credential.title));
-        item.addEventListener('keydown', (event) => {
-          if (event.isTrusted && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            beginAddressFill(credential);
-          }
-        });
-      }
-
+      const activate = (event) => {
+        if (identity) {
+          if (event.isTrusted) beginAddressFill(credential);
+        } else if (openSavedUrl) {
+          openSavedEntry(credential, !!options.passkeyOnly);
+        } else {
+          chrome.runtime.sendMessage({ type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId }, () => window.close());
+        }
+      };
       const totpUrl = openSavedUrl ? credential.url : url;
-      if (shouldShowTotpCircle(credential.hasTotp) && isSiteUrl(totpUrl)) {
-        item.appendChild(buildTotpCircleElement(credential, totpUrl));
+      const hasCode = shouldShowTotpCircle(credential.hasTotp) && isSiteUrl(totpUrl);
+      const actions = document.createElement('div');
+      actions.className = 'credential-actions';
+      const canActivate = identity || !openSavedUrl || isSiteUrl(credential.url);
+      if (canActivate) {
+        const action = document.createElement('button');
+        const label = identity || !openSavedUrl ? i18n.t('fill')
+          : options.passkeyOnly ? i18n.t('openSite') : i18n.t('openAndFill');
+        action.type = 'button';
+        action.className = 'btn-primary row-primary';
+        action.textContent = label;
+        action.setAttribute('aria-label', identity
+          ? i18n.t(credential.entryType === 'Person' ? 'personFillAria' : 'addressFillAria', credential.title)
+          : [label, credential.title, credential.username].filter(Boolean).join(': '));
+        action.addEventListener('click', event => {
+          event.stopPropagation();
+          activate(event);
+        });
+        actions.appendChild(action);
+        item.className += ' has-row-action';
       }
-
-      if (credential.hasPasskey) {
-        item.appendChild(buildPasskeyBadgeElement());
-      }
+      item.addEventListener('click', activate);
 
       if (credential.entryType === 'Person') {
-        // The secondary control of a person row: fill with another address than the default.
+        // A person row can fill with another address than the default.
         const more = document.createElement('button');
         more.type = 'button';
         more.className = 'person-address-picker';
@@ -1312,26 +1391,26 @@ if (typeof document !== 'undefined') {
           event.stopPropagation();
           if (event.isTrusted) beginAddressPicker(credential);
         });
-        more.addEventListener('keydown', (event) => event.stopPropagation());
-        item.appendChild(more);
+        actions.appendChild(more);
       }
 
-      item.addEventListener('click', (event) => {
-        if (identity) {
-          if (event.isTrusted) beginAddressFill(credential);
-          return;
-        }
-        if (openSavedUrl) {
-          openSavedEntry(credential, !!(options && options.passkeyOnly));
-          return;
-        }
-        chrome.runtime.sendMessage(
-          { type: 'fillCredential', id: credential.id, url, popupTabId: currentTabId },
-          () => {
-            window.close();
-          }
-        );
-      });
+      if ((!credential.entryType || credential.entryType === 'Login') && credential.username) {
+        actions.appendChild(rowCopyButton(i18n.t('copyUsername'), credential.title, () => credential.username));
+      }
+      if (hasCode) {
+        actions.appendChild(rowCopyButton(i18n.t('copyVerificationCode'), credential.title, async () => {
+          const response = await sendPopupMessage({ type: 'getTotp', id: credential.id, url: totpUrl });
+          return response?.type === 'totp' ? response.code : '';
+        }, true));
+      }
+      if (actions.children.length) item.appendChild(actions);
+
+      const indicators = document.createElement('div');
+      indicators.className = 'credential-indicators';
+      if (mark) indicators.appendChild(mark);
+      if (credential.hasPasskey) indicators.appendChild(buildPasskeyBadgeElement());
+      if (hasCode) indicators.appendChild(buildTotpCircleElement(credential, totpUrl));
+      if (indicators.children.length) item.appendChild(indicators);
       listEl.appendChild(item);
     });
   };
@@ -1735,12 +1814,15 @@ if (typeof document !== 'undefined') {
         ? response.credentials
         : response.credentials.filter((entry) => entry.entryType !== 'Address' && entry.entryType !== 'Person');
       const browsing = popupContext.kind !== 'site';
-      listHeaderEl.textContent = browsing ? categoryTitle(popupContext.category) : LIST_HEADER_TEXT;
-      if (popupContext.kind === 'search') listHeaderEl.textContent = i18n.t('search');
+      browseScope.textContent = browsing ? i18n.t('scopeWholeVault') : new URL(popupContext.url).host;
+      listHeaderEl.textContent = '';
+      listHeaderEl.hidden = true;
       emptyTitleEl.textContent = emptyTitleForContext();
       if (credentials.length === 0) {
         listEl.innerHTML = '';
         showPanel('empty');
+        emptyAddLogin.hidden = popupContext.kind === 'search'
+          || (browsing && !['all', 'favorites', 'logins'].includes(popupContext.category));
         hideIdentifierOffer();
         if (!browsing) paintSocialSignIn(popupContext.url, credentials, kept);
         return;
@@ -1958,7 +2040,10 @@ if (typeof document !== 'undefined') {
       button.type = 'button';
       button.className = 'category-option';
       button.textContent = (category.id === selectedCategory ? '✓ ' : '') + category.title;
-      button.addEventListener('click', () => selectCategory(category.id));
+      button.addEventListener('click', () => {
+        selectCategory(category.id);
+        categoryBtn.focus?.();
+      });
       categoryMenu.appendChild(button);
     });
   }
@@ -1966,7 +2051,7 @@ if (typeof document !== 'undefined') {
   function selectCategory(categoryId, options) {
     selectedCategory = categoryId;
     categoryBtn.textContent = categoryTitle(categoryId) + ' ▾';
-    categoryMenu.hidden = true;
+    closeCategoryMenu();
     if (!options || options.keepSearch !== true) vaultSearch.value = '';
     buildCategoryMenu();
     if (categoryId === 'thisSite' && isSiteUrl(currentTabUrl)) queryCredentials(currentTabUrl);
@@ -2080,7 +2165,7 @@ if (typeof document !== 'undefined') {
   }
 
   function openGenerator() {
-    categoryMenu.hidden = true;
+    closeCategoryMenu();
     closeHeaderMenus();
     const params = new URLSearchParams({ purpose: 'autofill' });
     if (isSiteUrl(currentTabUrl)) params.set('url', currentTabUrl);
@@ -2095,6 +2180,7 @@ if (typeof document !== 'undefined') {
     listOwnedByTotpPicker = true;
     hideIdentifierOffer();
     showPanel('credential-list');
+    browseScope.textContent = i18n.t('categoryThisSite');
     listEl.innerHTML = '';
     credentials.forEach((credential) => {
       const item = document.createElement('li');
@@ -2116,6 +2202,12 @@ if (typeof document !== 'undefined') {
         item.appendChild(badge);
       }
 
+      const choose = document.createElement('button');
+      choose.type = 'button';
+      choose.className = 'btn-primary';
+      choose.textContent = i18n.t('select');
+      choose.setAttribute('aria-label', credential.title);
+      item.appendChild(choose);
       item.addEventListener('click', () => {
         chrome.runtime.sendMessage(
           { type: 'proposeSaveTotp', url, otpauthOrSecret, entryId: credential.id },
@@ -2573,10 +2665,23 @@ if (typeof document !== 'undefined') {
 
   generatePasswordBtn.onclick = () => handleGeneratePasswordClick(currentTabUrl);
 
+  function closeCategoryMenu() {
+    categoryMenu.hidden = true;
+    categoryBtn.setAttribute('aria-expanded', 'false');
+  }
+
   buildAddEntryMenu();
+  emptyAddLogin.addEventListener('click', () => openAddEntry('Login'));
   categoryBtn.addEventListener('click', () => {
     closeHeaderMenus();
     categoryMenu.hidden = !categoryMenu.hidden;
+    categoryBtn.setAttribute('aria-expanded', String(!categoryMenu.hidden));
+  });
+  categoryWrap.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || categoryMenu.hidden) return;
+    event.preventDefault();
+    closeCategoryMenu();
+    categoryBtn.focus?.();
   });
   vaultSearch.addEventListener('input', () => {
     closeHeaderMenus();
@@ -2592,6 +2697,7 @@ if (typeof document !== 'undefined') {
     const inside = [addEntryBtn, addEntryMenu, moreMenuBtn, moreMenu, helpPopover]
       .some((node) => node.contains?.(event.target));
     if (!inside) closeHeaderMenus();
+    if (!categoryWrap.contains?.(event.target)) closeCategoryMenu();
   });
 
   function showMenuFeedback(text, success = false) {
@@ -2837,7 +2943,6 @@ if (typeof module !== 'undefined') {
     unlockWithDevice,
     startLaunchFlow,
     EMPTY_LIST_TITLE_TEXT,
-    LIST_HEADER_TEXT,
     FAVORITES_HEADER_TEXT,
     NO_FAVORITES_TEXT,
     isSiteUrl,

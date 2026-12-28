@@ -35,11 +35,11 @@ test('sheet_floats_at_top_right_and_enters_using_only_translation', () => {
   assert.match(card, /\bmax-width: calc\(100vw - 32px\);/);
   assert.match(card, /\bmax-height: calc\(100vh - 32px\);/);
   assert.match(card, /\boverflow-y: auto;/);
-  assert.match(card, /\bborder-radius: 14px;/);
-  assert.match(card, /\bborder: 1px solid var\(--border\);/);
+  assert.match(card, /\bborder-radius: var\(--radius-sheet\);/);
+  assert.match(card, /\bborder: var\(--sep\);/);
   assert.match(card, /\bbox-shadow:/);
   assert.doesNotMatch(card, /^\s*(?:inset|bottom|height|transform|scale|opacity|filter|backdrop-filter):/m);
-  assert.match(card, /\banimation: enter 180ms ease-out;/);
+  assert.match(card, /\banimation: enter var\(--motion\);/);
   const [, from, to] = cssText.match(/@keyframes enter\s*\{\s*from\s*\{([^}]*)\}\s*to\s*\{([^}]*)\}\s*\}/);
   assert.equal(from.trim(), 'transform: translateX(calc(100% + 16px));');
   assert.equal(to.trim(), 'transform: translateX(0);');

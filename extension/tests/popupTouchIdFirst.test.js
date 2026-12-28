@@ -203,8 +203,8 @@ test('without Touch ID the popup keeps the password form and never prompts by it
 });
 
 test('both unlock links have 4.5:1 contrast in light and dark, including hover and focus', () => {
-  const styles = fs.readFileSync(path.join(__dirname, '../popup.html'), 'utf8');
-  const shared = fs.readFileSync(path.join(__dirname, '../shared/ui.css'), 'utf8');
+  const styles = fs.readFileSync(path.join(__dirname, '../popup.css'), 'utf8');
+  const shared = require('../shared/design.js').tokens('light', 'system-dark', 'dark');
   const rule = styles.match(/\.unlock-link \{([^}]+)\}/)[1];
   const interaction = styles.match(/\.unlock-link:hover, \.unlock-link:focus-visible \{([^}]+)\}/)[1];
   const luminance = (rgb) => rgb.map((x) => {
@@ -213,20 +213,20 @@ test('both unlock links have 4.5:1 contrast in light and dark, including hover a
   }).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
   const rgb = (hex) => hex.slice(1).match(/../g).map((pair) => parseInt(pair, 16));
   for (const theme of ['light', 'dark', 'system-dark']) {
-    const selector = theme === 'system-dark' ? 'system' : theme;
-    const vars = shared.match(new RegExp(String.raw`html\[data-theme="${selector}"\] \{([^}]+)\}`))[1];
+    const vars = shared.match(new RegExp(String.raw`\b${theme} \{([^}]+)\}`))[1];
     const color = (declaration) => {
       const token = declaration.match(/var\((--[\w-]+)\)/)?.[1];
       return rgb(token ? vars.match(new RegExp(`${token}: (#[a-f0-9]{6})`))[1] : declaration.match(/#[a-f0-9]{6}/)[0]);
     };
     const foreground = luminance(color(rule.match(/color: ([^;]+)/)[1]));
-    const background = color('var(--mp-bg)');
+    const hoverForeground = luminance(color(interaction.match(/color: ([^;]+)/)[1]));
+    const background = color('var(--canvas)');
     const interactive = interaction.match(/background: ([^;]+)/)[1];
-    const tint = interactive.match(/rgba\(([^)]+)\)/)?.[1].split(',').map(Number);
+    const tint = (vars.match(/--selected-tint: ([^;]+)/)?.[1] || interactive).match(/rgba\(([^)]+)\)/)?.[1].split(',').map(Number);
     const hover = tint ? background.map((channel, i) => channel * (1 - tint[3]) + tint[i] * tint[3]) : color(interactive);
-    for (const [state, bg] of [['default', background], ['hover and focus-visible', hover]]) {
+    for (const [state, bg, fg] of [['default', background, foreground], ['hover and focus-visible', hover, hoverForeground]]) {
       const L = luminance(bg);
-      const ratio = (Math.max(L, foreground) + 0.05) / (Math.min(L, foreground) + 0.05);
+      const ratio = (Math.max(L, fg) + 0.05) / (Math.min(L, fg) + 0.05);
       assert.ok(ratio >= 4.5, `${theme} ${state} contrast was ${ratio.toFixed(2)}:1`);
     }
   }

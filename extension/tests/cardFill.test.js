@@ -268,12 +268,13 @@ test("the card picker draws card summaries as generated content, never as page-f
   const { root, rows } = buildPanelContent(doc, routed, { onSelect() {} });
   assert.equal(rows.length, 2);
   // Blink's find-in-page searches text nodes even in a closed shadow root.
-  assert.equal(root.textContent.trim(), "");
+  assert.equal(root.textContent.trim(), "MyPass");
+  assert.ok(rows.every((row) => row.textContent.trim() === ""));
   const labels = (row) => row.querySelectorAll("[data-label]").map((node) => node.getAttribute("data-label"));
   assert.deepEqual(labels(rows[0]), ["V", "Visa \u2022\u2022\u2022\u2022 4242", "Alice Example"]);
   assert.deepEqual(labels(rows[1]), ["M", "Mastercard \u2022\u2022\u2022\u2022 4444", "Bob Holder"]);
   assert.equal(rows[0].getAttribute("aria-label"), "Visa \u2022\u2022\u2022\u2022 4242, Alice Example");
-  assert.ok(PANEL_HOST_STYLE.includes("[data-label]::before{content:attr(data-label);}"));
+  assert.match(PANEL_HOST_STYLE, /\[data-label\]::before\s*\{\s*content: attr\(data-label\);/);
 
   // Login rows keep ordinary text.
   const login = buildPanelContent(doc, { panel: "entries", entries: [

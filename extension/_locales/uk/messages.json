@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Пошук у сховищі"
+  },
+  "scopeWholeVault": {
+    "message": "Усе сховище"
+  },
+  "addLogin": {
+    "message": "Додати обліковий запис"
+  },
+  "fill": {
+    "message": "Заповнити"
+  },
+  "openSite": {
+    "message": "Відкрити сайт"
+  },
+  "openAndFill": {
+    "message": "Відкрити й заповнити"
+  },
+  "copyUsername": {
+    "message": "Скопіювати ім’я користувача"
+  },
+  "showVerificationCode": {
+    "message": "Показати код підтвердження"
+  },
+  "copyVerificationCode": {
+    "message": "Скопіювати код підтвердження"
+  },
+  "copyFailed": {
+    "message": "Не вдалося скопіювати в буфер обміну."
+  },
+  "select": {
+    "message": "Вибрати"
+  },
+  "neverForThisSite": {
+    "message": "Ніколи для цього сайту"
+  },
   "extName": {
     "message": "MyPass"
   },
@@ -169,9 +205,6 @@
   "emptyListTitle": {
     "message": "Немає збережених логінів для цього сайту"
   },
-  "listHeader": {
-    "message": "Виберіть запис для автозаповнення:"
-  },
   "noFavorites": {
     "message": "Немає вибраного"
   },
@@ -230,9 +263,6 @@
   },
   "passkeyBadge": {
     "message": "Ключ доступу"
-  },
-  "totpCircleLabel": {
-    "message": "Показати або скопіювати код підтвердження"
   },
   "openedInMyPass": {
     "message": "Відкрито в MyPass"
@@ -463,9 +493,6 @@
   },
   "autofillOfferSignIn": {
     "message": "Увійти"
-  },
-  "autofillOfferNever": {
-    "message": "Не пропонувати на цьому сайті"
   },
   "autofillOfferNeverFailed": {
     "message": "Не вдалося зберегти виняток для цього сайту."
@@ -1050,9 +1077,6 @@
   "updatePassword": {
     "message": "Оновити пароль"
   },
-  "promptNeverSaveSite": {
-    "message": "Ніколи для цього сайту"
-  },
   "loginSavePassword": {
     "message": "Зберегти пароль"
   },
@@ -1167,9 +1191,6 @@
   },
   "cardSaveNotNow": {
     "message": "Не зараз"
-  },
-  "cardSaveNever": {
-    "message": "Ніколи для цього сайту"
   },
   "cardSaveSaved": {
     "message": "Картку збережено в MyPass"
@@ -1289,9 +1310,6 @@
     },
   "socialSignInNotNow": {
     "message": "Не зараз"
-  },
-  "socialSignInNever": {
-    "message": "Ніколи на цьому сайті"
   },
   "socialSignInActionFailed": {
     "message": "Не вдалося оновити цей запит про вхід."

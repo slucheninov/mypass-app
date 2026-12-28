@@ -29,8 +29,6 @@ var mypassLoginSaveSheet = (function () {
 
       const { dialog, heading, header, element, summaryLabel, button } = shell;
       const update = model.operation === 'update';
-      dialog.appendChild(heading);
-      header.appendChild(element('strong', t('extName')));
       heading.textContent = t(update ? 'promptUpdatePassword' : 'promptSavePassword');
       const close = button(header, '×', () => act('dismiss'), { className: 'close' });
       close.setAttribute('aria-label', t('close'));
@@ -52,7 +50,7 @@ var mypassLoginSaveSheet = (function () {
       button(actions, t(update ? 'updatePassword' : 'loginSavePassword'), () => act('save'),
         { className: 'primary', needsVisibility: true });
       button(actions, t('notNow'), () => act('dismiss'));
-      button(actions, t('promptNeverSaveSite'), () => act('never'), { needsVisibility: true });
+      button(actions, t('neverForThisSite'), () => act('never'), { needsVisibility: true });
       dialog.appendChild(actions);
       active = { id: model.sheetId, shell };
       return shell.start();

@@ -89,8 +89,6 @@ var mypassSocialSaveSheet = (function () {
       state.shell = shell;
       const { dialog, heading, header, element, summaryLabel, button } = shell;
       dialog.setAttribute('tabindex', '-1');
-      dialog.appendChild(heading);
-      header.appendChild(element('strong', t('extName')));
       const provider = PROVIDER_NAMES[model.provider];
       const label = t('socialSaveCardTitle', [provider, model.host]);
       heading.setAttribute('aria-label', label);
@@ -117,7 +115,7 @@ var mypassSocialSaveSheet = (function () {
       actions.setAttribute('class', 'actions');
       button(actions, t('save'), () => void act('save'), { className: 'primary', needsVisibility: true, canActivate });
       button(actions, t('socialSignInNotNow'), () => void act('notNow'));
-      button(actions, t('socialSignInNever'), () => void act('never'), { needsVisibility: true, canActivate });
+      button(actions, t('neverForThisSite'), () => void act('never'), { needsVisibility: true, canActivate });
       dialog.appendChild(actions);
       active = state;
       return shell.start();

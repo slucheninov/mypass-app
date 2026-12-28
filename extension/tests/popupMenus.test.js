@@ -3,6 +3,7 @@
 // keyboard model; and the locked panel keeps its form centred and stable when an error appears.
 const assert = require('node:assert');
 const { test } = require('node:test');
+const popupCss = require('node:fs').readFileSync(require('node:path').join(__dirname, '../popup.css'), 'utf8');
 const { openPopup, html } = require('./popupHarness.js');
 const en = require('../_locales/en/messages.json');
 
@@ -86,9 +87,7 @@ test('the + menu holds only creation items: New login, card, note, address, file
     assert.match(row.children[0].innerHTML, /^<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"/);
     assert.match(row.children[0].innerHTML, /currentColor/);
   }
-  for (const cls of ['add-entry-icon-address', 'add-entry-icon-files', 'add-entry-icon-totp']) {
-    assert.match(html, new RegExp(`\\.${cls} \\{ color: #[0-9a-f]{6}; \\}`));
-  }
+  assert.match(popupCss, /\.add-entry-icon \{[^}]*color: var\(--accent\);/);
   for (const row of rows) {
     assert.equal(row.role, 'menuitem');
     assert.equal(row.tabindex, '-1');
@@ -313,13 +312,13 @@ test('the Lock row shows the assigned shortcut and nothing when none is set', ()
 });
 
 test('the locked panel centres its form and reserves the error line', () => {
-  const panel = html.match(/#locked-panel:not\(\[hidden\]\) \{([^}]*)\}/)?.[1] || '';
+  const panel = popupCss.match(/#locked-panel:not\(\[hidden\]\) \{([^}]*)\}/)?.[1] || '';
   assert.match(panel, /align-content: center/);
   assert.match(panel, /min-height: \d+px/);
-  const reserved = html.match(/#unlock-error\[hidden\] \{([^}]*)\}/)?.[1] || '';
+  const reserved = popupCss.match(/#unlock-error\[hidden\] \{([^}]*)\}/)?.[1] || '';
   assert.match(reserved, /display: block !important/);
   assert.match(reserved, /visibility: hidden/);
-  assert.match(html.match(/#unlock-error \{([^}]*)\}/)?.[1] || '', /min-height: 16px/);
+  assert.match(popupCss.match(/#unlock-error \{([^}]*)\}/)?.[1] || '', /min-height: 16px/);
 });
 
 test('2FA code opens the hidden paste section on demand, nothing else', () => {

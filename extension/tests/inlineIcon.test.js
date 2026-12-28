@@ -759,32 +759,19 @@ assert.strictEqual(
 assert.strictEqual(bareHost.shadow.children[0].textContent, PANEL_HOST_STYLE, 'buildShadowHost installs whichever sheet it is given');
 assert.notStrictEqual(PANEL_HOST_STYLE, ICON_HOST_STYLE, 'the two stylesheets are genuinely different');
 
-// What the panel stylesheet must actually provide — it is a list surface, not a 20x20 glyph.
-assert.ok(/:host\{all:initial\}/.test(PANEL_HOST_STYLE), 'the panel keeps :host{all:initial} isolation');
-assert.ok(/\.panel\{[^}]*background:#ffffff/.test(PANEL_HOST_STYLE), 'the panel has an opaque background');
-assert.ok(/\.panel\{[^}]*border:1px solid/.test(PANEL_HOST_STYLE), 'the panel has a border');
-assert.ok(/\.panel\{[^}]*border-radius:/.test(PANEL_HOST_STYLE), 'the panel has a border radius');
-assert.ok(/\.panel\{[^}]*min-width:/.test(PANEL_HOST_STYLE), 'the panel has a min width');
-assert.ok(/\.panel\{[^}]*max-width:/.test(PANEL_HOST_STYLE), 'the panel has a max width');
-assert.ok(/\.panel\{[^}]*padding:/.test(PANEL_HOST_STYLE), 'the panel has padding');
-assert.ok(/\.row\{[^}]*width:100%/.test(PANEL_HOST_STYLE), 'panel rows are full width');
-assert.ok(/\.row\{[^}]*text-align:left/.test(PANEL_HOST_STYLE), 'panel rows are left aligned');
-assert.ok(/\.row:hover/.test(PANEL_HOST_STYLE), 'panel rows have a hover state');
-assert.ok(!/\.row\{[^}]*height:20px/.test(PANEL_HOST_STYLE), 'panel rows are never the icon-sized 20x20 box');
-
-// Dark theme: string-level checks only — this node suite never renders CSS, so this proves
-// the dark rules are present in the stylesheet text, not that they actually render correctly
-// in a browser. That still has to be eyeballed manually (see RUN.md).
-assert.ok(
-  /@media \(prefers-color-scheme: dark\)\{[^]*\}/.test(PANEL_HOST_STYLE),
-  'the panel stylesheet has a prefers-color-scheme: dark block'
-);
-const darkBlockMatch = /@media \(prefers-color-scheme: dark\)\{([^]*)\}$/.exec(PANEL_HOST_STYLE.trim());
-assert.ok(darkBlockMatch, 'the dark media block is the trailing block in the stylesheet');
-assert.ok(
-  /\.panel\{[^}]*background:#(?!ffffff)[0-9a-f]{6}/.test(darkBlockMatch[1]),
-  'the dark block redefines .panel background to something other than the light #ffffff'
-);
+// The panel is an opaque, bounded list surface with full-width entries.
+assert.match(PANEL_HOST_STYLE, /:host\s*\{\s*all: initial;/);
+const [, panel] = PANEL_HOST_STYLE.match(/\.panel\s*\{([^}]*)\}/);
+assert.match(panel, /background: var\(--popover\);/);
+assert.match(panel, /border: var\(--sep\);/);
+assert.match(panel, /border-radius: var\(--radius-sheet\);/);
+for (const property of ['min-width:', 'max-width:', 'padding:']) assert.ok(panel.includes(property));
+const [, rowStyle] = PANEL_HOST_STYLE.match(/\.row\s*\{([^}]*)\}/);
+assert.match(rowStyle, /width: 100%;/);
+assert.match(rowStyle, /text-align: start;/);
+assert.doesNotMatch(rowStyle, /height:\s*20px/);
+assert.match(PANEL_HOST_STYLE, /\.row:hover/);
+assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\s*\{\s*\.panel\s*\{[^}]*--popover: #2a2a2d;/);
 console.log('inlineIcon.test.js: shadow host separation OK');
 
 const { buildPanelContent } = require('../content.js');
@@ -828,7 +815,7 @@ test('six_inline_matches_render_in_order_inside_a_scrollable_panel', () => {
   assert.deepEqual(renderedEntryIds('otp', { showLogins: true }), ['login-2', 'login-4', 'login-6']);
   assert.deepEqual(renderedEntryIds('password', { showLogins: false }), []);
   // RUN.md FX5 exercises physical scroll reachability with the fixture in Chromium.
-  assert.match(PANEL_HOST_STYLE, /\.panel\{[^}]*overflow-y:auto/);
+  assert.match(PANEL_HOST_STYLE, /\.panel\s*\{[^}]*overflow-y: auto/);
 });
 
 test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
@@ -843,8 +830,7 @@ test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
   assert.equal(svg.getAttribute('height'), '18');
   assert.equal(track.getAttribute('r'), '8');
   assert.equal(track.getAttribute('fill'), 'none');
-  assert.match(PANEL_HOST_STYLE.split('@media (prefers-color-scheme: dark)')[0], /\.ring-track\{stroke:#d2d2d7;\}/);
-  assert.match(PANEL_HOST_STYLE, /@media \(prefers-color-scheme: dark\)\{[\s\S]*\.ring-track\{stroke:#555558;\}/);
+  assert.match(PANEL_HOST_STYLE, /\.ring-track\s*\{\s*stroke: var\(--control-border\);/);
   assert.equal(track.getAttribute('stroke-width'), '2');
   assert.equal(track.getAttribute('stroke-dasharray'), null);
   assert.equal(track.style.strokeDashoffset, undefined);
@@ -855,7 +841,7 @@ test('inline_totp_track_and_arc_keep_eighteen_pixel_geometry', (t) => {
   assert.equal(numberOfAnimatedCircles, 1);
   assert.equal(content.ringCircles[0], arc);
   assert.ok(Number(arc.style.strokeDashoffset) > Number(arc.getAttribute('stroke-dasharray')) * 0.999);
-  assert.match(PANEL_HOST_STYLE, /\.ring\{[^}]*width:18px;height:18px/);
+  assert.match(PANEL_HOST_STYLE, /\.ring\s*\{[^}]*width: 18px; height: 18px/);
 });
 
 const selectCalls = [];
@@ -969,15 +955,15 @@ assert.strictEqual(selectCalls[1].entryId, '2', 'the second row reports the seco
 
 const emptyPanel = buildPanelContent(fakeDocument, { panel: 'empty', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(emptyPanel.rows.length, 0, 'the empty state has no selectable rows');
-assert.strictEqual(emptyPanel.root.children[0].textContent, 'No entries for this site', 'the empty state renders its message');
-assert.strictEqual(emptyPanel.root.children[0].getAttribute('class'), 'message', 'the message carries the .message class');
+assert.strictEqual(emptyPanel.root.children[1].textContent, 'No entries for this site', 'the empty state renders its message');
+assert.strictEqual(emptyPanel.root.children[1].getAttribute('class'), 'message', 'the message carries the .message class');
 
 const unlockCalls = [];
 const lockedPanel = buildPanelContent(fakeDocument, { panel: 'locked', entries: [] }, { onSelect: () => {}, onUnlock: (event) => unlockCalls.push(event) });
 assert.strictEqual(lockedPanel.rows.length, 0, 'the locked state offers no entries');
 assert.ok(lockedPanel.unlockButton, 'the locked state offers an unlock button');
 assert.strictEqual(lockedPanel.unlockButton.getAttribute('class'), 'unlock', 'the unlock button carries the .unlock class');
-assert.strictEqual(lockedPanel.root.children[0].textContent, 'MyPass is locked', 'the locked state renders its message');
+assert.strictEqual(lockedPanel.root.children[1].textContent, 'MyPass is locked', 'the locked state renders its message');
 
 const unlockClickEvent = { type: 'click' };
 lockedPanel.unlockButton.dispatch('click', unlockClickEvent);
@@ -986,14 +972,14 @@ assert.strictEqual(unlockCalls[0], unlockClickEvent, 'onUnlock receives the clic
 
 const pairingPanel = buildPanelContent(fakeDocument, { panel: 'pairingRequired', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(pairingPanel.unlockButton, null, 'the pairing state offers no unlock button');
-assert.strictEqual(pairingPanel.root.children[0].textContent, 'Pair MyPass to use it here', 'the pairing state renders its message');
+assert.strictEqual(pairingPanel.root.children[1].textContent, 'Pair MyPass to use it here', 'the pairing state renders its message');
 
 const unavailablePanel = buildPanelContent(fakeDocument, { panel: 'unavailable', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
 assert.strictEqual(unavailablePanel.unlockButton, null, 'the unavailable state offers no unlock button');
-assert.strictEqual(unavailablePanel.root.children[0].textContent, 'MyPass is not running', 'the unavailable state renders its message');
+assert.strictEqual(unavailablePanel.root.children[1].textContent, 'MyPass is not running', 'the unavailable state renders its message');
 
 const unknownPanel = buildPanelContent(fakeDocument, { panel: 'someUnknownState', entries: [] }, { onSelect: () => {}, onUnlock: () => {} });
-assert.strictEqual(unknownPanel.root.children[0].textContent, 'MyPass is not running', 'an unrecognized panel value falls back to the unavailable message');
+assert.strictEqual(unknownPanel.root.children[1].textContent, 'MyPass is not running', 'an unrecognized panel value falls back to the unavailable message');
 console.log('inlineIcon.test.js: panel content OK');
 
 // Single-control projection. The production inline credential path below adds a validated companion.

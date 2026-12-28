@@ -49,7 +49,7 @@ test('social save waits for the shared visibility guard and a first-visible rece
   assert.equal(h.controller.show(model), true);
   assert.equal(h.document.activeElement, h.prior);
   assert.equal(h.host.shadowRoot, null);
-  assert.equal(h.shadow.querySelector('header strong').textContent, t('extName'));
+  assert.equal(h.shadow.querySelector('header .mypass-brand').textContent, t('extName'));
   const title = h.shadow.querySelector('h2');
   const label = t('socialSaveCardTitle', ['GitHub', 'shop.example']);
   assert.equal(title.getAttribute('aria-label'), label);
@@ -108,7 +108,7 @@ test('the 1.5 s unseen timeout sends one unavailable and the 60 s lifetime close
 test('Never waits for its own geometry guard and accepts a 1 CSS px change', async () => {
   const h = harness();
   h.controller.show(model);
-  const never = h.button('socialSignInNever');
+  const never = h.button('neverForThisSite');
   h.elapsed(499);
   await Promise.resolve();
   click(never);
@@ -128,7 +128,7 @@ test('a sampling gap over 100 ms restarts Never and a pending receipt blocks it'
     ? new Promise((resolve) => { receipt = resolve; })
     : Promise.resolve({ type: 'ok' }) });
   h.controller.show(model);
-  const never = h.button('socialSignInNever');
+  const never = h.button('neverForThisSite');
   h.elapsed(500);
   click(never);
   assert.deepEqual(h.sent, [visible]);

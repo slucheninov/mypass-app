@@ -89,7 +89,7 @@ var mypassAutofillOfferSheet = (function () {
           { className: 'primary', needsVisibility: true });
         primary.setAttribute('aria-label', [label, ...rowLabels(row)].join(', '));
       }
-      button(actions, t('autofillOfferNever'), async () => {
+      button(actions, t('neverForThisSite'), async () => {
         // Keep only Close actionable while the profile storage write is pending.
         for (const control of shell.guardedButtons()) control.disabled = true;
         shell.clearGuardedButtons();

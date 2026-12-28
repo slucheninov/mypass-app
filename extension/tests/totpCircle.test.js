@@ -181,11 +181,14 @@ console.log('totpCircle.test.js: totpRingDashOffset OK');
   const el = buildTotpCircleElement({ id: 'ring-1' }, 'https://example.com');
   const svgChild = el.children.find((child) => child.class === 'totp-ring');
   assert.ok(svgChild, 'buildTotpCircleElement must append the countdown ring SVG');
-  const ringCircle = svgChild.children[0];
+  const [track, ringCircle] = svgChild.children;
+  assert.equal(track.class, 'totp-track');
+  assert.equal(el.type, 'button');
   assert.ok(ringCircle, 'the ring SVG must contain a circle element');
   assert.strictEqual(ringCircle['stroke-dasharray'], String(TOTP_RING_CIRCUMFERENCE));
   const labelChild = el.children.find((child) => child.className === 'totp-circle-label');
   assert.ok(labelChild, 'buildTotpCircleElement must append a separate label element for the digits');
+  assert.equal(el['aria-describedby'], labelChild.id);
 
   // buildTotpCircleElement also registers this circle with the shared ticker;
   // the fake element here has no classList, so sweep it out immediately

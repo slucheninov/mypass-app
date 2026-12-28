@@ -1,4 +1,40 @@
 {
+  "searchVault": {
+    "message": "Поиск в хранилище"
+  },
+  "scopeWholeVault": {
+    "message": "Всё хранилище"
+  },
+  "addLogin": {
+    "message": "Добавить аккаунт"
+  },
+  "fill": {
+    "message": "Заполнить"
+  },
+  "openSite": {
+    "message": "Открыть сайт"
+  },
+  "openAndFill": {
+    "message": "Открыть и заполнить"
+  },
+  "copyUsername": {
+    "message": "Скопировать имя пользователя"
+  },
+  "showVerificationCode": {
+    "message": "Показать код подтверждения"
+  },
+  "copyVerificationCode": {
+    "message": "Скопировать код подтверждения"
+  },
+  "copyFailed": {
+    "message": "Не удалось скопировать в буфер обмена."
+  },
+  "select": {
+    "message": "Выбрать"
+  },
+  "neverForThisSite": {
+    "message": "Никогда для этого сайта"
+  },
   "extName": {
     "message": "MyPass"
   },
@@ -169,9 +205,6 @@
   "emptyListTitle": {
     "message": "Нет сохранённых логинов для этого сайта"
   },
-  "listHeader": {
-    "message": "Выберите запись для автозаполнения:"
-  },
   "noFavorites": {
     "message": "Нет избранного"
   },
@@ -230,9 +263,6 @@
   },
   "passkeyBadge": {
     "message": "Ключ доступа"
-  },
-  "totpCircleLabel": {
-    "message": "Показать или скопировать код подтверждения"
   },
   "openedInMyPass": {
     "message": "Открыто в MyPass"
@@ -463,9 +493,6 @@
   },
   "autofillOfferSignIn": {
     "message": "Войти"
-  },
-  "autofillOfferNever": {
-    "message": "Не предлагать на этом сайте"
   },
   "autofillOfferNeverFailed": {
     "message": "Не удалось сохранить исключение для этого сайта."
@@ -1050,9 +1077,6 @@
   "updatePassword": {
     "message": "Обновить пароль"
   },
-  "promptNeverSaveSite": {
-    "message": "Никогда для этого сайта"
-  },
   "loginSavePassword": {
     "message": "Сохранить пароль"
   },
@@ -1167,9 +1191,6 @@
   },
   "cardSaveNotNow": {
     "message": "Не сейчас"
-  },
-  "cardSaveNever": {
-    "message": "Никогда для этого сайта"
   },
   "cardSaveSaved": {
     "message": "Карта сохранена в MyPass"
@@ -1289,9 +1310,6 @@
     },
   "socialSignInNotNow": {
     "message": "Не сейчас"
-  },
-  "socialSignInNever": {
-    "message": "Никогда на этом сайте"
   },
   "socialSignInActionFailed": {
     "message": "Не удалось обновить этот запрос о входе."

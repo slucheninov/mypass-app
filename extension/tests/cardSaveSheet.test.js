@@ -56,7 +56,7 @@ test("the card shows brand, last four and expiry and never more", () => {
   const h = sheet();
   assert.equal(h.controller.show(model), true);
   assert.equal(h.host.shadowRoot, null);
-  assert.equal(h.shadow.querySelector("header strong").textContent, t("extName"));
+  assert.equal(h.shadow.querySelector("header .mypass-brand").textContent, t("extName"));
   assert.equal(h.shadow.querySelector("h2").textContent, t("cardSaveTitle"));
   assert.equal(summary(h), "Visa •••• 4242 · 08/29");
   // The summary is CSS generated content: find-in-page cannot match it.
@@ -64,7 +64,7 @@ test("the card shows brand, last four and expiry and never more", () => {
   assert.equal(h.button(t("dismiss"), true).getAttribute("aria-label"), t("dismiss"));
   assert.ok(h.button("save"));
   assert.ok(h.button("cardSaveNotNow"));
-  assert.ok(h.button("cardSaveNever"));
+  assert.ok(h.button("neverForThisSite"));
   assert.equal(h.shadow.querySelector('[role="status"]').textContent, "");
 
   const generic = sheet();
@@ -104,10 +104,10 @@ test("save and never need 500 ms of stable visibility and the visible receipt", 
   never.controller.show(model);
   never.elapsed(499);
   await Promise.resolve();
-  click(never.button("cardSaveNever"));
+  click(never.button("neverForThisSite"));
   assert.deepEqual(never.sent, [visible]);
   never.elapsed(1);
-  click(never.button("cardSaveNever"));
+  click(never.button("neverForThisSite"));
   assert.deepEqual(never.sent, [visible, action("never")]);
 
   const notNow = sheet();

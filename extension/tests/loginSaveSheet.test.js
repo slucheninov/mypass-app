@@ -29,7 +29,7 @@ test('save, update and never require a trusted click and stable visibility', () 
   for (const [operation, label, expected] of [
     ['save', 'loginSavePassword', 'save'],
     ['update', 'updatePassword', 'save'],
-    ['save', 'promptNeverSaveSite', 'never'],
+    ['save', 'neverForThisSite', 'never'],
   ]) {
     const h = harness(createController);
     h.controller.show({ ...model, operation });

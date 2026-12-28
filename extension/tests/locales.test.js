@@ -200,7 +200,7 @@ test('the German catalog uses informal address', () => {
 test('autofill offer strings are available in all four catalogs', () => {
   for (const locale of ['en', 'uk', 'ru', 'de']) {
     const catalog = require(`../_locales/${locale}/messages.json`);
-    for (const key of ['autofillOfferTitle', 'autofillOfferSignIn', 'autofillOfferNever', 'autofillOfferNeverFailed']) {
+    for (const key of ['autofillOfferTitle', 'autofillOfferSignIn', 'neverForThisSite', 'autofillOfferNeverFailed']) {
       assert.ok(catalog[key]?.message, `${locale}: ${key}`);
     }
     assert.ok(catalog.autofillOfferTitle.placeholders?.host);

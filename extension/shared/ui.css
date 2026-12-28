@@ -4,8 +4,6 @@
   --mp-control-radius: var(--radius);
   --mp-control-font: var(--font-size-md);
   --mp-control-weight: 600;
-  --mp-blue: var(--accent);
-  --mp-unlock-link: var(--accent);
   --mp-bg: var(--bg);
   --mp-text: var(--text);
   --mp-secondary: var(--text-2);
