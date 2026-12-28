@@ -1313,5 +1313,70 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Заполнить карту во фрейме оплаты"
+  },
+  "hostedCardChecking": {
+    "message": "Проверка фреймов оплаты…"
+  },
+  "hostedCardChoose": {
+    "message": "Выберите карту для отправки этому получателю."
+  },
+  "hostedCardTop": {
+    "message": "Основная страница: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardRecipient": {
+    "message": "Получатель: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFields": {
+    "message": "Поля: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "Будут заполнены фреймы одного источника (количество: $COUNT$). Каждый фрейм получит только значение своего поля.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Карта заполнена."
+  },
+  "hostedCardUnavailable": {
+    "message": "Карта не заполнена. Проверьте, видна ли форма оплаты, и повторите попытку."
+  },
+  "hostedCardNumber": {
+    "message": "Номер карты"
+  },
+  "hostedCardHolder": {
+    "message": "Держатель карты"
+  },
+  "hostedCardExpiry": {
+    "message": "Срок действия"
+  },
+  "hostedCardMonth": {
+    "message": "Месяц окончания срока"
+  },
+  "hostedCardYear": {
+    "message": "Год окончания срока"
+  },
+  "hostedCardCvc": {
+    "message": "Код безопасности"
   }
 }

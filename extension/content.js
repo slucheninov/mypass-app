@@ -2459,6 +2459,11 @@
     let pageAutofillSettings = shared.autofillSettings.defaultAutofillSettings();
     let autofillSettingsReady = false;
     const cardSettings = createCardSettingsGate(shared.autofillSettings.normalizeAutofillSettings);
+    const hostedCard = !IS_TOP_FRAME && location.protocol === 'https:' && typeof mypassHostedCardFrame !== 'undefined'
+      ? mypassHostedCardFrame.create({
+        view: window, cardForm: shared.cardForm, setValue: setNativeValue,
+        enabled: () => autofillSettingsReady && cardSettings.on(),
+      }) : null;
 
     const attachedIcons = new Map();
     let openPanel = null;
@@ -3342,6 +3347,11 @@
       loginSaveSheet?.close();
     };
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (['hostedCardProbe', 'hostedCardCheck', 'hostedCardWrite', 'hostedCardCancel'].includes(message?.type)) {
+        if (!hostedCard || _sender?.id !== chrome.runtime.id || _sender.tab) return false;
+        hostedCard.handle(message).then(sendResponse, () => sendResponse({}));
+        return true;
+      }
       if (message?.type === 'cardPickerLocked') {
         if (!IS_TOP_FRAME || _sender?.id !== chrome.runtime.id || _sender.tab
           || _sender.url !== chrome.runtime.getURL('background-loader.js')) return;

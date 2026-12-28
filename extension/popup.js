@@ -681,6 +681,17 @@ if (typeof document !== 'undefined') {
   // the section must only appear once a real 2FA candidate is in context.
   addTotpSection.hidden = true;
 
+  const hostedCardOpen = document.getElementById('hosted-card-open');
+  const hostedCardPanel = document.getElementById('hosted-card-panel');
+  const hostedCardStatus = document.getElementById('hosted-card-status');
+  const hostedCardOptions = document.getElementById('hosted-card-options');
+  let hostedCardView = 0;
+  let hostedCardPort = null;
+  let hostedCardTabId = null;
+  let hostedCardScan = 0;
+  let hostedCardCandidate = false;
+  let hostedCardActionAllowed = false;
+
   const generatePasswordSection = document.getElementById('generate-password-section');
   const generatePasswordBtn = document.getElementById('generate-password-btn');
   const generatePasswordErrorEl = document.getElementById('generate-password-error');
@@ -722,7 +733,8 @@ if (typeof document !== 'undefined') {
     passkeyReplacePanel,
     passkeyUsePanel,
     passkeyPickerPanel,
-    promptPanel
+    promptPanel,
+    hostedCardPanel
   ];
 
   const PASSKEY_PANELS = ['passkey-failure', 'passkey-checking', 'passkey-save', 'passkey-replace', 'passkey-use', 'passkey-picker'];
@@ -819,7 +831,14 @@ if (typeof document !== 'undefined') {
     for (const section of PANEL_SECTIONS) {
       section.hidden = true;
     }
-    if (name === 'locked') {
+    hostedCardActionAllowed = name !== 'hosted-card' && !PASSKEY_PANELS.includes(name) && name !== 'prompt';
+    hostedCardOpen.hidden = !hostedCardActionAllowed || !hostedCardCandidate;
+    if (name !== 'hosted-card') {
+      hostedCardView++;
+      hostedCardPort?.disconnect();
+      hostedCardPort = null;
+    }
+    if (name === 'locked' || name === 'hosted-card') {
       addTotpSection.hidden = true;
       generatePasswordSection.hidden = true;
     }
@@ -843,6 +862,10 @@ if (typeof document !== 'undefined') {
       categoryMenu.hidden = true;
     }
     switch (name) {
+      case 'hosted-card':
+        hostedCardPanel.hidden = false;
+        document.getElementById('hosted-card-title').focus?.();
+        break;
       case 'prompt':
         promptPanel.hidden = false;
         break;
@@ -945,6 +968,130 @@ if (typeof document !== 'undefined') {
       }, () => window.close());
     });
   }
+
+  // The action stays out of ordinary pages. Eligibility here uses only browser navigation
+  // metadata, so opening the popup sends no discovery messages to page scripts.
+  async function refreshHostedCardAction() {
+    const scan = ++hostedCardScan;
+    if (hostedCardTabId === null || !chrome.webNavigation?.getAllFrames) return;
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: hostedCardTabId }).catch(() => null);
+    if (scan !== hostedCardScan) return;
+    const topUrl = frames?.find(frame => frame.frameId === 0)?.url;
+    const topOrigin = popupUrlMatch.isHttpsAddressPage(topUrl) ? new URL(topUrl).origin : null;
+    hostedCardCandidate = topOrigin !== null && frames.some(frame => frame.frameId > 0
+      && popupUrlMatch.isHttpsAddressPage(frame.url) && new URL(frame.url).origin !== topOrigin);
+    hostedCardOpen.hidden = !hostedCardActionAllowed || !hostedCardCandidate;
+  }
+
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId }) => {
+    if (tabId === hostedCardTabId) void refreshHostedCardAction();
+  });
+
+  function sendHostedCardMessage(port, message) {
+    return new Promise(resolve => {
+      function finish(result) {
+        port.onMessage.removeListener(finish);
+        port.onDisconnect.removeListener(disconnected);
+        resolve(result);
+      }
+      function disconnected() {
+        void chrome.runtime.lastError;
+        finish(null);
+      }
+      port.onMessage.addListener(finish);
+      port.onDisconnect.addListener(disconnected);
+      try { port.postMessage(message); } catch { finish(null); }
+    });
+  }
+
+  function hostedCardButton(className, text, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener('click', event => { if (event.isTrusted && !button.disabled) action(); });
+    return button;
+  }
+
+  function hostedCardText(parent, text) {
+    const line = document.createElement('p');
+    line.textContent = text;
+    parent.appendChild(line);
+  }
+
+  function hostedCardFields(group) {
+    const labels = {
+      number: i18n.t('hostedCardNumber'), holder: i18n.t('hostedCardHolder'),
+      expiry: i18n.t('hostedCardExpiry'), expMonth: i18n.t('hostedCardMonth'),
+      expYear: i18n.t('hostedCardYear'), cvc: i18n.t('hostedCardCvc'),
+    };
+    return group.kinds.map(kind => labels[kind]).join(', ');
+  }
+
+  function renderHostedCardRows(view, context, group) {
+    hostedCardOptions.replaceChildren();
+    hostedCardText(hostedCardOptions, i18n.t('hostedCardTop', context.topHost));
+    hostedCardText(hostedCardOptions, i18n.t('hostedCardRecipient', group.recipient));
+    hostedCardText(hostedCardOptions, i18n.t('hostedCardFields', hostedCardFields(group)));
+    if (group.frames > 1) hostedCardText(hostedCardOptions, i18n.t('hostedCardSplit', group.frames));
+    hostedCardStatus.textContent = i18n.t('hostedCardChoose');
+    const buttons = context.cards.map(card => {
+      const label = [card.brand, '•••• ' + card.last4, card.holder].filter(Boolean).join(' ');
+      return hostedCardButton('btn-secondary address-fill-option hosted-card-choice', label, async () => {
+        for (const button of buttons) button.disabled = true;
+        hostedCardStatus.textContent = i18n.t('hostedCardChecking');
+        const result = await sendHostedCardMessage(hostedCardPort, {
+          type: 'fillHostedCard', token: context.token, groupId: group.id, id: card.id,
+        });
+        if (view !== hostedCardView) return;
+        hostedCardOptions.replaceChildren();
+        hostedCardStatus.textContent = result?.type === 'hostedCardFilled'
+          ? i18n.t('hostedCardFilled') : hostedCardFailure(result);
+      });
+    });
+    buttons.forEach(button => hostedCardOptions.appendChild(button));
+    buttons[0]?.focus?.();
+  }
+
+  function hostedCardFailure(result) {
+    if (result?.type === 'locked') return LOCKED_TITLE_TEXT;
+    if (result?.type === 'pairingRequired') return i18n.t('addressConnectAgain');
+    return i18n.t('hostedCardUnavailable');
+  }
+
+  hostedCardOpen.addEventListener('click', async event => {
+    if (!event.isTrusted || !showPanel('hosted-card')) return;
+    const view = ++hostedCardView;
+    browseRequestId++;
+    hostedCardOptions.replaceChildren();
+    hostedCardStatus.textContent = i18n.t('hostedCardChecking');
+    const [tab] = await new Promise(resolve => chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+      resolve(chrome.runtime.lastError ? [] : tabs);
+    }));
+    if (view !== hostedCardView) return;
+    if (tab) hostedCardPort = chrome.runtime.connect({ name: 'hostedCardPopup' });
+    const result = tab && await sendHostedCardMessage(hostedCardPort, { type: 'prepareHostedCard', tabId: tab.id });
+    if (view !== hostedCardView) return;
+    if (result?.type !== 'hostedCardChoices' || !result.cards.length) {
+      hostedCardStatus.textContent = hostedCardFailure(result);
+    } else if (result.groups.length === 1) {
+      renderHostedCardRows(view, result, result.groups[0]);
+    } else {
+      hostedCardStatus.textContent = i18n.t('hostedCardTop', result.topHost);
+      for (const group of result.groups) {
+        const label = [i18n.t('hostedCardRecipient', group.recipient), hostedCardFields(group)].join(' · ');
+        hostedCardOptions.appendChild(hostedCardButton('btn-secondary address-fill-option hosted-card-recipient',
+          label, () => renderHostedCardRows(view, result, group)));
+      }
+    }
+  });
+  document.getElementById('hosted-card-back').addEventListener('click', () => {
+    hostedCardView++;
+    hostedCardPort?.disconnect();
+    hostedCardPort = null;
+    hostedCardOptions.replaceChildren();
+    reloadCurrentContext();
+  });
 
   function addressFillError(response) {
     if (response && response.type === 'locked') return i18n.t('addressUnlockAgain');
@@ -1239,6 +1386,10 @@ if (typeof document !== 'undefined') {
 
   function loadForActiveTab(tab) {
     currentTabUrl = tab && isSiteUrl(tab.url) ? tab.url : null;
+    hostedCardTabId = Number.isInteger(tab?.id) && popupUrlMatch.isHttpsAddressPage(currentTabUrl) ? tab.id : null;
+    hostedCardCandidate = false;
+    hostedCardOpen.hidden = true;
+    void refreshHostedCardAction();
     buildCategoryMenu();
     if (currentTabUrl) {
       requestPageTotpCandidate(tab.id);

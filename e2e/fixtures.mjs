@@ -325,7 +325,20 @@ function fixture({ pathname, searchParams, hostname }) {
         e.target.value = e.target.value.replace(/\\D/g, '').replace(/^(..)(.+)/, '$1 / $2');
       };
     `);
-    case '/card-frame': return html('Embedded checkout', `<iframe title="Local payment frame" src="https://processor.test:8443/card"></iframe>`);
+    case '/card-frame': return html('Embedded checkout',
+      '<iframe title="Local payment frame" width="520" height="420" src="https://processor.test:8443/card"></iframe>');
+    case '/card-frame-split': return html('Split embedded checkout', ['pan', 'expiry', 'cvc'].map(fieldName =>
+      `<iframe title="${fieldName}" style="display:block;width:520px;height:120px"
+        src="https://processor.test:8443/card-hosted-field?kind=${fieldName}"></iframe>`).join('')
+      + (searchParams.has('other') ? '<iframe title="Other origin" style="display:block;width:520px;height:120px"'
+        + ' src="https://other-processor.test:8443/card-hosted-field?kind=cvc"></iframe>' : ''));
+    case '/card-frame-refusals': return html('Ineligible hosted controls',
+      '<iframe title="Opaque origin" sandbox="allow-scripts" src="https://processor.test:8443/card-hosted-field?kind=pan"></iframe>'
+      + '<iframe title="Hidden" style="visibility:hidden" src="https://processor.test:8443/card-hosted-field?kind=pan"></iframe>'
+      + '<iframe title="Tiny" style="width:4px;height:4px" src="https://processor.test:8443/card-hosted-field?kind=pan"></iframe>');
+    case '/card-hosted-field': return html('Payment control',
+      '<style>body{margin:8px}main{padding:8px}h1{display:none}</style>'
+        + (({ pan: cardNumber, expiry: cardExpiry, cvc })[searchParams.get('kind')] || ''));
     case '/identity': {
       const lang = searchParams.get('lang') || 'en';
       return html('Identity checkout', form(identity(lang, searchParams.get('country'), searchParams.has('street')), 'Continue'), '', lang);

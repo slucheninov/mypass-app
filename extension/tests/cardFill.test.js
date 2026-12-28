@@ -8,8 +8,11 @@ const page = (url, extra = {}) => ({
   id: "test", url, origin: new URL(url).origin, tab: { id: 7, windowId: 1 },
   frameId: 0, documentId: "doc", documentLifecycle: "active", ...extra,
 });
-let nativeCalls, local, replies;
-global.chrome = { runtime: { id: "test", getURL: extensionUrl, onMessage: { addListener() {} } } };
+let nativeCalls, local, replies, connect;
+global.chrome = { runtime: {
+  id: "test", getURL: extensionUrl, onMessage: { addListener() {} },
+  onConnect: { addListener(listener) { connect = listener; } },
+} };
 
 const { handleRuntimeMessage, resetActionIconStateForTests } = require("../background.js");
 const { chooseCardPanel, createCardFiller, isFeatureEnabledInFrame } = require("../content.js");
@@ -605,4 +608,69 @@ test("a popup username write cannot arm a code or fill the newly classified card
   assert.equal(reply?.passwordWritten, false);
   assert.equal(user.value, "test-user");
   assert.deepEqual([password.value, otp.value], ["", ""]);
+});
+
+function hostedPort(sender) {
+  let receive, onDisconnect, reply;
+  const port = {
+    sender, name: 'hostedCardPopup', disconnected: false,
+    onMessage: { addListener(fn) { receive = fn; } },
+    onDisconnect: { addListener(fn) { onDisconnect = fn; } },
+    disconnect() { this.disconnected = true; onDisconnect?.(); },
+    postMessage(response) { reply(response); },
+  };
+  connect(port);
+  return { port, send: message => new Promise(resolve => { reply = resolve; receive(message); }) };
+}
+
+test('hosted card approval accepts only the live toolbar popup channel', () => {
+  for (const from of [
+    page('https://checkout.test'),
+    { id: 'foreign', url: extensionUrl('popup.html') },
+    { id: 'test', url: extensionUrl('app/app.html') },
+    { id: 'test', url: extensionUrl('popup.html'), tab: { id: 7 } },
+  ]) assert.equal(hostedPort(from).port.disconnected, true);
+  assert.equal(hostedPort({ id: 'test', url: extensionUrl('popup.html') }).port.disconnected, false);
+});
+
+for (const [label, fresh, result] of [
+  ['same incarnation', { type: 'cardList', cards: [{ id: ID, last4: '1111' }] }, 'hostedCardFilled'],
+  ['new incarnation', { type: 'cardList', cards: [{ id: ID.replace('binding', 'relocked'), last4: '1111' }] }, 'error'],
+  ['locked vault', { type: 'locked' }, 'error'],
+  ['unpaired browser', { type: 'pairingRequired' }, 'error'],
+]) test(`hosted fill reauthorizes the exact card id after native resolution: ${label}`, async () => {
+  const routed = [];
+  const top = { frameId: 0, documentId: 'top', url: 'https://checkout.test', documentLifecycle: 'active', frameType: 'outermost_frame' };
+  const frame = {
+    frameId: 4, documentId: 'frame', url: 'https://processor.test', documentLifecycle: 'active',
+    frameType: 'sub_frame', parentFrameId: 0, parentDocumentId: 'top',
+  };
+  chrome.tabs = {
+    get: async () => ({ id: 7, windowId: 1, active: true, url: top.url }),
+    query: async () => [],
+    sendMessage: async (tabId, message, target) => {
+      routed.push([tabId, message.type, target, message.values]);
+      if (message.type === 'hostedCardProbe') return { kinds: ['number'] };
+      if (message.type === 'hostedCardCheck') return { ready: true };
+      if (message.type === 'hostedCardWrite') return { written: 1 };
+      return {};
+    },
+  };
+  chrome.webNavigation = { getAllFrames: async () => [top, frame] };
+  replies = [
+    { type: 'cardList', cards: [{ id: ID, last4: '1111' }] },
+    { type: 'card', card: { id: ID, number: '4111111111111111', cvv: '123' } },
+    fresh,
+  ];
+  const popup = hostedPort({ id: 'test', url: extensionUrl('popup.html') });
+  const approval = await popup.send({ type: 'prepareHostedCard', tabId: 7 });
+  const response = await popup.send({ type: 'fillHostedCard', token: approval.token, groupId: approval.groups[0].id, id: ID });
+  assert.equal(response.type, result);
+  assert.deepEqual(nativeCalls.map(message => [message.type, message.url]), [
+    ['listCards', top.url], ['fillCard', top.url], ['listCards', top.url],
+  ]);
+  assert.deepEqual(routed.filter(([, type]) => type === 'hostedCardWrite'), result === 'error' ? [] : [
+    [7, 'hostedCardWrite', { frameId: 4, documentId: 'frame' }, { number: '4111111111111111' }],
+  ]);
+  popup.port.disconnect();
 });

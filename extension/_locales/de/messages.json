@@ -1313,5 +1313,70 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Karte im Zahlungsframe ausfüllen"
+  },
+  "hostedCardChecking": {
+    "message": "Zahlungsframes werden geprüft …"
+  },
+  "hostedCardChoose": {
+    "message": "Wähle eine Karte für diesen Empfänger aus."
+  },
+  "hostedCardTop": {
+    "message": "Hauptseite: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardRecipient": {
+    "message": "Empfänger: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFields": {
+    "message": "Felder: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "Damit füllst du $COUNT$ Frames desselben Ursprungs aus. Jeder Frame erhält nur den Wert für sein eigenes Feld.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Karte ausgefüllt."
+  },
+  "hostedCardUnavailable": {
+    "message": "Es wurde keine Karte ausgefüllt. Prüfe, ob das Zahlungsformular sichtbar ist, und versuche es erneut."
+  },
+  "hostedCardNumber": {
+    "message": "Kartennummer"
+  },
+  "hostedCardHolder": {
+    "message": "Karteninhaber"
+  },
+  "hostedCardExpiry": {
+    "message": "Ablaufdatum"
+  },
+  "hostedCardMonth": {
+    "message": "Ablaufmonat"
+  },
+  "hostedCardYear": {
+    "message": "Ablaufjahr"
+  },
+  "hostedCardCvc": {
+    "message": "Prüfnummer"
   }
 }

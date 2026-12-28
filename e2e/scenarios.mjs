@@ -865,17 +865,86 @@ export function scenarios(browser, bridge, artifact) {
     await inline('pan0', /0002/);
     return values(page, splitCard);
   });
+  async function hostedCardPopup({ pickRecipient = false, split = false } = {}) {
+    const popup = await browser.popup();
+    await popup.click('#hosted-card-open');
+    if (pickRecipient) await popup.click('.hosted-card-recipient', 'Recipient: processor.test:8443');
+    await popup.locate('.hosted-card-choice', '1111');
+    const text = await popup.evaluate("document.getElementById('hosted-card-panel').innerText");
+    assert.ok(text.includes('Top page: checkout.test:8443'));
+    assert.ok(text.includes('Recipient: processor.test:8443'));
+    if (split) assert.ok(text.includes('3 frames from the same origin'));
+    return popup;
+  }
+
   test('card-cross-origin-frame', 'Card fill in a cross-origin processor iframe', async () => {
     await go('/card-frame', 'checkout.test');
     const frame = page.frameLocator('iframe');
-    try {
-      await inline('pan', /1111/, frame);
-    } catch (error) {
-      if (error instanceof Observation) await values(frame, { pan: '', holder: '', expiry: '', cvc: '' });
-      throw error;
-    }
+    const popup = await hostedCardPopup();
+    await values(frame, { pan: '', holder: '', expiry: '', cvc: '' });
+    assert.equal(await frame.locator('[data-mypass-inline-panel]').count(), 0);
+    await popup.click('.hosted-card-choice', '1111');
     return values(frame, card);
-  }, gap(/No inline icon appeared at #pan/, 'Payment card suggestions and fill are top-frame-only.'));
+  });
+  test('card-cross-origin-frame-split', 'Split same-origin siblings receive one field each', async () => {
+    await go('/card-frame-split', 'checkout.test');
+    const popup = await hostedCardPopup({ split: true });
+    await popup.click('.hosted-card-choice', '1111');
+    for (const id of ['pan', 'expiry', 'cvc']) await values(page.frameLocator(`iframe[title="${id}"]`), { [id]: card[id] });
+    return 'Verified the number, expiry and CVC in three sibling frames';
+  });
+  test('card-cross-origin-frame-other', 'An adjacent frame of another origin stays empty', async () => {
+    await go('/card-frame-split?other', 'checkout.test');
+    const hostile = page.frameLocator('iframe[title="Other origin"]');
+    const popup = await hostedCardPopup({ pickRecipient: true, split: true });
+    await popup.click('.hosted-card-choice', '1111');
+    await values(page.frameLocator('iframe[title="pan"]'), { pan: card.pan });
+    await values(page.frameLocator('iframe[title="cvc"]'), { cvc: card.cvc });
+    return values(hostile, { cvc: '' });
+  });
+  test('card-cross-origin-frame-refusals', 'Opaque, hidden and tiny frames are ineligible in Chromium', async () => {
+    await go('/card-frame-refusals', 'checkout.test');
+    const popup = await browser.popup();
+    await popup.click('#hosted-card-open');
+    await popup.locate('#hosted-card-status', 'No card was filled');
+    assert.equal(await popup.evaluate("document.querySelectorAll('.hosted-card-choice').length"), 0);
+    return 'No option appeared for any of the three ineligible frames';
+  });
+  test('card-cross-origin-frame-navigation', 'Navigation between the card choice and write aborts delivery', async () => {
+    await go('/card-frame', 'checkout.test');
+    const popup = await hostedCardPopup();
+    // Hold the post-resolution frame check. The real worker and bridge handle everything else.
+    await browser.worker.evaluate(() => {
+      const original = chrome.tabs.sendMessage;
+      const gate = { entered: false, writes: 0 };
+      const paused = new Promise(resolve => { gate.release = resolve; });
+      gate.restore = () => { chrome.tabs.sendMessage = original; };
+      globalThis.labHostedCardGate = gate;
+      chrome.tabs.sendMessage = async (id, message, target) => {
+        if (message.type === 'hostedCardCheck') { gate.entered = true; await paused; }
+        if (message.type === 'hostedCardWrite') gate.writes++;
+        return original(id, message, target);
+      };
+    });
+    try {
+      await popup.click('.hosted-card-choice', '1111');
+      await until('hosted frame check after native resolution', () =>
+        browser.worker.evaluate(() => globalThis.labHostedCardGate.entered));
+      const replacement = page.waitForEvent('framenavigated', frame => frame.url().includes('/card?replaced'));
+      await page.locator('iframe').evaluate(iframe => { iframe.src += '?replaced'; });
+      await replacement;
+      await browser.worker.evaluate(() => globalThis.labHostedCardGate.release());
+      await popup.locate('#hosted-card-status', 'No card was filled');
+      assert.equal(await browser.worker.evaluate(() => globalThis.labHostedCardGate.writes), 0);
+      return values(page.frameLocator('iframe'), { pan: '', holder: '', expiry: '', cvc: '' });
+    } finally {
+      await browser.worker.evaluate(() => {
+        globalThis.labHostedCardGate.release();
+        globalThis.labHostedCardGate.restore();
+        delete globalThis.labHostedCardGate;
+      });
+    }
+  });
 
   test('identity-basic', 'Given, family, full name, company, split street, city, state, postcode, ISO country, whole phone, email and birthday', async () => {
     await go('/identity', 'identity.test');

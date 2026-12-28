@@ -31,7 +31,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `src-tauri` (package `mypass-app`, lib `mypass_app_lib`) | implemented | The Tauri 2 app shell: the typed commands and events (`tauri-specta`), capabilities, native file dialogs, plugins, tray, global hotkeys, single instance, quit flow, native-side i18n; a workspace member listed explicitly |
 | `mypass-bridge` | implemented | Browser bridge protocol, codec, endpoint, relay and loopback server (`server` feature, off for the host); the passkey service (`passkeys`) |
 | `mypass-host` | implemented | Native messaging host binary; never links the session, core or KDBX crates |
-| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 73 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
+| `extension/` | implemented | The Chromium extension (Manifest V3 JavaScript, vendored `vendor/jsQR.js`), with its 74 Node suites in `extension/tests/`, run by `scripts/test-extension.sh`; its text lives in `extension/_locales/{en,uk,ru,de}/messages.json` (`chrome.i18n`, read through `shared/i18n.js`, `en` is the default locale), pinned by `tests/locales.test.js` |
 
 ## Repo layout
 
@@ -59,7 +59,7 @@ on RustCrypto primitives; there is no hand-rolled crypto.
 | `scripts/make-tray-icons.mjs` | Generates the tray icons from `scripts/key-shape.mjs`: the macOS 18 pt @2x template `src-tauri/icons/tray-template.png` and the green Windows `tray-windows.png`. A Node test compares the committed pixels with the generator |
 | `scripts/convert-xcstrings.mjs` | One-time converter of the old app's String Catalogs; its output (`src/lib/i18n/locales/{en,uk,ru}.json`, `src-tauri/resources/macos/{en,uk,ru}.lproj/InfoPlist.strings`) is then the hand-edited source of truth; `de.json` and `de.lproj` were written by hand and never went through it |
 | `.github/` | Workflows (`ci.yml`, `codeql.yml`), Dependabot config, issue forms, pull request template |
-| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF9), the payment card checks (PC1 to PC8), and the login checks (LG1 to LG4) |
+| `RUN.md` | The Ukrainian manual checklist: checks that cannot be automated (tray, quit dialog, hotkey conflicts), the Stage 2b UI walk-through and the Stage 3 browser bridge checklist (M1 to M14) and the Stage 4 passkey checklist (P1 to P16), Stage 5 checks (S1 to S22), cutover (C1 to C10) Stage 6 Windows checks (W1 to W17), the extension popup and page checks (E1 to E12), the person checks (PR1 to PR8), the social sign-in checks (SG1 to SG15), the form fill fixes (FX1 to FX6), the duplicate login checks (D1 to D2), the autofill offer checks (AF1 to AF9), the payment card checks (PC1 to PC9), and the login checks (LG1 to LG4) |
 | `docs/implementation/ROADMAP.md` | The only tracked document under `docs/`: unfinished work |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Apache-2.0 and the notices for vendored data and linked crates |
 
@@ -781,8 +781,8 @@ change is done.
   `showCards` (default on) gates the icon, the fill and capture, and the autofill settings must
   load successfully first: a failed read keeps cards off.
 
-  No CVC is captured from pages, saved or sent anywhere except inside a `fillCard` reply for an
-  entry that stores one. The content script's password visibility tracking skips the fields the
+  No CVC is captured from pages or saved by the extension. The bridge returns a CVC only in a
+  `fillCard` reply for an entry that stores one. The content script's password visibility tracking skips the fields the
   card role decision calls card fields, so it never reads or fingerprints a masked CVC. A trusted native submit with live user activation, or a trusted click on
   a recognized localized pay control in the group, captures a plausible number, the holder and an
   `MM/YY` expiry (read from every shape the filler writes, compact `MMYY` and `MMYYYY` included,
@@ -834,7 +834,46 @@ change is done.
   covers its subdomains, to `paymentCardNeverSites` in `chrome.storage.local` (the newest 500
   sites). A capture on such a site is refused. The popup's More menu action **Clear sign-in
   prompt, offer and card exceptions** clears the list together with the sign-in prompt and
-  autofill offer exceptions. Cross-origin payment iframes are not supported.
+  autofill offer exceptions.
+
+  **Hosted-frame fill (pending owner acceptance).** In the toolbar popup, **Fill card in payment
+  frame** appears when the active HTTPS tab has another HTTPS origin in a frame. The popup names
+  the top page and the intended recipient separately,
+  including nondefault ports, before the trusted card choice. It lists cards only in extension UI.
+  The discovery message contains only frame routing, a short-lived ticket and its deadline.
+  It is sent before reading card authorization and is the same at every vault state. Discovery
+  uses the existing all-frame content script, tab and webNavigation access. It refuses non-HTTPS
+  URLs anywhere in the ancestor chain, inactive or errored documents and unsupported frame types.
+  The target checks its effective origin, Chromium's ancestor origins, visibility and dimensions.
+  An opaque sandbox, an inherited-origin URL and an unsupported visibility check fail closed.
+  A hosted frame can fill a recognized checkout or a single recognized card control. No capture
+  or save runs in a hosted frame.
+
+  The worker keeps one in-memory approval per popup document. It binds the tab, top document,
+  ancestor documents, exact frame documents and origins, and the worker's card authorization.
+  Only a card offered in that approval can be chosen. The worker consumes the approval once and
+  its lifetime is at most 60 seconds. Distinct single-field roles can share one approval only
+  among siblings of the same origin and parent document. The popup states how many frames it
+  will fill. Each sibling gets only its value, including only a month or only a year for separate
+  expiry fields. A CVC is sent only if stored. Mixed origins are distinct choices.
+
+  The worker rechecks the active tab, browser document chain, card setting and authorization
+  after card resolution, and checks each recipient's original form and visibility. A fresh
+  authenticated card list must still contain the exact incarnation-qualified id before
+  delivery. The worker sends values to exact frame and document ids and rejects delivery
+  three seconds after starting card resolution. Navigation, observed locks, unpairing and turning
+  cards off drop the approval. Cancellation is sent to any chosen recipients with pending work.
+  Each recipient consumes its ticket and checks the origin, ancestors, route, original form and
+  controls, deadline and a fresh Chromium visibility sample again before each write. Hosted card
+  values stay in memory and do not enter extension logs or storage.
+
+  - **Hosted-frame residual risks (pending owner acceptance).** After a write the named
+    processor can read and forward its values. A desktop lock or native unpairing after the
+    final bridge check can race the write. A cancellation delivered after a write cannot recall
+    that value. A cross-origin ancestor
+    can change visibility between Chromium's visibility sample and the write. A field that changes
+    during the fill may leave earlier writes in place. Closed shadow roots, ambiguous fields and
+    pages that withhold ancestor origins can prevent fill.
 
   - **Residual risks (owner-accepted, 2026-12-19).**
     - After a fill the page reads every filled value, the CVC included when one is stored.

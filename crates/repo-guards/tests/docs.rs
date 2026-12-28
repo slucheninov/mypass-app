@@ -581,7 +581,7 @@ fn run_md_pins_login_checks() {
 #[test]
 fn run_md_pins_payment_card_checks() {
     let run = read("RUN.md");
-    let range = "(PC1\u{2013}PC8)";
+    let range = "(PC1\u{2013}PC9)";
     assert_eq!(
         run.matches(range).count(),
         1,
@@ -594,7 +594,7 @@ fn run_md_pins_payment_card_checks() {
         !sections.next().unwrap().trim().is_empty(),
         "{range} needs setup instructions"
     );
-    for number in 1..=8 {
+    for number in 1..=9 {
         let marker = format!("\n### PC{number} ");
         assert_eq!(
             run.matches(&marker).count(),
@@ -616,7 +616,7 @@ fn run_md_pins_payment_card_checks() {
     let agents = read("AGENTS.md");
     assert!(agents
         .lines()
-        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("PC1 to PC8")));
+        .any(|line| line.starts_with("| `RUN.md` |") && line.contains("PC1 to PC9")));
 }
 
 #[test]

@@ -183,7 +183,7 @@ function sendNativeMessage(message, offerCurrent) {
           && (response.unlocked !== true || response.paired !== true))) automaticCodes.clear();
       // The native refusal revokes requests made under this pairing even if local key
       // removal fails or has not yet fired a storage change.
-      if (response.type === "pairingRequired" && message.pairing) paymentCardRevision++;
+      if (response.type === "pairingRequired" && message.pairing) revokeCardAuthorization();
       observeSocialSaveCardAvailability(message, response);
       observeAutofillOfferState(message, response, requestId, offerRevision, offerCurrent);
       const state = message.type === "lockVault" && response.type === "ok"
@@ -1730,6 +1730,62 @@ async function autofillSettingOn(name) {
   const key = autofillSettings.AUTOFILL_SETTINGS_KEY;
   const stored = await readProfileStorage(chrome.storage?.local, [key]).catch(() => null);
   return stored !== null && autofillSettings.normalizeAutofillSettings(stored[key])[name] === true;
+}
+
+// The hosted card picker is a separate, popup-only path. The native URLs are still the
+// merchant's HTTPS URL, as for the ordinary picker. The bridge never receives frame metadata.
+const hostedCards = (typeof require === 'function' ? require('./hosted-card-worker.js') : mypassHostedCardWorker)
+  .create({
+    async activeTab(tabId) {
+      if (!Number.isInteger(tabId)) return null;
+      const tab = await chrome.tabs.get(tabId);
+      return tab.active === true && urlMatch.isHttpsAddressPage(tab.url) ? tab : null;
+    },
+    framesFor: tabId => chrome.webNavigation.getAllFrames({ tabId }),
+    send: (tabId, message, target) => chrome.tabs.sendMessage(tabId, message, target),
+    enabled: cardAutofillEnabled,
+    revision: () => paymentCardRevision,
+    list: url => cardSuggestions({ url }),
+    resolve: (id, url) => cardFill({ id }, { url }),
+    async stillAuthorized(id, url) {
+      // The exact id includes this bridge's instance and the current vault incarnation.
+      const reply = await sendNativeMessageWithPairing({ type: 'listCards', url });
+      return reply?.type === 'cardList' && Array.isArray(reply.cards) && reply.cards.some(row => row?.id === id);
+    },
+  });
+
+// Toolbar popups may have no MessageSender.documentId. A private port binds the choices to
+// this live popup instance and retires them if it closes.
+function connectHostedCardPopup(port) {
+  if (port.name !== 'hostedCardPopup') return;
+  if (!isToolbarPopup(port.sender) || port.sender.tab) {
+    port.disconnect();
+    return;
+  }
+  let open = true;
+  let prepared = false;
+  port.onDisconnect.addListener(() => {
+    open = false;
+    hostedCards.disconnect(port);
+  });
+  const reply = response => {
+    if (!open) return;
+    try { port.postMessage(response); } catch { hostedCards.disconnect(port); }
+  };
+  port.onMessage.addListener(message => {
+    if (!open) return;
+    if (message?.type === 'prepareHostedCard' && !prepared) {
+      prepared = true;
+      hostedCards.prepare(port, message.tabId, () => open).then(reply, () => reply(cardError('card_unavailable')));
+    } else if (message?.type === 'fillHostedCard' && prepared) {
+      hostedCards.fill(port, message).then(reply, () => reply(cardError('card_unavailable')));
+    }
+  });
+}
+
+function revokeCardAuthorization() {
+  paymentCardRevision++;
+  hostedCards.revoke();
 }
 
 // --- The one-time code of the step after a login fill (shared/automatic-code.js) --------------
@@ -3989,7 +4045,7 @@ function retirePaymentCardSheets(reason) {
 }
 
 function clearPaymentCards(reason) {
-  paymentCardRevision++;
+  revokeCardAuthorization();
   retirePaymentCardSheets(reason);
   if (!chrome.storage?.session) return;
   return withPaymentCardStore(() => replacePaymentCards({}), { clearing: true });
@@ -4034,7 +4090,7 @@ function notePaymentCardLockState(state) {
   // Any lock rejects an earlier lookup's, list's or fill's reply at once, even while the
   // transition below waits for the store.
   if (state === "locked") {
-    paymentCardRevision++;
+    revokeCardAuthorization();
     if (paymentCardPending === undefined) paymentCardLockUnapplied = true;
     if (!paymentCardPickerNotice) {
       const lockedAt = Date.now();
@@ -4364,6 +4420,7 @@ function wirePageOfferCleanup() {
     }
   }
   function removeTab(tabId) {
+    hostedCards.revoke(tabId);
     paymentCardWaiters.delete(tabId);
     inlineLoginSteps.delete(tabId);
     recentlyFilledLogins.delete(tabId);
@@ -4376,6 +4433,9 @@ function wirePageOfferCleanup() {
       if (records[tabId]) return removePendingPaymentCard(records, tabId);
     }).catch(() => {});
   }
+  chrome.webNavigation?.onBeforeNavigate?.addListener(({ tabId, frameId }) => hostedCards.revoke(tabId, frameId));
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => hostedCards.revoke(tabId, frameId));
+  chrome.tabs?.onActivated?.addListener(hostedCards.activated);
   chrome.webNavigation?.onCommitted?.addListener(retire);
   chrome.webNavigation?.onHistoryStateUpdated?.addListener(retire);
   chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(retire);
@@ -4862,6 +4922,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
   return true; // keep the message channel open for the async sendNativeMessage response
 }
 
+chrome.runtime.onConnect?.addListener(connectHostedCardPopup);
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 wirePageOfferCleanup();
 if (chrome.storage?.session) void sweepPaymentCards().catch(() => {});

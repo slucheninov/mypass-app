@@ -1318,5 +1318,70 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Fill card in payment frame"
+  },
+  "hostedCardChecking": {
+    "message": "Checking payment frames…"
+  },
+  "hostedCardChoose": {
+    "message": "Choose a card to send to this recipient."
+  },
+  "hostedCardTop": {
+    "message": "Top page: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardRecipient": {
+    "message": "Recipient: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFields": {
+    "message": "Fields: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "This fills $COUNT$ frames from the same origin. Each frame gets only its own field.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Card filled."
+  },
+  "hostedCardUnavailable": {
+    "message": "No card was filled. Check the visible payment form and try again."
+  },
+  "hostedCardNumber": {
+    "message": "Card number"
+  },
+  "hostedCardHolder": {
+    "message": "Cardholder"
+  },
+  "hostedCardExpiry": {
+    "message": "Expiry"
+  },
+  "hostedCardMonth": {
+    "message": "Expiry month"
+  },
+  "hostedCardYear": {
+    "message": "Expiry year"
+  },
+  "hostedCardCvc": {
+    "message": "Security code"
   }
 }

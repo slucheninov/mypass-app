@@ -445,8 +445,9 @@ var mypassCardForm = (() => {
   function expiryValueFor(node, kind, card) {
     if (!['expiry', 'expMonth', 'expYear'].includes(kind)) return null;
     const { expiryMonth: month, expiryYear: year, expiry } = card;
-    const parsed = Number.isInteger(month) && month >= 1 && month <= 12
-      && Number.isInteger(year) && year >= 2000 && year <= 2099;
+    const validMonth = Number.isInteger(month) && month >= 1 && month <= 12;
+    const validYear = Number.isInteger(year) && year >= 2000 && year <= 2099;
+    const parsed = kind === 'expMonth' ? validMonth : kind === 'expYear' ? validYear : validMonth && validYear;
     if (!parsed) {
       const acceptsText = kind === 'expiry' && (node.type === 'text' || node.type === 'tel');
       return acceptsText && expiry && expiry.length <= maxLength(node) ? expiry : null;
@@ -460,7 +461,8 @@ var mypassCardForm = (() => {
       return options.filter((option) => option.value === matches[0].value).length === 1 ? matches[0].value : null;
     }
 
-    const [mm, yy] = paymentCard.formatExpiry({ month, year }).split('/');
+    const mm = validMonth ? String(month).padStart(2, '0') : '';
+    const yy = validYear ? String(year).slice(-2) : '';
     const placeholder = (node.getAttribute('placeholder') || '').trim();
     const limit = maxLength(node);
     let value;
@@ -514,6 +516,48 @@ var mypassCardForm = (() => {
       written += 1;
     }
     return written;
+  }
+
+  // Hosted fields can be alone in their document. A full checkout still uses the shared
+  // group detector. A singleton must be the only card control and have an unambiguous role.
+  function hostedSelection(doc) {
+    const { groups, cardNodes } = inspect(doc);
+    if (groups.length === 1 && numberTarget(groups[0])) {
+      const { fields, container, formElement } = groups[0];
+      if (fields.length === 1 && cardNodes.size !== 1) return null;
+      return { fields, container, formElement };
+    }
+    if (groups.length || cardNodes.size !== 1) return null;
+    const [node] = cardNodes;
+    const kind = fieldKind(node);
+    return kind && acceptsCardWrite(node, kind)
+      ? { fields: [{ node, kind }], container: node.parentElement, formElement: node.form }
+      : null;
+  }
+
+  function sameHostedSelection(before, after) {
+    return after && before.container === after.container && before.formElement === after.formElement
+      && before.fields.length === after.fields.length && before.fields.every(({ node, kind, parts }, index) => {
+        const field = after.fields[index];
+        return node === field.node && kind === field.kind && sameParts(parts, field.parts);
+      });
+  }
+
+  function hostedWrites(selection) {
+    return selection.fields.flatMap(({ node, kind, parts }) => (parts || [node]).map((box, index) => ({
+      box, value(values) {
+        const data = values[kind];
+        let value = data;
+        if (parts) value = paymentCard.splitDigits(data, parts.map(maxLength))?.[index];
+        if (kind === 'expiry' && data) {
+          value = expiryValueFor(box, kind, { expiryMonth: data.month, expiryYear: data.year, expiry: data.text });
+        } else if (kind === 'expMonth' || kind === 'expYear') {
+          value = expiryValueFor(box, kind, { expiryMonth: values.expMonth, expiryYear: values.expYear });
+        }
+        return acceptsCardWrite(box, kind) && typeof value === 'string' && value && value.length <= maxLength(box)
+          ? value : null;
+      },
+    })));
   }
 
   function readPart(node, kind) {
@@ -575,7 +619,7 @@ var mypassCardForm = (() => {
   }
 
   return { fieldKind, inspect, find, groupFor, numberTarget, selectionFor, expiryValueFor, numberText, fillSelection, capture, payControl, isPayControl,
-    formCardFieldNodes };
+    formCardFieldNodes, hostedSelection, sameHostedSelection, hostedWrites };
 })();
 
 if (typeof module !== 'undefined') {

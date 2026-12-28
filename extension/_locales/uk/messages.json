@@ -1313,5 +1313,70 @@
         "example": "Google"
       }
     }
+  },
+  "hostedCardOpen": {
+    "message": "Заповнити картку у фреймі оплати"
+  },
+  "hostedCardChecking": {
+    "message": "Перевірка фреймів оплати…"
+  },
+  "hostedCardChoose": {
+    "message": "Виберіть картку для надсилання цьому отримувачу."
+  },
+  "hostedCardTop": {
+    "message": "Основна сторінка: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardRecipient": {
+    "message": "Отримувач: $HOST$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFields": {
+    "message": "Поля: $FIELDS$",
+    "placeholders": {
+      "fields": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardSplit": {
+    "message": "Буде заповнено фрейми одного походження (кількість: $COUNT$). Кожен фрейм отримає лише значення свого поля.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "hostedCardFilled": {
+    "message": "Картку заповнено."
+  },
+  "hostedCardUnavailable": {
+    "message": "Картку не заповнено. Перевірте, чи видно форму оплати, і спробуйте ще раз."
+  },
+  "hostedCardNumber": {
+    "message": "Номер картки"
+  },
+  "hostedCardHolder": {
+    "message": "Власник картки"
+  },
+  "hostedCardExpiry": {
+    "message": "Строк дії"
+  },
+  "hostedCardMonth": {
+    "message": "Місяць закінчення дії"
+  },
+  "hostedCardYear": {
+    "message": "Рік закінчення дії"
+  },
+  "hostedCardCvc": {
+    "message": "Код безпеки"
   }
 }

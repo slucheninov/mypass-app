@@ -98,6 +98,7 @@ assert.deepStrictEqual(
     'shared/social-save-sheet.js',
     'shared/card-save-sheet.js',
     'shared/login-save-sheet.js',
+    'hosted-card-frame.js',
     'content.js',
   ],
   'shared scripts load before content.js, which reads them'

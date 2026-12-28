@@ -17,4 +17,5 @@ importScripts('shared/prompt-record.js');
 importScripts('shared/social-sign-in.js');
 importScripts('shared/payment-card.js');
 importScripts('shared/automatic-code.js');
+importScripts('hosted-card-worker.js');
 importScripts('background.js');
