@@ -198,6 +198,10 @@ impl AutoLock {
         if self.0.session.try_lock_if(reason, still_due).is_ok() {
             return;
         }
+        self.retry_later(reason, expected, activity);
+    }
+
+    fn retry_later(&self, reason: LockReason, expected: Option<u64>, activity: Activity) {
         let Some(incarnation) = expected.filter(|&value| self.0.session.is_incarnation(value))
         else {
             return;
@@ -279,9 +283,13 @@ impl AutoLock {
             SystemEvent::Wake => return self.on_tick(true),
             SystemEvent::Sleep | SystemEvent::ScreenLocked | SystemEvent::ScreenUnlocked => return,
         };
-        let expected = self.0.session.unlocked_incarnation().ok();
         let activity = lock(&self.0.timing).activity;
-        self.lock_or_retry(reason, expected, activity);
+        // The machine is asleep or its screen is locked: neither a browser request nor a restore
+        // that finishes during the save may keep the vault open.
+        if self.0.session.try_lock(reason).is_err() {
+            let expected = self.0.session.unlocked_incarnation().ok();
+            self.retry_later(reason, expected, activity);
+        }
     }
 
     /// A sink for `SystemEvents::subscribe`: it never blocks and never panics, it only schedules
@@ -530,6 +538,36 @@ mod tests {
         }));
         f.auto.on_system_event(SystemEvent::Wake);
         assert!(f.session.is_unlocked());
+    }
+
+    /// A browser request counts as activity and can arrive while the lock waits for the save.
+    #[test]
+    fn activity_during_the_save_does_not_cancel_a_sleep_or_screen_lock() {
+        for (event, reason) in [
+            (SystemEvent::Sleep, LockReason::Sleep),
+            (SystemEvent::ScreenLocked, LockReason::ScreenLock),
+        ] {
+            let f = fx();
+            f.set(SettingsPatch {
+                lock_on_device_sleep: Some(true),
+                lock_on_screen_lock: Some(true),
+                ..SettingsPatch::default()
+            });
+            f.session
+                .mutate(|db, _| {
+                    db.root.name = "edited".into();
+                    Ok(())
+                })
+                .unwrap();
+            let auto = f.auto.clone();
+            f.session.add_observer(Arc::new(move |event| {
+                if matches!(event, SessionEvent::SaveChanged(s) if s.state == crate::session::SaveState::Saving) {
+                    auto.record_activity();
+                }
+            }));
+            f.auto.on_system_event(event);
+            assert_eq!(f.locked_for(), Some(reason));
+        }
     }
 
     #[test]
